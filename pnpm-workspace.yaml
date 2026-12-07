@@ -1,0 +1,4 @@
+# Solo se usa cuando oss/ se publica como repositorio propio (mnemia-oss).
+# Dentro del monorepo manda el pnpm-workspace.yaml de la raíz.
+packages:
+  - "packages/*"
