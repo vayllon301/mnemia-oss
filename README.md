@@ -6,7 +6,7 @@ repetición espaciada conectada a tu IA por MCP.
 | Paquete | Qué es | Licencia propuesta |
 | --- | --- | --- |
 | [`@mnemia/format`](packages/format) | Formato abierto: cuadernos, ideas, tarjetas y colecciones (esquemas Zod, `mnemia.collection`) | Apache-2.0 |
-| [`@mnemia/scheduler`](packages/scheduler) | FSRS (ts-fsrs) por idea + capa *Make It Stick*: intercalado, formas, calibración | Apache-2.0 |
+| [`@mnemia/scheduler`](packages/scheduler) | FSRS (ts-fsrs) por idea + capa *Make It Stick*: intercalado, formas, calibración, cola de sesión y racha | Apache-2.0 |
 | [`@mnemia/mcp-server`](packages/mcp-server) | Servidor MCP autoalojable para Claude, ChatGPT y Gemini | AGPL-3.0-only |
 
 Licencias pendientes de aprobar: ver [LICENSING.md](LICENSING.md).

@@ -7,8 +7,11 @@ export interface ScheduledIdea {
   state: SchedulingState;
 }
 
+/** Ideas de una sesión corta: el tope por defecto, unos cinco minutos en ritmo ligero. */
+export const LIGHT_SESSION_SIZE = 15;
+
 export interface SessionOptions {
-  /** Máximo de ideas en la sesión. */
+  /** Máximo de ideas en la sesión. Por defecto, `LIGHT_SESSION_SIZE`. */
   limit?: number;
   /** Máximo de ideas nuevas por sesión. */
   newLimit?: number;
@@ -17,6 +20,12 @@ export interface SessionOptions {
    * bloque. Mejora la discriminación entre ideas parecidas.
    */
   interleave?: boolean;
+  /**
+   * Probabilidad de recordar una idea ahora (la del planificador). Si se pasa,
+   * lo vencido se ordena por ella, de menor a mayor: con retraso, lo que no
+   * cabe en la sesión es lo que mejor se recuerda.
+   */
+  retrievability?: (state: SchedulingState, now: Date) => number;
 }
 
 /** Clave de agrupación para intercalar: primer tema, o el cuaderno. */
@@ -48,21 +57,27 @@ export function interleaveByTopic<T extends { idea: Idea }>(items: T[]): T[] {
 }
 
 /**
- * Construye la sesión de repaso de hoy: primero las ideas vencidas (lo más
- * atrasado primero) y luego algunas nuevas, hasta `limit`. Cada grupo se
- * intercala por temas por separado, para que quien corte la sesión a medias
- * haya visto antes lo vencido.
+ * Construye la sesión de repaso de ahora: primero las ideas vencidas (las de
+ * menor probabilidad de recuerdo si se pasa `retrievability`; si no, lo más
+ * atrasado) y luego algunas nuevas, hasta `limit`. Una idea nueva solo entra
+ * cuando ha llegado su fecha. Cada grupo se intercala por temas por separado,
+ * para que quien corte la sesión a medias haya visto antes lo vencido.
  */
 export function buildSession(
   items: ScheduledIdea[],
   now: Date = new Date(),
-  { limit = 50, newLimit = 10, interleave = true }: SessionOptions = {},
+  { limit = LIGHT_SESSION_SIZE, newLimit = 10, interleave = true, retrievability }: SessionOptions = {},
 ): ScheduledIdea[] {
   const t = now.getTime();
-  const due = items
-    .filter((i) => i.state.phase !== "new" && new Date(i.state.due).getTime() <= t)
-    .sort((a, b) => new Date(a.state.due).getTime() - new Date(b.state.due).getTime());
-  const fresh = items.filter((i) => i.state.phase === "new").slice(0, newLimit);
+  const dueAt = (i: ScheduledIdea) => new Date(i.state.due).getTime();
+  const key = new Map(
+    items
+      .filter((i) => i.state.phase !== "new" && dueAt(i) <= t)
+      .map((i) => [i, retrievability ? retrievability(i.state, now) : dueAt(i)] as const),
+  );
+  // A igual probabilidad de recuerdo, lo más atrasado primero.
+  const due = [...key.keys()].sort((a, b) => key.get(a)! - key.get(b)! || dueAt(a) - dueAt(b));
+  const fresh = items.filter((i) => i.state.phase === "new" && dueAt(i) <= t).slice(0, newLimit);
   const pickedDue = due.slice(0, limit);
   const pickedFresh = fresh.slice(0, limit - pickedDue.length);
   return interleave ? [...interleaveByTopic(pickedDue), ...interleaveByTopic(pickedFresh)] : [...pickedDue, ...pickedFresh];
