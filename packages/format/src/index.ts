@@ -196,6 +196,12 @@ export const Review = z.object({
 });
 export type Review = z.infer<typeof Review>;
 
+/** Tarjeta retirada de una idea, con su forma inmutable y cuándo se retiró. */
+export interface RetiredCard {
+  form: Form;
+  retiredAt: string;
+}
+
 /**
  * Comprueba que un repaso encaja con su idea y fija la forma. Con `cardId`,
  * la tarjeta debe ser de la idea (actual o retirada, cuya forma nunca cambia)
@@ -205,13 +211,14 @@ export type Review = z.infer<typeof Review>;
 export function alignReview<T extends { cardId?: string | undefined; form?: Form | undefined }>(
   idea: IdeaContent,
   review: T,
-  retiredCards?: Readonly<Record<string, Form>>,
+  retiredCards?: Readonly<Record<string, Form | RetiredCard>>,
 ): { ok: true; review: Omit<T, "form"> & { form: Form } } | { ok: false; reason: string } {
   if (review.cardId !== undefined) {
     const card = idea.cards.find((c) => c.id === review.cardId);
     if (card) return { ok: true, review: { ...review, form: card.form } };
-    const retiredForm =
+    const retired =
       retiredCards && Object.hasOwn(retiredCards, review.cardId) ? retiredCards[review.cardId] : undefined;
+    const retiredForm = typeof retired === "string" ? retired : retired?.form;
     if (retiredForm) return { ok: true, review: { ...review, form: retiredForm } };
     return { ok: false, reason: `La tarjeta ${review.cardId} no es de la idea ${idea.id}` };
   }

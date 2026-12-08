@@ -141,6 +141,19 @@ describe("formato", () => {
       ok: true,
       review: { cardId: "__proto__", form: "explain" },
     });
+    // También acepta tarjetas retiradas con fecha de retirada (`RetiredCard`).
+    const retiredWithDates = JSON.parse(
+      '{"c1":{"form":"recall","retiredAt":"2026-12-01T09:00:00.000Z"},"__proto__":{"form":"explain","retiredAt":"2026-12-01T09:00:00.000Z"}}',
+    ) as Record<string, { form: "recall" | "explain"; retiredAt: string }>;
+    expect(alignReview(i, { cardId: "c1", form: "tell" as const }, retiredWithDates)).toEqual({
+      ok: true,
+      review: { cardId: "c1", form: "recall" },
+    });
+    expect(alignReview(i, { cardId: "__proto__" }, retiredWithDates)).toEqual({
+      ok: true,
+      review: { cardId: "__proto__", form: "explain" },
+    });
+    expect(alignReview(i, { cardId: "constructor" }, retiredWithDates).ok).toBe(false);
     // Una clave del prototipo que no es propia no cuenta como tarjeta retirada.
     expect(alignReview(i, { cardId: "constructor" }, retired).ok).toBe(false);
     expect(alignReview(i, { cardId: "de-otra" }, retired).ok).toBe(false);

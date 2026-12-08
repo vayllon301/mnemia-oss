@@ -1,9 +1,15 @@
 import type { Review } from "@mnemia/format";
-import { createScheduler, newSchedulingState } from "./fsrs.js";
+import { createScheduler, newSchedulingState, type Scheduler } from "./fsrs.js";
 
 export interface RetentionOptions {
   /** Ventana hacia atrás desde `now`, en días. Por defecto, 30. */
   days?: number;
+  /**
+   * Planificador usado para repetir el historial y conocer el `due` previo a
+   * cada repaso. Por defecto, `createScheduler()` (con el mismo ajuste que los
+   * almacenes, para que el `due` reproducido coincida con el programado).
+   */
+  scheduler?: Scheduler;
 }
 
 const MS_PER_DAY = 86_400_000;
@@ -12,11 +18,14 @@ const MS_PER_DAY = 86_400_000;
  * Retención real sobre recuperaciones espaciadas en los últimos `days` días
  * (por defecto 30). Devuelve `null` si no hay datos en la ventana.
  *
- * - **Denominador:** repasos fechados dentro de `[now - days, now]` en los que
- *   la idea estaba ya asentada (`phase === "review"`) justo antes del repaso
- *   **y** había pasado al menos un día completo (`>= 24 h`) desde su repaso
- *   anterior. Excluye repasos de aprendizaje, reaprendizaje y repreguntas en
- *   el mismo día.
+ * - **Denominador (hipótesis práctica):** repasos fechados dentro de
+ *   `[now - days, now]` en los que la idea estaba ya asentada
+ *   (`phase === "review"`) justo antes del repaso, había pasado al menos un día
+ *   completo (`>= 24 h`) desde su repaso anterior **y** el repaso se hizo en su
+ *   vencimiento o después (`reviewedAt >= due` previo). Excluye aprendizaje,
+ *   reaprendizaje, repreguntas en el mismo día y repasos adelantados de ideas
+ *   que todavía no habían vencido (hipótesis: sin exigir vencimiento, repasar
+ *   a diario una idea con vencimiento lejano infla artificialmente la medida).
  * - **Numerador:** los repasos del denominador con calificación distinta de
  *   `again` (`hard`, `good` o `easy`).
  *
@@ -32,7 +41,7 @@ const MS_PER_DAY = 86_400_000;
 export function retention(
   reviews: Pick<Review, "id" | "ideaId" | "grade" | "reviewedAt">[],
   now: Date = new Date(),
-  { days = 30 }: RetentionOptions = {},
+  { days = 30, scheduler }: RetentionOptions = {},
 ): number | null {
   if (reviews.length === 0) return null;
   const nowMs = now.getTime();
@@ -43,7 +52,7 @@ export function retention(
     if (list) list.push(r);
     else byIdea.set(r.ideaId, [r]);
   }
-  const scheduler = createScheduler({ fuzz: false });
+  const engine = scheduler ?? createScheduler();
   let total = 0;
   let hits = 0;
   for (const list of byIdea.values()) {
@@ -63,11 +72,13 @@ export function retention(
     for (const r of ordered) {
       if (r.at > nowMs) continue;
       const elapsedMs = state.lastReview ? r.at - new Date(state.lastReview).getTime() : 0;
-      if (r.at >= cutoff && state.phase === "review" && elapsedMs >= MS_PER_DAY) {
+      const dueMs = new Date(state.due).getTime();
+      // Hipótesis: un repaso solo cuenta para retención si la idea ya había vencido (`r.at >= dueMs`).
+      if (r.at >= cutoff && state.phase === "review" && elapsedMs >= MS_PER_DAY && r.at >= dueMs) {
         total += 1;
         if (r.grade !== "again") hits += 1;
       }
-      state = scheduler.review(state, r.grade, new Date(r.at));
+      state = engine.review(state, r.grade, new Date(r.at));
     }
   }
   return total === 0 ? null : hits / total;

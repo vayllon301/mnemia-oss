@@ -6,12 +6,16 @@ export {
   type MnemiaServerOptions,
 } from "./server.js";
 export {
+  activeRetiredForm,
   applySettingsPatch,
   DEFAULT_SESSION_SIZE,
   defaultSettings,
+  isSameReviewRetry,
   jsonFileStore,
   memoryStore,
   mergeRetiredCards,
+  recalculatedFirstDue,
+  RETIRED_CARD_TTL_MS,
   shouldRecalculateFirstDue,
   STORE_VERSION,
   type AddIdeaInput,
@@ -21,6 +25,7 @@ export {
   type StoreClockOptions,
   type StoreData,
   type StoredIdea,
+  type StoreReviewInput,
 } from "./store.js";
 export {
   createMcpFetchHandler,

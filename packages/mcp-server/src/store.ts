@@ -1,6 +1,15 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
-import { alignReview, type Card, type Form, type Idea, type IdeaStatus, type Notebook, type Review } from "@mnemia/format";
+import {
+  alignReview,
+  type Card,
+  type Form,
+  type Idea,
+  type IdeaStatus,
+  type Notebook,
+  type RetiredCard,
+  type Review,
+} from "@mnemia/format";
 import {
   LIGHT_SESSION_SIZE,
   createScheduler,
@@ -14,6 +23,9 @@ import {
 
 /** Tamaño de sesión ligera por defecto (coincide con el planificador). */
 export const DEFAULT_SESSION_SIZE = LIGHT_SESSION_SIZE;
+
+/** Tiempo que se conservan las tarjetas retiradas para aceptar repasos sin conexión (90 días). */
+export const RETIRED_CARD_TTL_MS = 90 * 86_400_000;
 
 export interface Settings {
   /** Zona horaria IANA de la persona; `null` mientras no la haya indicado. */
@@ -29,8 +41,8 @@ export interface StoredIdea extends ScheduledIdea {
   firstReviewFrom?: string;
   /** Momento en que se archivó estando activa; permite aceptar repasos anteriores. */
   archivedAt?: string;
-  /** Tarjetas retiradas de la idea, con la forma inmutable que tenían. */
-  retiredCards?: Record<string, Form>;
+  /** Tarjetas retiradas de la idea, con su forma inmutable y cuándo se retiraron. */
+  retiredCards?: Record<string, RetiredCard>;
 }
 
 /** Entrada para añadir una idea al almacén. */
@@ -45,13 +57,16 @@ export interface AddIdeaInput {
   firstReviewFrom?: string;
 }
 
+/** Entrada de `Store.review`: admite omitir `form` cuando llega `cardId`. */
+export type StoreReviewInput = Omit<Review, "form"> & { form?: Form | undefined };
+
 export type ReviewOutcome =
-  | { ok: true; state: SchedulingState; failures: number; duplicate: boolean; review: Review }
+  | { ok: true; state?: SchedulingState; failures: number; duplicate: boolean; deleted?: boolean; review: Review }
   | { ok: false; reason: "not_found" }
   | { ok: false; reason: "not_active"; status: IdeaStatus }
   | { ok: false; reason: "too_early"; firstReviewFrom: string }
   | { ok: false; reason: "card_mismatch"; message: string }
-  | { ok: false; reason: "duplicate_conflict"; existingIdeaId: string };
+  | { ok: false; reason: "duplicate_conflict"; existingIdeaId: string; existingReviewedAt: string };
 
 export interface StoreClockOptions {
   /** Reloj inyectable para pruebas. */
@@ -99,10 +114,11 @@ export interface Store {
   setIdeaStatus(ids: string[], status: IdeaStatus, options?: { onlyFrom?: IdeaStatus; at?: string }): Promise<string[]>;
   /**
    * Guarda un repaso de forma atómica e idempotente por `review.id`, respetando
-   * situación, fecha de archivado, primera fecha admisible y tarjetas retiradas,
-   * y devuelve su progreso (con `stateAfterReview`) junto con los fallos totales.
+   * situación, fecha de archivado o borrado, primera fecha admisible y tarjetas
+   * retiradas, y devuelve su progreso (con `stateAfterReview`) junto con los
+   * fallos totales.
    */
-  review(review: Review): Promise<ReviewOutcome>;
+  review(review: StoreReviewInput): Promise<ReviewOutcome>;
   /** Todos los repasos (incluidos los de ideas borradas), ordenados por `(reviewedAt, id)`. */
   listReviews(): Promise<Review[]>;
   getSettings(): Promise<Settings>;
@@ -110,7 +126,7 @@ export interface Store {
 }
 
 /** Versión del archivo de datos autoalojado. Súbela cuando cambie su forma. */
-export const STORE_VERSION = 4;
+export const STORE_VERSION = 5;
 
 /** Forma del archivo JSON de la versión autoalojada. */
 export interface StoreData {
@@ -125,10 +141,10 @@ export interface StoreData {
   firstReviewFrom: Record<string, string>;
   /** Cuándo se archivó cada idea activa, por id de idea. */
   archivedAt: Record<string, string>;
-  /** Tarjetas retiradas de cada idea con su forma original, por id de idea. */
-  retiredCards: Record<string, Record<string, Form>>;
-  /** Ids de ideas borradas, que no se pueden reutilizar. */
-  deletedIdeaIds: string[];
+  /** Tarjetas retiradas de cada idea con su forma original y fecha de retirada, por id de idea. */
+  retiredCards: Record<string, Record<string, RetiredCard>>;
+  /** Ideas borradas (`id -> deletedAt`): no se pueden reutilizar y permiten aceptar repasos anteriores al borrado. */
+  deletedIdeas: Record<string, string>;
   reviews: Review[];
   settings: Settings;
 }
@@ -144,7 +160,7 @@ const empty = (): StoreData => ({
   firstReviewFrom: {},
   archivedAt: {},
   retiredCards: {},
-  deletedIdeaIds: [],
+  deletedIdeas: {},
   reviews: [],
   settings: defaultSettings(),
 });
@@ -165,18 +181,41 @@ const compareReviews = (a: Review, b: Review): number =>
   new Date(a.reviewedAt).getTime() - new Date(b.reviewedAt).getTime() || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
 /**
- * Comprueba que ninguna tarjeta existente o retirada cambie de forma al editar
- * una idea, y devuelve el mapa actualizado de tarjetas retiradas con su forma.
- * El `id` identifica a la tarjeta y su forma es inmutable: cambiar de forma
- * equivale a crear una tarjeta nueva.
+ * Devuelve la forma de una tarjeta retirada si todavía está dentro de los 90
+ * días de retención, o `undefined` si no existe o ya expiró.
+ */
+export function activeRetiredForm(
+  retiredCards: Readonly<Record<string, RetiredCard>> | undefined,
+  cardId: string,
+  now: Date = new Date(),
+): Form | undefined {
+  const entry = getOwn(retiredCards, cardId);
+  if (!entry) return undefined;
+  if (now.getTime() - new Date(entry.retiredAt).getTime() > RETIRED_CARD_TTL_MS) return undefined;
+  return entry.form;
+}
+
+/**
+ * Comprueba que ninguna tarjeta existente o retirada vigente cambie de forma al
+ * editar una idea, purga las retiradas hace más de 90 días y devuelve el mapa
+ * actualizado con su forma y fecha de retirada. El `id` identifica a la tarjeta
+ * y su forma es inmutable: cambiar de forma equivale a crear una tarjeta nueva.
  */
 export function mergeRetiredCards(
   currentCards: readonly Card[],
   nextCards: readonly Card[],
-  currentRetired: Readonly<Record<string, Form>> = {},
-): { ok: true; retiredCards: Record<string, Form> } | { ok: false; cardId: string; expectedForm: Form; receivedForm: Form } {
+  currentRetired: Readonly<Record<string, RetiredCard>> = {},
+  now: Date = new Date(),
+): { ok: true; retiredCards: Record<string, RetiredCard> } | { ok: false; cardId: string; expectedForm: Form; receivedForm: Form } {
+  const nowMs = now.getTime();
+  const nowIso = now.toISOString();
+  const survivingRetired = new Map<string, RetiredCard>();
   const knownForms = new Map<string, Form>();
-  for (const [cardId, form] of Object.entries(currentRetired)) knownForms.set(cardId, form);
+  for (const [cardId, entry] of Object.entries(currentRetired)) {
+    if (nowMs - new Date(entry.retiredAt).getTime() > RETIRED_CARD_TTL_MS) continue;
+    survivingRetired.set(cardId, entry);
+    knownForms.set(cardId, entry.form);
+  }
   for (const card of currentCards) knownForms.set(card.id, card.form);
 
   for (const card of nextCards) {
@@ -187,14 +226,30 @@ export function mergeRetiredCards(
   }
 
   const nextIds = new Set(nextCards.map((c) => c.id));
-  const retiredCards: Record<string, Form> = {};
-  for (const [cardId, form] of Object.entries(currentRetired)) {
-    if (!nextIds.has(cardId)) setOwn(retiredCards, cardId, form);
+  const retiredCards: Record<string, RetiredCard> = {};
+  for (const [cardId, entry] of survivingRetired) {
+    if (!nextIds.has(cardId)) setOwn(retiredCards, cardId, entry);
   }
   for (const card of currentCards) {
-    if (!nextIds.has(card.id)) setOwn(retiredCards, card.id, card.form);
+    if (!nextIds.has(card.id)) setOwn(retiredCards, card.id, { form: card.form, retiredAt: nowIso });
   }
   return { ok: true, retiredCards };
+}
+
+/**
+ * Comprueba si un repaso entrante con el mismo `id` que uno ya guardado es un
+ * reintento del mismo repaso (misma idea, misma tarjeta o forma y misma
+ * calificación) o una reutilización indebida del `reviewId`.
+ */
+export function isSameReviewRetry(
+  existing: Pick<Review, "ideaId" | "cardId" | "form" | "grade">,
+  incoming: Pick<StoreReviewInput, "ideaId" | "cardId" | "form" | "grade">,
+): boolean {
+  if (existing.ideaId !== incoming.ideaId) return false;
+  if (existing.grade !== incoming.grade) return false;
+  if ((existing.cardId ?? undefined) !== (incoming.cardId ?? undefined)) return false;
+  if (existing.cardId === undefined && existing.form !== incoming.form) return false;
+  return true;
 }
 
 /**
@@ -234,6 +289,28 @@ export function shouldRecalculateFirstDue(
 }
 
 /**
+ * Calcula la nueva primera fecha admisible de una idea nueva y aplazada al
+ * cambiar de zona horaria, o `undefined` si no debe cambiar.
+ *
+ * Nunca se mueve hacia más tarde: queda el mínimo entre la anterior y la nueva,
+ * de modo que cambiar la zona hacia el oeste no rechaza repasos hechos sin
+ * conexión con la fecha anterior ni vuelve a esconder una idea ya disponible.
+ */
+export function recalculatedFirstDue(
+  state: SchedulingState,
+  createdAt: string,
+  firstReviewFrom: string | undefined,
+  nextTimeZone: string | null,
+  now: Date,
+): string | undefined {
+  if (!shouldRecalculateFirstDue(state, firstReviewFrom, now)) return undefined;
+  const prevMs = new Date(firstReviewFrom!).getTime();
+  const candidate = firstReviewAt(new Date(createdAt), nextTimeZone);
+  if (candidate.getTime() >= prevMs) return undefined;
+  return candidate.toISOString();
+}
+
+/**
  * Construye un `Store` sobre un documento que se carga y se guarda entero.
  * Las operaciones se encadenan para que dos llamadas a la vez no se pisen
  * (dentro de un mismo proceso).
@@ -261,10 +338,10 @@ function documentStore(
   const scheduler = createScheduler();
 
   // Una idea sin estado o sin situación guardada (datos editados a mano) cuenta como nueva y activa.
-  const stored = (data: StoreData, idea: Idea): StoredIdea => {
+  const stored = (data: StoreData, idea: Idea, includeRetired = false): StoredIdea => {
     const firstReviewFrom = getOwn(data.firstReviewFrom, idea.id);
     const archivedAt = getOwn(data.archivedAt, idea.id);
-    const retiredCards = getOwn(data.retiredCards, idea.id);
+    const retiredCards = includeRetired ? getOwn(data.retiredCards, idea.id) : undefined;
     return {
       idea,
       state: getOwn(data.states, idea.id) ?? newSchedulingState(new Date(idea.createdAt)),
@@ -284,17 +361,13 @@ function documentStore(
           ? { ...i, links: i.links.filter((l) => !removedIds.has(l.ideaId)), updatedAt: atIso }
           : i,
       );
-    const deletedSet = new Set(d.deletedIdeaIds);
     for (const id of removedIds) {
       deleteOwn(d.states, id);
       deleteOwn(d.status, id);
       deleteOwn(d.firstReviewFrom, id);
       deleteOwn(d.archivedAt, id);
       deleteOwn(d.retiredCards, id);
-      if (!deletedSet.has(id)) {
-        d.deletedIdeaIds.push(id);
-        deletedSet.add(id);
-      }
+      setOwn(d.deletedIdeas, id, atIso);
     }
   };
 
@@ -320,23 +393,22 @@ function documentStore(
         return [true, true];
       }),
     listIdeas: (notebookId) =>
-      read((d) => d.ideas.filter((i) => !notebookId || i.notebookId === notebookId).map((i) => stored(d, i))),
+      read((d) => d.ideas.filter((i) => !notebookId || i.notebookId === notebookId).map((i) => stored(d, i, false))),
     getIdea: (id) =>
       read((d) => {
         const idea = d.ideas.find((i) => i.id === id);
-        return idea && stored(d, idea);
+        return idea && stored(d, idea, true);
       }),
     addIdeas: (items) =>
       run((d) => {
         const existingIds = new Set(d.ideas.map((i) => i.id));
-        const deletedIds = new Set(d.deletedIdeaIds);
         const batchIds = new Set<string>();
         for (const item of items) {
           const id = item.idea.id;
           if (batchIds.has(id) || existingIds.has(id)) {
             throw new Error(`Ya existe la idea ${id}`);
           }
-          if (deletedIds.has(id)) {
+          if (getOwn(d.deletedIdeas, id) !== undefined) {
             throw new Error(`No se puede reutilizar el id de una idea borrada: ${id}`);
           }
           batchIds.add(id);
@@ -365,15 +437,16 @@ function documentStore(
       }),
     updateIdeas: (ids, change) =>
       run((d) => {
+        const at = now();
         const found = new Map(d.ideas.filter((i) => ids.includes(i.id)).map((i) => [i.id, i]));
         // `change` recibe copias: lo que toque sin devolverlo en `save` no se guarda.
         const { save, result } = change(structuredClone(found));
-        const pending: { index: number; id: string; idea: Idea; retiredCards: Record<string, Form> }[] = [];
+        const pending: { index: number; id: string; idea: Idea; retiredCards: Record<string, RetiredCard> }[] = [];
         for (const [id, idea] of save) {
           const current = found.get(id);
           if (!current) continue;
           const updated: Idea = { ...idea, id, notebookId: current.notebookId };
-          const merged = mergeRetiredCards(current.cards, updated.cards, getOwn(d.retiredCards, id));
+          const merged = mergeRetiredCards(current.cards, updated.cards, getOwn(d.retiredCards, id), at);
           if (!merged.ok) {
             throw new Error(
               `La forma de la tarjeta ${merged.cardId} no puede cambiar (${merged.expectedForm} → ${merged.receivedForm}): crea otra tarjeta`,
@@ -419,20 +492,51 @@ function documentStore(
       run<ReviewOutcome>((d) => {
         const existing = d.reviews.find((r) => r.id === review.id);
         if (existing) {
-          if (existing.ideaId !== review.ideaId) {
-            return [{ ok: false, reason: "duplicate_conflict", existingIdeaId: existing.ideaId }, false];
+          if (!isSameReviewRetry(existing, review)) {
+            return [
+              {
+                ok: false,
+                reason: "duplicate_conflict",
+                existingIdeaId: existing.ideaId,
+                existingReviewedAt: existing.reviewedAt,
+              },
+              false,
+            ];
           }
           const idea = d.ideas.find((i) => i.id === existing.ideaId);
-          if (!idea) return [{ ok: false, reason: "not_found" }, false];
-          const current = stored(d, idea);
-          const failures = d.reviews.filter((r) => r.ideaId === idea.id && r.grade === "again").length;
+          const failures = d.reviews.filter((r) => r.ideaId === existing.ideaId && r.grade === "again").length;
+          if (!idea) {
+            return [{ ok: true, failures, duplicate: true, deleted: true, review: existing }, false];
+          }
+          const current = stored(d, idea, false);
           return [{ ok: true, state: current.state, failures, duplicate: true, review: existing }, false];
         }
-        const idea = d.ideas.find((i) => i.id === review.ideaId);
-        if (!idea) return [{ ok: false, reason: "not_found" }, false];
-        const current = stored(d, idea);
         const at = new Date(review.reviewedAt);
         const atMs = at.getTime();
+        const idea = d.ideas.find((i) => i.id === review.ideaId);
+        if (!idea) {
+          const deletedAt = getOwn(d.deletedIdeas, review.ideaId);
+          if (!deletedAt || atMs >= new Date(deletedAt).getTime()) {
+            return [{ ok: false, reason: "not_found" }, false];
+          }
+          if (review.cardId === undefined && !review.form) {
+            return [
+              { ok: false, reason: "card_mismatch", message: "Indica la tarjeta (cardId) o la forma (form) con la que se preguntó" },
+              false,
+            ];
+          }
+          const inferredForm =
+            review.form ??
+            (review.cardId !== undefined
+              ? d.reviews.find((r) => r.ideaId === review.ideaId && r.cardId === review.cardId)?.form
+              : undefined) ??
+            "recall";
+          const saved: Review = { ...review, form: inferredForm, reviewedAt: at.toISOString() };
+          d.reviews.push(saved);
+          const failures = d.reviews.filter((r) => r.ideaId === review.ideaId && r.grade === "again").length;
+          return [{ ok: true, failures, duplicate: false, deleted: true, review: saved }, true];
+        }
+        const current = stored(d, idea, true);
         if (current.status === "inbox") {
           return [{ ok: false, reason: "not_active", status: "inbox" }, false];
         }
@@ -469,9 +573,9 @@ function documentStore(
         if (tzChanged) {
           const at = options?.at ?? now();
           for (const idea of d.ideas) {
-            const item = stored(d, idea);
-            if (shouldRecalculateFirstDue(item.state, item.firstReviewFrom, at)) {
-              const nextDue = firstReviewAt(new Date(idea.createdAt), next.timeZone).toISOString();
+            const item = stored(d, idea, false);
+            const nextDue = recalculatedFirstDue(item.state, idea.createdAt, item.firstReviewFrom, next.timeZone, at);
+            if (nextDue) {
               setOwn(d.firstReviewFrom, idea.id, nextDue);
               setOwn(d.states, idea.id, { ...item.state, due: nextDue });
             }

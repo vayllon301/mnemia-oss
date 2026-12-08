@@ -14,6 +14,7 @@ import {
   firstReviewAt,
   isFinished,
   isValidTimeZone,
+  lastReviewedAt,
   lightFeedback,
   newSchedulingState,
   pickBridge,
@@ -378,6 +379,170 @@ describe("situación de idea, puente, retención y actividad diaria", () => {
     expect(alone.items[0]?.card.form).toBe("recall");
   });
 
+  it("la tarjeta puente no atrapa una idea vencida dos sesiones seguidas al saltarla", () => {
+    const scheduler = createScheduler({ fuzz: false });
+    const t0 = new Date("2026-11-01T09:00:00.000Z");
+    // Cuatro ideas asentadas (tres con tarjeta profunda y una solo de recordar) vencen tras el último repaso.
+    const items = [
+      { idea: multi("a", ["recall", "explain"]), state: scheduler.review(newSchedulingState(t0), "easy", t0), status: "active" as const },
+      { idea: multi("b", ["recall", "apply"]), state: scheduler.review(newSchedulingState(t0), "easy", t0), status: "active" as const },
+      { idea: multi("c", ["recall", "connect"]), state: scheduler.review(newSchedulingState(t0), "easy", t0), status: "active" as const },
+      { idea: multi("d", ["recall"]), state: scheduler.review(newSchedulingState(t0), "easy", t0), status: "active" as const },
+    ];
+    // Damos estabilidades distintas para que a sea la candidata preferida si siguiera siendo elegible.
+    items[0]!.state = { ...items[0]!.state, stability: 40, due: "2026-12-01T09:00:00.000Z" };
+    items[1]!.state = { ...items[1]!.state, stability: 30, due: "2026-12-01T09:00:00.000Z" };
+    items[2]!.state = { ...items[2]!.state, stability: 20, due: "2026-12-01T09:00:00.000Z" };
+    items[3]!.state = { ...items[3]!.state, stability: 10, due: "2026-12-01T09:00:00.000Z" };
+
+    const reviews: { ideaId: string; form: "recall"; grade: "easy" | "good"; reviewedAt: string }[] = items.map((x) => ({
+      ideaId: x.idea.id,
+      form: "recall",
+      grade: "easy",
+      reviewedAt: t0.toISOString(),
+    }));
+
+    // Sesión 1 (1 dic 10:00Z): todas vencieron después de t0; a sale reservada como puente y b,c,d van en items.
+    const s1Time = new Date("2026-12-01T10:00:00.000Z");
+    const s1 = planSession(items, s1Time, {
+      pace: "light",
+      sessionSize: 15,
+      retrievability: scheduler.retrievability,
+      recalledIds: recalledIdeaIds(reviews, s1Time),
+      lastReviewedAt: lastReviewedAt(reviews, s1Time) ?? null,
+    });
+    expect(s1.bridge?.entry.idea.id).toBe("a");
+    expect(s1.items.map((x) => x.entry.idea.id).sort()).toEqual(["b", "c", "d"]);
+
+    // La persona repasa items (b, c, d) a las 10:01Z y SALTA la puente a.
+    // Además, al día siguiente vencen otras tres ideas (e, f, g) más nuevas.
+    const reviewAt = new Date("2026-12-01T10:01:00.000Z");
+    for (const item of s1.items) {
+      const target = items.find((x) => x.idea.id === item.entry.idea.id)!;
+      target.state = scheduler.review(target.state, "good", reviewAt);
+      reviews.push({ ideaId: target.idea.id, form: "recall", grade: "good", reviewedAt: reviewAt.toISOString() });
+    }
+    const extraDue = ["e", "f", "g"].map((id, idx) => {
+      const st = scheduler.review(newSchedulingState(t0), "easy", t0);
+      reviews.push({ ideaId: id, form: "recall", grade: "easy", reviewedAt: t0.toISOString() });
+      return {
+        idea: multi(id, ["recall", "explain"]),
+        state: { ...st, stability: 25 - idx, due: "2026-12-02T08:00:00.000Z" },
+        status: "active" as const,
+      };
+    });
+    items.push(...extraDue);
+
+    // Sesión 2 (2 dic 10:00Z): hay 4 vencidas (a, e, f, g). Aunque a tiene mayor estabilidad (40 > 25),
+    // venció ANTES del último repaso (1 dic 10:01Z), así que NO puede volver a reservarse como puente:
+    // entra en items en forma recall, y e (vencida el 2 dic 08:00Z) pasa a ser la puente.
+    let prevBridgeId: string | undefined = s1.bridge?.entry.idea.id;
+    for (let day = 2; day <= 6; day += 1) {
+      const at = new Date(Date.UTC(2026, 11, day, 10, 0, 0));
+      // Forzamos que haya al menos tres ideas vencidas cada día (incluida cualquier puente saltada del día previo).
+      const newFresh = {
+        idea: multi(`n${day}`, ["recall", "explain"]),
+        state: { ...scheduler.review(newSchedulingState(t0), "easy", t0), stability: 15 + day, due: new Date(at.getTime() - 3600_000).toISOString() },
+        status: "active" as const,
+      };
+      reviews.push({ ideaId: newFresh.idea.id, form: "recall", grade: "easy", reviewedAt: t0.toISOString() });
+      items.push(newFresh);
+
+      const session = planSession(items, at, {
+        pace: "light",
+        sessionSize: 15,
+        retrievability: scheduler.retrievability,
+        recalledIds: recalledIdeaIds(reviews, at),
+        lastReviewedAt: lastReviewedAt(reviews, at) ?? null,
+      });
+      if (prevBridgeId) {
+        // La puente saltada la sesión anterior entra ahora en items en forma recall y nunca repite como puente.
+        expect(session.bridge?.entry.idea.id).not.toBe(prevBridgeId);
+        const recovered = session.items.find((x) => x.entry.idea.id === prevBridgeId);
+        expect(recovered).toBeDefined();
+        expect(recovered?.card.form).toBe("recall");
+      }
+      prevBridgeId = session.bridge?.entry.idea.id;
+      const doneAt = new Date(at.getTime() + 60_000);
+      for (const it of session.items) {
+        const target = items.find((x) => x.idea.id === it.entry.idea.id)!;
+        target.state = scheduler.review(target.state, "good", doneAt);
+        reviews.push({ ideaId: target.idea.id, form: "recall", grade: "good", reviewedAt: doneAt.toISOString() });
+      }
+    }
+  });
+
+  it("simulación larga (300 ideas, 10 nuevas/día, sesión de 15 saltando siempre la puente): el retraso máximo no crece por la puente", () => {
+    const runSimulation = (withBridge: boolean) => {
+      const scheduler = createScheduler({ fuzz: false });
+      const start = new Date("2026-01-01T09:00:00.000Z");
+      const DAY_MS = 86_400_000;
+      const entries = Array.from({ length: 300 }, (_, i) => ({
+        idea: multi(`i${i}`, i % 2 === 0 ? ["recall", "explain"] : ["recall"]),
+        state: newSchedulingState(start),
+        status: "active" as const,
+      }));
+      const reviews: { ideaId: string; form: "recall"; grade: "good"; reviewedAt: string }[] = [];
+      let maxOverdueDays = 0;
+      let maxConsecutiveBridge = 0;
+      let lastBridgeId: string | undefined;
+      let consecutiveBridge = 0;
+      let bridgeOffers = 0;
+
+      for (let day = 0; day < 120; day += 1) {
+        const at = new Date(start.getTime() + day * DAY_MS);
+        for (const e of entries) {
+          if (e.state.phase !== "new") {
+            const overdueDays = (at.getTime() - new Date(e.state.due).getTime()) / DAY_MS;
+            if (overdueDays > maxOverdueDays) maxOverdueDays = overdueDays;
+          }
+        }
+        const session = planSession(entries, at, {
+          pace: "light",
+          sessionSize: 15,
+          newLimit: 10,
+          retrievability: scheduler.retrievability,
+          ...(withBridge
+            ? {
+                recalledIds: recalledIdeaIds(reviews, at),
+                lastReviewedAt: lastReviewedAt(reviews, at) ?? null,
+              }
+            : {}),
+        });
+        if (session.bridge) {
+          bridgeOffers += 1;
+          if (session.bridge.entry.idea.id === lastBridgeId) {
+            consecutiveBridge += 1;
+          } else {
+            lastBridgeId = session.bridge.entry.idea.id;
+            consecutiveBridge = 1;
+          }
+          if (consecutiveBridge > maxConsecutiveBridge) maxConsecutiveBridge = consecutiveBridge;
+        } else {
+          lastBridgeId = undefined;
+          consecutiveBridge = 0;
+        }
+        // La persona repasa todos los `items` y SIEMPRE salta `bridge`.
+        for (let k = 0; k < session.items.length; k += 1) {
+          const item = session.items[k]!;
+          const reviewAt = new Date(at.getTime() + (k + 1) * 1000);
+          const target = entries.find((e) => e.idea.id === item.entry.idea.id)!;
+          target.state = scheduler.review(target.state, "good", reviewAt);
+          reviews.push({ ideaId: target.idea.id, form: "recall", grade: "good", reviewedAt: reviewAt.toISOString() });
+        }
+      }
+      return { maxOverdueDays, maxConsecutiveBridge, bridgeOffers };
+    };
+
+    const withBridge = runSimulation(true);
+    const withoutBridge = runSimulation(false);
+    expect(withBridge.bridgeOffers).toBeGreaterThan(0);
+    // Ninguna idea sale reservada como puente dos sesiones seguidas.
+    expect(withBridge.maxConsecutiveBridge).toBe(1);
+    // El retraso máximo no se dispara por la puente (antes llegaba a 49 días frente a pocos días sin puente).
+    expect(withBridge.maxOverdueDays).toBeLessThanOrEqual(withoutBridge.maxOverdueDays + 2);
+  });
+
   it("planSession aplica min(limit, sessionSize) en ligero y tope por defecto y máximo en profundo", () => {
     const scheduler = createScheduler({ fuzz: false });
     const past = new Date("2026-11-01T09:00:00.000Z");
@@ -399,7 +564,7 @@ describe("situación de idea, puente, retención y actividad diaria", () => {
     expect(planSession(many, now, { pace: "deep", limit: 205 }).items).toHaveLength(100);
   });
 
-  it("calcula la retención solo sobre recuperaciones espaciadas (>= 1 día) en fase review", () => {
+  it("calcula la retención solo sobre recuperaciones espaciadas (>= 1 día) en fase review y en o después del vencimiento", () => {
     expect(retention([], now)).toBeNull();
     const t = (iso: string) => iso;
     // Idea que aún solo está aprendiéndose: sin datos de retención.
@@ -415,38 +580,87 @@ describe("situación de idea, puente, retención y actividad diaria", () => {
         now,
       ),
     ).toBeNull();
-    // Exactamente 24 h después del repaso anterior en fase review sí cuenta.
+    // 24 h después de `easy` todavía NO ha vencido (vence en 7 días): NO cuenta para retención.
     expect(
       retention(
         [
-          { id: "e1", ideaId: "exacta", grade: "easy", reviewedAt: t("2026-12-01T09:00:00.000Z") },
-          { id: "e2", ideaId: "exacta", grade: "good", reviewedAt: t("2026-12-02T09:00:00.000Z") },
+          { id: "e1", ideaId: "temprana", grade: "easy", reviewedAt: t("2026-12-01T09:00:00.000Z") },
+          { id: "e2", ideaId: "temprana", grade: "good", reviewedAt: t("2026-12-02T09:00:00.000Z") },
+        ],
+        now,
+      ),
+    ).toBeNull();
+    // Exactamente en el vencimiento (>= 24 h y reviewedAt >= due) tras asentarse en review (again → good → good vence en 24 h): sí cuenta.
+    expect(
+      retention(
+        [
+          { id: "x1", ideaId: "exacta", grade: "again", reviewedAt: t("2026-12-01T09:00:00.000Z") },
+          { id: "x2", ideaId: "exacta", grade: "good", reviewedAt: t("2026-12-01T09:05:00.000Z") },
+          { id: "x3", ideaId: "exacta", grade: "good", reviewedAt: t("2026-12-01T09:15:00.000Z") },
+          { id: "x4", ideaId: "exacta", grade: "good", reviewedAt: t("2026-12-02T09:15:00.000Z") },
         ],
         now,
       ),
     ).toBe(1);
-    // Idea "constructor" y "__proto__" asentadas: easy pasa a review, luego un fallo y un acierto espaciados en últimos 30 días.
+    // Idea "constructor" y "__proto__" asentadas: easy pasa a review, luego un fallo y un acierto espaciados en o después del vencimiento.
     const reviews = [
       // Idea vieja sin ningún repaso en la ventana de 30 días: se salta sin afectar.
       { id: "old1", ideaId: "antigua", grade: "easy" as const, reviewedAt: t("2026-09-01T09:00:00.000Z") },
       { id: "old2", ideaId: "antigua", grade: "again" as const, reviewedAt: t("2026-09-10T09:00:00.000Z") },
       // Fuera de la ventana de 30 días: asienta la idea.
       { id: "r1", ideaId: "constructor", grade: "easy" as const, reviewedAt: t("2026-10-15T09:00:00.000Z") },
-      // En últimos 30 días, en fase review y >1 día después → fallo (0/1), pasa a relearning.
+      // En últimos 30 días, en fase review, >1 día después y vencida → fallo (0/1), pasa a relearning.
       { id: "r2", ideaId: "constructor", grade: "again" as const, reviewedAt: t("2026-11-20T09:00:00.000Z") },
       // Reaprendizaje: NO cuenta en retención, devuelve a review.
       { id: "r3", ideaId: "constructor", grade: "good" as const, reviewedAt: t("2026-11-20T09:15:00.000Z") },
-      // Repregunta 10 minutos después ya en review: <1 día, NO cuenta.
+      // Repregunta 10 minutos después ya en review: <1 día y antes de due, NO cuenta.
       { id: "r3b", ideaId: "constructor", grade: "good" as const, reviewedAt: t("2026-11-20T09:25:00.000Z") },
-      // Otra vez en review y 15 días después → acierto (1/2).
+      // Otra vez en review, 15 días después y vencida → acierto (1/2).
       { id: "r4", ideaId: "constructor", grade: "good" as const, reviewedAt: t("2026-12-05T09:00:00.000Z") },
-      // En otra idea con id "__proto__": easy asienta, luego acierto espaciado en review (2/3).
+      // En otra idea con id "__proto__": easy asienta, luego acierto espaciado y vencido en review (2/3).
       { id: "r5", ideaId: "__proto__", grade: "easy" as const, reviewedAt: t("2026-11-10T09:00:00.000Z") },
       { id: "r6", ideaId: "__proto__", grade: "hard" as const, reviewedAt: t("2026-12-01T09:00:00.000Z") },
       // Repaso futuro: ignorado.
       { id: "r7", ideaId: "__proto__", grade: "again" as const, reviewedAt: t("2026-12-09T09:00:00.000Z") },
     ];
     expect(retention(reviews, now)).toBeCloseTo(2 / 3);
+  });
+
+  it("la retención no se infla con repasos diarios adelantados de una idea que aún no vence", () => {
+    const scheduler = createScheduler();
+    // Idea A: asentada el 1 nov, vencida y fallada el 15 nov → retención real 0.
+    const reviews: { id: string; ideaId: string; grade: "again" | "good" | "easy"; reviewedAt: string }[] = [
+      { id: "a1", ideaId: "a", grade: "easy", reviewedAt: "2026-11-01T09:00:00.000Z" },
+      { id: "a2", ideaId: "a", grade: "again", reviewedAt: "2026-11-15T09:00:00.000Z" },
+    ];
+    // Idea B: asentada en septiembre-octubre con vencimiento lejano (2027).
+    let stB = scheduler.review(newSchedulingState(new Date("2026-08-01T09:00:00.000Z")), "easy", new Date("2026-08-01T09:00:00.000Z"));
+    reviews.push({ id: "b1", ideaId: "b", grade: "easy", reviewedAt: "2026-08-01T09:00:00.000Z" });
+    const b2At = new Date(stB.due);
+    stB = scheduler.review(stB, "easy", b2At);
+    reviews.push({ id: "b2", ideaId: "b", grade: "easy", reviewedAt: b2At.toISOString() });
+    const b3At = new Date(stB.due);
+    expect(b3At.getTime()).toBeLessThan(new Date("2026-11-16T09:00:00.000Z").getTime());
+    stB = scheduler.review(stB, "easy", b3At);
+    reviews.push({ id: "b3", ideaId: "b", grade: "easy", reviewedAt: b3At.toISOString() });
+    // Comprobamos que el vencimiento de B está en 2027 (p. ej. marzo o posterior).
+    expect(new Date(stB.due).getUTCFullYear()).toBeGreaterThanOrEqual(2027);
+
+    // 20 repasos diarios de B durante noviembre/diciembre, todos MUY anteriores a su vencimiento.
+    const startDaily = new Date("2026-11-16T09:00:00.000Z");
+    for (let i = 0; i < 20; i += 1) {
+      const at = new Date(startDaily.getTime() + i * 86_400_000);
+      stB = scheduler.review(stB, "good", at);
+      reviews.push({ id: `b-early-${i}`, ideaId: "b", grade: "good", reviewedAt: at.toISOString() });
+    }
+    const evalAt = new Date("2026-12-07T09:00:00.000Z");
+    // Sin el arreglo subía a 20/21 (~0,95); exigiendo vencimiento sigue siendo 0.
+    expect(retention(reviews, evalAt)).toBe(0);
+
+    // Cuando finalmente se repasa B en su vencimiento, ese repaso sí cuenta.
+    const dueB = new Date(stB.due);
+    reviews.push({ id: "b-due", ideaId: "b", grade: "good", reviewedAt: dueB.toISOString() });
+    expect(retention(reviews, dueB)).toBe(1);
   });
 
   it("calcula los repasos por día en el calendario de la persona y estima los minutos", () => {

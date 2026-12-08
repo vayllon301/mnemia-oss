@@ -143,6 +143,34 @@ export function recalledIdeaIds(
   return ids;
 }
 
+/**
+ * Instante del repaso más reciente de la cuenta en o antes de `now`, o
+ * `undefined` si todavía no hay ninguno. Sirve para decidir qué ideas vencidas
+ * pueden reservarse como tarjeta puente sin atrapar ninguna sesión tras sesión.
+ */
+export function lastReviewedAt(
+  reviews: Pick<Review, "reviewedAt">[],
+  now: Date = new Date(),
+): Date | undefined {
+  const nowMs = now.getTime();
+  let latest = -Infinity;
+  for (const r of reviews) {
+    const ms = new Date(r.reviewedAt).getTime();
+    if (ms <= nowMs && ms > latest) latest = ms;
+  }
+  return Number.isFinite(latest) ? new Date(latest) : undefined;
+}
+
+function latestStateReviewMs(items: readonly ScheduledIdea[], nowMs: number): number | undefined {
+  let latest = -Infinity;
+  for (const item of items) {
+    if (!item.state.lastReview) continue;
+    const ms = new Date(item.state.lastReview).getTime();
+    if (ms <= nowMs && ms > latest) latest = ms;
+  }
+  return Number.isFinite(latest) ? latest : undefined;
+}
+
 export interface BridgeSelection {
   item: ScheduledIdea;
   card: Card;
@@ -157,20 +185,35 @@ export interface BridgeOptions {
    * alguna vez una tarjeta de recordar.
    */
   recalledIds: ReadonlySet<string>;
+  /**
+   * Instante del repaso más reciente de cualquier idea de la cuenta (ver
+   * `lastReviewedAt`). Si se omite (`undefined`), se toma el `state.lastReview`
+   * más reciente de las candidatas; `null` indica que no hay repasos previos.
+   *
+   * Hipótesis: solo se puede reservar como puente una idea cuyo vencimiento
+   * (`state.due`) sea posterior a este instante. Si la persona ya repasó algo
+   * estando la idea vencida (por ejemplo tras saltarla en la sesión anterior),
+   * entra en `items` en forma `recall` y nunca queda atrapada sesión tras sesión.
+   */
+  lastReviewedAt?: Date | string | null;
 }
 
 /**
  * Tarjeta puente al final de una sesión ligera (ADR 0003): reserva una única
  * idea activa, vencida, asentada (`phase === "review"`), con evidencia de
- * acierto en `recall` y alguna tarjeta profunda (`explain`, `apply`, `connect`
- * o `tell`), para ofrecerla al final en lugar de su tarjeta de recordar.
+ * acierto en `recall`, vencida después del último repaso de la cuenta y con
+ * alguna tarjeta profunda (`explain`, `apply`, `connect` o `tell`), para
+ * ofrecerla al final en lugar de su tarjeta de recordar.
  *
- * Hipótesis sin datos de uso detrás: elegir la candidata más estable (para
- * subir el esfuerzo donde ya hay base), rotar por sus tarjetas profundas en el
- * orden de la escalera de formas y reservarla fuera de `items` para que sea un
- * único repaso de la idea en la sesión (si se acepta cuenta para FSRS como
- * cualquier otro según ADR 0001; si se salta, sigue vencida para la siguiente
- * sesión).
+ * Hipótesis sin datos de uso detrás:
+ * - Elegir la candidata más estable (para subir el esfuerzo donde ya hay base)
+ *   y rotar por sus tarjetas profundas en el orden de la escalera de formas.
+ * - Reservarla fuera de `items` para que sea un único repaso de la idea en la
+ *   sesión (si se acepta cuenta para FSRS según ADR 0001).
+ * - Exigir `state.due > lastReviewedAt` para evitar estado adicional y que una
+ *   puente saltada no vuelva a reservarse sesión tras sesión: en cuanto la
+ *   persona repasa cualquier otra idea, la saltada deja de ser elegible como
+ *   puente y entra en `items` con su tarjeta de recordar.
  */
 export function pickBridge(
   candidates: ScheduledIdea[],
@@ -179,12 +222,20 @@ export function pickBridge(
 ): BridgeSelection | undefined {
   if (pace !== "light" || candidates.length === 0 || !options) return undefined;
   const nowMs = (options.now ?? new Date()).getTime();
+  const lastReviewMs =
+    options.lastReviewedAt === null
+      ? undefined
+      : options.lastReviewedAt !== undefined
+        ? new Date(options.lastReviewedAt).getTime()
+        : latestStateReviewMs(candidates, nowMs);
   const ladder = (c: Card) => Form.options.indexOf(c.form);
   let best: { item: ScheduledIdea; deepCards: Card[] } | undefined;
   for (const item of candidates) {
     if (item.status && item.status !== "active") continue;
     if (item.state.phase !== "review") continue;
-    if (new Date(item.state.due).getTime() > nowMs) continue;
+    const dueMs = new Date(item.state.due).getTime();
+    if (dueMs > nowMs) continue;
+    if (lastReviewMs !== undefined && dueMs <= lastReviewMs) continue;
     if (!options.recalledIds.has(item.idea.id)) continue;
     const deepCards = item.idea.cards.filter((c) => c.form !== "recall").sort((a, b) => ladder(a) - ladder(b));
     if (deepCards.length === 0) continue;
@@ -211,6 +262,12 @@ export interface PlanSessionOptions extends SessionOptions {
   sessionSize?: number;
   /** Ideas con evidencia de recuperación en `recall`, para reservar tarjeta puente en ligero. */
   recalledIds?: ReadonlySet<string>;
+  /**
+   * Instante del repaso más reciente de cualquier idea de la cuenta (ver
+   * `lastReviewedAt`), para no reservar como puente ideas que ya estaban
+   * vencidas cuando la persona repasó por última vez.
+   */
+  lastReviewedAt?: Date | string | null;
 }
 
 export interface PlannedSessionItem {
@@ -230,8 +287,9 @@ export interface PlannedSession {
  *
  * - En `light`, el total de ideas es `min(limit, sessionSize)` (acotado por
  *   `MAX_SESSION_LIMIT`); se reserva la puente solo si queda al menos otra idea
- *   en `items` (hipótesis: así la sesión ligera nunca queda vacía ni atrapa una
- *   sola idea vencida si la persona salta la puente).
+ *   en `items` y si venció después del último repaso de la cuenta (hipótesis:
+ *   así la sesión ligera nunca queda vacía ni atrapa una idea vencida sesión
+ *   tras sesión cuando la persona salta la puente).
  * - En `deep`, el tope por defecto es `DEEP_SESSION_DEFAULT_LIMIT` (50) y el
  *   máximo `MAX_SESSION_LIMIT` (100), sin tarjeta puente.
  */
@@ -246,6 +304,7 @@ export function planSession(
     interleave = true,
     retrievability,
     recalledIds,
+    lastReviewedAt: lastReviewOpt,
   }: PlanSessionOptions = {},
 ): PlannedSession {
   const effectiveLimit =
@@ -260,11 +319,16 @@ export function planSession(
     ...(retrievability ? { retrievability } : {}),
   });
 
-  // Hipótesis: solo reservamos puente si hay al menos otra idea en `items`, para
-  // que al saltarla siga vencida y entre en `items` en la siguiente sesión.
+  // Hipótesis: solo reservamos puente si hay al menos otra idea en `items` y la
+  // candidata venció después del último repaso de la cuenta; si se salta tras
+  // repasar otras ideas, en la siguiente sesión ya no se reserva y entra en `items`.
+  const fallbackLastReviewMs = lastReviewOpt === undefined ? latestStateReviewMs(items, now.getTime()) : undefined;
+  const effectiveLastReviewedAt =
+    lastReviewOpt !== undefined ? lastReviewOpt : fallbackLastReviewMs !== undefined ? new Date(fallbackLastReviewMs) : null;
+
   const bridgePick =
     pace === "light" && picked.length >= 2 && recalledIds
-      ? pickBridge(picked, "light", { now, recalledIds })
+      ? pickBridge(picked, "light", { now, recalledIds, lastReviewedAt: effectiveLastReviewedAt })
       : undefined;
 
   const remaining = bridgePick ? picked.filter((entry) => entry.idea.id !== bridgePick.item.idea.id) : picked;

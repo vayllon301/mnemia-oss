@@ -529,7 +529,7 @@ describe("servidor MCP", () => {
     expect(await store.listReviews()).toHaveLength(0);
     expect((await store.getIdea(second.ideaId))?.state.reps).toBe(0);
 
-    // Con reviewId estable: repetir la llamada devuelve el mismo resultado sin volver a programar.
+    // Con reviewId estable: repetir exactamente el mismo repaso devuelve éxito con duplicate: true y el reviewedAt original.
     const rev1 = await tool("record_review", {
       reviewId: "rev-estable-1",
       ideaId: first.ideaId,
@@ -539,6 +539,9 @@ describe("servidor MCP", () => {
       queue: session.queue,
     });
     expect(rev1.isError).toBe(false);
+    expect(rev1.data.duplicate).toBeUndefined();
+    expect(rev1.data.reviewedAt).toBe("2026-12-08T09:00:00.000Z");
+
     clock = new Date("2026-12-08T09:05:00.000Z");
     const retry = await tool("record_review", {
       reviewId: "rev-estable-1",
@@ -549,9 +552,33 @@ describe("servidor MCP", () => {
       queue: session.queue,
     });
     expect(retry.isError).toBe(false);
-    expect(retry.data).toEqual(rev1.data);
+    expect(retry.data).toEqual({ ...rev1.data, duplicate: true });
+    expect(retry.data.reviewedAt).toBe("2026-12-08T09:00:00.000Z");
     expect(await store.listReviews()).toHaveLength(1);
     expect((await store.getIdea(first.ideaId))?.state.reps).toBe(1);
+
+    // 13 días después, reutilizar el mismo reviewId para la MISMA idea con otra calificación falla en vez de descartar en silencio.
+    clock = new Date("2026-12-21T09:00:00.000Z");
+    const wrongGrade = await tool("record_review", {
+      reviewId: "rev-estable-1",
+      ideaId: first.ideaId,
+      cardId: first.card.id,
+      pace: "light",
+      grade: "again",
+    });
+    expect(wrongGrade.isError).toBe(true);
+    expect(wrongGrade.data).toMatch(/ya se usó para otro repaso/i);
+    expect(wrongGrade.data).toMatch(/nuevo|UUID/i);
+
+    // Reutilizar el mismo reviewId con otra tarjeta o forma sobre la misma idea también falla.
+    const wrongCard = await tool("record_review", {
+      reviewId: "rev-estable-1",
+      ideaId: first.ideaId,
+      form: "explain",
+      grade: "good",
+    });
+    expect(wrongCard.isError).toBe(true);
+    expect(wrongCard.data).toMatch(/ya se usó para otro repaso/i);
 
     // Reutilizar el mismo reviewId para otra idea se rechaza.
     const conflict = await tool("record_review", {
@@ -561,7 +588,129 @@ describe("servidor MCP", () => {
       grade: "good",
     });
     expect(conflict.isError).toBe(true);
+    expect(conflict.data).toMatch(/ya se usó para otro repaso/i);
     expect(await store.listReviews()).toHaveLength(1);
+  });
+
+  it("record_review pide un identificador único (UUID) en su descripción y get_review_session describe la regla real de la puente", async () => {
+    const { client } = await connect();
+    const { tools } = await client.listTools();
+    const byName = new Map(tools.map((t) => [t.name, t]));
+    const rec = byName.get("record_review");
+    expect(rec?.description).toMatch(/UUID/i);
+    expect(rec?.description).toMatch(/contador/i);
+    expect(rec?.description).toMatch(/duplicate/i);
+    const reviewIdSchema = (rec?.inputSchema as { properties?: Record<string, { description?: string }> })?.properties?.reviewId;
+    expect(reviewIdSchema?.description).toMatch(/UUID/i);
+    const sess = byName.get("get_review_session");
+    expect(sess?.description).toMatch(/último repaso/i);
+    expect(sess?.description).toMatch(/items/i);
+  });
+
+  it("get_review_session no atrapa la puente saltada cuando hay tres o más ideas vencidas", async () => {
+    const { tool, store } = await seeded();
+    const nb = (await store.listNotebooks())[0]!;
+    // Añadimos una tercera idea con tarjeta profunda para tener 3 vencidas (2 con profunda).
+    clock = new Date("2026-12-07T09:00:00.000Z");
+    const extra = (
+      await tool("add_ideas", {
+        notebookId: nb.id,
+        provider: "claude",
+        ideas: [
+          {
+            title: "El ribosoma sintetiza proteínas",
+            rubric: ["Traduce ARNm a proteínas"],
+            topics: ["ribosoma"],
+            cards: [
+              { prompt: "¿Qué hace el ribosoma?", answer: "Sintetiza proteínas" },
+              { form: "explain", prompt: "¿Cómo lee el ARNm el ribosoma?" },
+            ],
+          },
+        ],
+      })
+    ).data;
+    await tool("accept_ideas", { ideaIds: extra.ids });
+
+    // Asentamos las 3 ideas el 8 dic con easy.
+    clock = new Date("2026-12-08T09:00:00.000Z");
+    const init = (await tool("get_review_session", { pace: "light" })).data;
+    expect(init.items).toHaveLength(3);
+    for (let i = 0; i < init.items.length; i += 1) {
+      clock = new Date(`2026-12-08T09:0${i}:00.000Z`);
+      await tool("record_review", { ideaId: init.items[i].ideaId, cardId: init.items[i].card.id, pace: "light", grade: "easy" });
+    }
+
+    // El 15 ene las 3 están vencidas (y vencieron tras el último repaso del 8 dic): una sale como puente y dos en items.
+    clock = new Date("2027-01-15T09:00:00.000Z");
+    const s1 = (await tool("get_review_session", { pace: "light" })).data;
+    expect(s1.bridge).toBeDefined();
+    expect(s1.items).toHaveLength(2);
+    const skippedBridgeId = s1.bridge.ideaId;
+
+    // Repasamos solo UNA idea de items y saltamos la puente: quedan 2 vencidas (la otra de items y la puente saltada).
+    clock = new Date("2027-01-15T09:01:00.000Z");
+    await tool("record_review", { ideaId: s1.items[0].ideaId, cardId: s1.items[0].card.id, pace: "light", grade: "good" });
+
+    // En la siguiente sesión, aunque siguen quedando >= 2 ideas vencidas, la puente saltada venció ANTES del último repaso
+    // y ya no puede volver a reservarse como puente: entra en items en forma recall.
+    clock = new Date("2027-01-15T09:02:00.000Z");
+    const s2 = (await tool("get_review_session", { pace: "light" })).data;
+    expect(s2.bridge).toBeUndefined();
+    expect(s2.items.map((x: { ideaId: string }) => x.ideaId)).toContain(skippedBridgeId);
+    expect(s2.items.find((x: { ideaId: string }) => x.ideaId === skippedBridgeId).card.form).toBe("recall");
+  });
+
+  it("record_review acepta un repaso fechado antes del borrado y rechaza los posteriores", async () => {
+    const store = memoryStore(undefined, { now: () => clock });
+    const { tool } = await connect(store);
+    const nb = (await tool("create_notebook", { title: "Historia" })).data;
+    const { ids } = (await tool("add_ideas", { notebookId: nb.id, provider: "claude", ideas: [mitocondria] })).data;
+    await tool("accept_ideas", { ideaIds: ids });
+    const idea = (await store.getIdea(ids[0]))!;
+
+    // Se borra la idea con fecha de las 16:00Z.
+    expect(await store.deleteIdea(ids[0], { at: "2026-12-08T16:00:00.000Z" })).toBe(true);
+
+    // Con el reloj a las 15:30Z (anterior al borrado): se acepta y se conserva para totales/racha, sin retención.
+    clock = new Date("2026-12-08T15:30:00.000Z");
+    const beforeDel = await tool("record_review", {
+      reviewId: "rev-pre-del",
+      ideaId: ids[0],
+      cardId: idea.idea.cards[0]!.id,
+      grade: "good",
+    });
+    expect(beforeDel.isError).toBe(false);
+    expect(beforeDel.data).toMatchObject({ ideaId: ids[0], reviewId: "rev-pre-del", deleted: true, reviewedAt: "2026-12-08T15:30:00.000Z" });
+    expect(beforeDel.data.nextDue).toBeUndefined();
+
+    // Reintento del mismo repaso sobre la idea borrada devuelve duplicate: true; con otra calificación falla.
+    clock = new Date("2026-12-08T17:00:00.000Z");
+    const retryDel = await tool("record_review", {
+      reviewId: "rev-pre-del",
+      ideaId: ids[0],
+      cardId: idea.idea.cards[0]!.id,
+      grade: "good",
+    });
+    expect(retryDel.isError).toBe(false);
+    expect(retryDel.data).toMatchObject({ duplicate: true, deleted: true, reviewedAt: "2026-12-08T15:30:00.000Z" });
+    const conflictDel = await tool("record_review", {
+      reviewId: "rev-pre-del",
+      ideaId: ids[0],
+      cardId: idea.idea.cards[0]!.id,
+      grade: "again",
+    });
+    expect(conflictDel.isError).toBe(true);
+
+    // Un repaso nuevo posterior al borrado (17:00Z >= 16:00Z) falla como idea inexistente.
+    const afterDel = await tool("record_review", {
+      reviewId: "rev-post-del",
+      ideaId: ids[0],
+      cardId: idea.idea.cards[0]!.id,
+      grade: "good",
+    });
+    expect(afterDel.isError).toBe(true);
+    expect(afterDel.data).toMatch(/No existe la idea/i);
+    expect((await tool("get_stats")).data).toMatchObject({ reviews: 1, retention: null });
   });
 
   it("get_settings, update_settings y restore_ideas funcionan en autoalojado y no esconden ideas ya disponibles", async () => {
@@ -698,16 +847,43 @@ describe("servidor MCP", () => {
           reviewedAt: "2026-12-10T10:00:00.000Z",
         });
         expect(retiredRes).toMatchObject({ ok: true, duplicate: false, review: { id: "r-late", form: "recall" } });
-        // Repaso idempotente por id.
+        // Repetir con mismo reviewId y mismos datos es idempotente; cambiar calificación, tarjeta o idea devuelve duplicate_conflict.
         const dupRes = await store.review({
           id: "r-late",
           ideaId: "i1",
           cardId: "i1-c1",
           form: "recall",
           grade: "easy",
-          reviewedAt: "2026-12-10T10:00:00.000Z",
+          reviewedAt: "2026-12-23T10:00:00.000Z",
         });
-        expect(dupRes).toMatchObject({ ok: true, duplicate: true });
+        expect(dupRes).toMatchObject({ ok: true, duplicate: true, review: { id: "r-late", reviewedAt: "2026-12-10T10:00:00.000Z" } });
+        expect(
+          await store.review({
+            id: "r-late",
+            ideaId: "i1",
+            cardId: "i1-c1",
+            form: "recall",
+            grade: "again",
+            reviewedAt: "2026-12-23T10:00:00.000Z",
+          }),
+        ).toMatchObject({ ok: false, reason: "duplicate_conflict", existingIdeaId: "i1", existingReviewedAt: "2026-12-10T10:00:00.000Z" });
+        expect(
+          await store.review({
+            id: "r-late",
+            ideaId: "i1",
+            cardId: "i1-c2",
+            form: "explain",
+            grade: "easy",
+            reviewedAt: "2026-12-23T10:00:00.000Z",
+          }),
+        ).toMatchObject({ ok: false, reason: "duplicate_conflict" });
+
+        // listIdeas no devuelve retiredCards; getIdea sí, con fecha de retirada.
+        expect((await store.listIdeas()).every((item) => item.retiredCards === undefined)).toBe(true);
+        expect((await store.getIdea("i1"))?.retiredCards?.["i1-c1"]).toEqual({
+          form: "recall",
+          retiredAt: "2026-12-07T09:00:00.000Z",
+        });
 
         // Archivar a las 12:00 acepta un repaso anterior (11:00) y rechaza uno posterior (13:00).
         await store.setIdeaStatus(["i1"], "archived", { at: "2026-12-12T12:00:00.000Z" });
@@ -742,25 +918,48 @@ describe("servidor MCP", () => {
         });
         expect((await store.listReviews()).map((r) => r.id)).toEqual(["r-early", "r-late", "r-before-arch"]);
 
-        // Borrar i1 conserva sus repasos pero no permite reutilizar su id ni cuenta para retención en get_stats.
-        expect(await store.deleteIdea("i1")).toBe(true);
+        // Borrar i1 con fecha explícita conserva repasos, bloquea reutilizar el id y acepta repasos anteriores al borrado (no posteriores).
+        expect(await store.deleteIdea("i1", { at: "2026-12-12T18:00:00.000Z" })).toBe(true);
         expect((await store.listReviews()).map((r) => r.id)).toEqual(["r-early", "r-late", "r-before-arch"]);
+        expect(
+          await store.review({
+            id: "r-before-del",
+            ideaId: "i1",
+            cardId: "i1-c2",
+            grade: "good",
+            reviewedAt: "2026-12-12T17:00:00.000Z",
+          }),
+        ).toMatchObject({ ok: true, duplicate: false, deleted: true, review: { id: "r-before-del", form: "explain" } });
+        expect(
+          await store.review({
+            id: "r-after-del",
+            ideaId: "i1",
+            cardId: "i1-c2",
+            grade: "good",
+            reviewedAt: "2026-12-12T18:00:00.000Z",
+          }),
+        ).toMatchObject({ ok: false, reason: "not_found" });
         await expect(
           store.addIdeas([{ idea: mkIdea("i1"), state: newSchedulingState(clock), status: "active" }]),
         ).rejects.toThrow(/borrada|existe/i);
 
-        // En get_stats: los repasos de i1 cuentan para reviews/racha, pero dejan de contar para retención.
+        // En get_stats: los repasos de i1 (incluido el llegado antes del borrado) cuentan para reviews/racha, no para retención.
         const { tool } = await connect(store);
         clock = new Date("2026-12-13T10:00:00.000Z");
         const stats = (await tool("get_stats")).data;
-        expect(stats.reviews).toBe(3);
+        expect(stats.reviews).toBe(4);
         expect(stats.retention).toBeNull();
 
-        // Idea aplazada (conversación): incluso tras un repaso válido en fecha, un repaso tardío anterior a firstReviewFrom se rechaza con too_early.
+        // Idea aplazada (conversación): cambiar la zona hacia el oeste (Madrid → Los Ángeles) NO retrasa firstReviewFrom ni state.due.
         const [deferred] = await store.addIdeas([
           { idea: { ...mkIdea("i3"), createdAt: "2026-12-13T10:00:00.000Z" }, status: "active", deferFirstReview: true },
         ]);
         expect(deferred?.firstReviewFrom).toBe("2026-12-13T23:00:00.000Z");
+        await store.updateSettings({ timeZone: "America/Los_Angeles" }, { at: new Date("2026-12-13T12:00:00.000Z") });
+        const afterWest = await store.getIdea("i3");
+        expect(afterWest?.firstReviewFrom).toBe("2026-12-13T23:00:00.000Z");
+        expect(afterWest?.state.due).toBe("2026-12-13T23:00:00.000Z");
+        // Repaso sin conexión a las 00:30Z se acepta (no recibe too_early).
         expect(
           await store.review({
             id: "r-def-ok",
@@ -768,9 +967,10 @@ describe("servidor MCP", () => {
             cardId: "i3-c1",
             form: "recall",
             grade: "good",
-            reviewedAt: "2026-12-14T10:00:00.000Z",
+            reviewedAt: "2026-12-14T00:30:00.000Z",
           }),
         ).toMatchObject({ ok: true, duplicate: false });
+        // Un repaso tardío anterior a firstReviewFrom sigue rechazándose con too_early.
         expect(
           await store.review({
             id: "r-def-early-late",
@@ -781,6 +981,39 @@ describe("servidor MCP", () => {
             reviewedAt: "2026-12-13T22:00:00.000Z",
           }),
         ).toMatchObject({ ok: false, reason: "too_early", firstReviewFrom: "2026-12-13T23:00:00.000Z" });
+
+        // Tarjetas retiradas: se purgan al volver a escribir la idea pasados más de 90 días.
+        clock = new Date("2026-12-14T10:00:00.000Z");
+        await store.updateIdeas(["i2"], (found) => {
+          const idea = found.get("i2")!;
+          idea.cards = [{ id: "i2-c2", form: "explain", prompt: "¿Dos?", media: [] }];
+          return { save: new Map([["i2", idea]]), result: undefined };
+        });
+        // A los 90 días exactos todavía se conserva.
+        clock = new Date("2027-03-14T10:00:00.000Z");
+        await store.updateIdeas(["i2"], (found) => {
+          const idea = found.get("i2")!;
+          idea.title = "Editada al día 90";
+          return { save: new Map([["i2", idea]]), result: undefined };
+        });
+        expect((await store.getIdea("i2"))?.retiredCards?.["i2-c1"]).toBeDefined();
+        // Pasados más de 90 días (90 días + 1 segundo) al escribir la idea se purga y el repaso con ella falla.
+        clock = new Date("2027-03-14T10:00:01.000Z");
+        await store.updateIdeas(["i2"], (found) => {
+          const idea = found.get("i2")!;
+          idea.title = "Editada tras 90 días";
+          return { save: new Map([["i2", idea]]), result: undefined };
+        });
+        expect((await store.getIdea("i2"))?.retiredCards).toBeUndefined();
+        expect(
+          await store.review({
+            id: "r-purged",
+            ideaId: "i2",
+            cardId: "i2-c1",
+            grade: "good",
+            reviewedAt: "2027-03-14T10:00:01.000Z",
+          }),
+        ).toMatchObject({ ok: false, reason: "card_mismatch" });
       }
     } finally {
       rmSync(dir, { recursive: true, force: true });

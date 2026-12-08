@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import {
-  alignReview,
   Card,
   Form,
   Grade,
@@ -14,7 +13,6 @@ import {
   SourceProvider,
   Topic,
   Notebook,
-  type Review,
 } from "@mnemia/format";
 import {
   answerCurrent,
@@ -24,6 +22,7 @@ import {
   currentIdeaId,
   isFinished,
   isValidTimeZone,
+  lastReviewedAt,
   lightFeedback,
   planSession,
   recalledIdeaIds,
@@ -31,7 +30,7 @@ import {
   streak,
   type ReviewQueue,
 } from "@mnemia/scheduler";
-import type { Store, StoredIdea } from "./store.js";
+import type { Store, StoredIdea, StoreReviewInput } from "./store.js";
 
 export const SERVER_NAME = "mnemia";
 export const SERVER_VERSION = "0.3.0";
@@ -529,8 +528,9 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       description:
         "Devuelve las ideas activas que tocan ahora, ordenadas por probabilidad de recuerdo e intercaladas por tema, " +
         "cada una con su tarjeta, la cola inicial de la sesión (`queue`) y (en ritmo `light`) una tarjeta puente opcional (`bridge`) " +
-        "reservada fuera de `items` y de `queue` para ofrecerla al final en lugar de su tarjeta de recordar (si la persona la acepta, " +
-        "llama a record_review con `pace: \"deep\"` sin `queue`; si la salta, sigue vencida para la próxima sesión). " +
+        "reservada fuera de `items` y de `queue` solo para ideas asentadas en recordar que vencieron después del último repaso de la cuenta " +
+        "(si la persona la acepta, llama a record_review con `pace: \"deep\"` sin `queue`; si repasa otras ideas y la salta, " +
+        "sigue vencida, ya no vuelve a reservarse como puente y pasará a `items` en forma `recall` cuando le toque por probabilidad de recuerdo). " +
         "Muestra solo la pregunta, deja que la persona responda (y si quieres, que diga su confianza de 0 a 1) antes " +
         "de enseñar la respuesta, y luego llama a record_review con ideaId, card.id, pace y la cola (`queue`). " +
         "Sigue el `feedback` de record_review (repetir lo fallado, mostrar la explicación o preguntar el porqué). " +
@@ -564,6 +564,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         ...(limit !== undefined ? { limit } : {}),
         retrievability: scheduler.retrievability,
         recalledIds: recalledIdeaIds(reviews, at),
+        lastReviewedAt: lastReviewedAt(reviews, at) ?? null,
       });
       const failuresByIdea = new Map<string, number>();
       for (const r of reviews) {
@@ -595,13 +596,15 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       title: "Registrar repaso",
       description:
         "Registra cómo le fue a la persona con una idea activa y la reprograma con FSRS. La calificación la decide la persona. " +
-        "Acepta un `reviewId` opcional y estable: repetir una llamada con el mismo `reviewId` devuelve el resultado anterior sin volver a programar. " +
+        "Acepta un `reviewId` opcional para reintentos: debe ser un identificador único por repaso (por ejemplo un UUID), nunca un contador como r1 o r2. " +
+        "Repetir el mismo repaso (mismo `reviewId`, misma idea, misma tarjeta o forma y misma calificación) devuelve éxito con `duplicate: true` y el `reviewedAt` original sin volver a programar; " +
+        "si ese `reviewId` ya se usó para otro repaso distinto, falla y hay que usar uno nuevo. " +
         "Si pasas `queue`, su cabeza debe coincidir con `ideaId` (si no coincide se rechaza sin guardar) y devuelve la cola actualizada y la siguiente idea. " +
         "Devuelve `feedback` para guiar lo que sigue: si `showExplanation` es true muestra la explicación; si `repeatInSession` " +
         "es true vuelve a preguntar la idea más tarde en esta sesión (con unas 3 ideas por medio) hasta acertarla; si `askWhy` " +
         "es true pide a la persona que explique el porqué.",
       inputSchema: {
-        reviewId: Id.optional().describe("Id único opcional del repaso para reintentos idempotentes"),
+        reviewId: Id.optional().describe("Id único por repaso (por ejemplo un UUID, nunca un contador como r1/r2) para reintentos idempotentes"),
         ideaId: z.string(),
         cardId: Id.optional().describe("Tarjeta con la que se preguntó; omítelo si creaste tú la pregunta"),
         form: Form.optional().describe("Forma en la que se preguntó; obligatoria si no se usó una tarjeta guardada"),
@@ -627,18 +630,11 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
             : `La idea ${ideaId} no es la actual en la cola de sesión (toca ${expected}).`,
         );
       }
-      const current = await store.getIdea(ideaId);
-      if (!current) return fail(`No existe la idea ${ideaId}.`);
-      const aligned = alignReview(
-        current.idea,
-        { ...(cardId ? { cardId } : {}), ...(form ? { form } : {}) },
-        current.retiredCards,
-      );
-      if (!aligned.ok) return fail(`${aligned.reason}.`);
-      const review: Review = {
+      const review: StoreReviewInput = {
         id: reviewId ?? randomUUID(),
         ideaId,
-        ...aligned.review,
+        ...(cardId !== undefined ? { cardId } : {}),
+        ...(form !== undefined ? { form } : {}),
         ...(pace ? { pace } : {}),
         grade,
         reviewedAt: now().toISOString(),
@@ -660,7 +656,9 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
           );
         }
         if (outcome.reason === "card_mismatch") return fail(`${outcome.message}.`);
-        return fail(`El repaso ${review.id} ya pertenece a otra idea (${outcome.existingIdeaId}).`);
+        return fail(
+          `El reviewId ${review.id} ya se usó para otro repaso (idea ${outcome.existingIdeaId}, ${outcome.existingReviewedAt}): usa un reviewId nuevo y único (por ejemplo un UUID).`,
+        );
       }
       const effectiveGrade = outcome.review.grade;
       let nextQueue: ReviewQueue | undefined;
@@ -670,13 +668,17 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         nextQueue = answered.queue;
         feedback = answered.feedback;
       }
+      const explanation =
+        feedback.showExplanation && !outcome.deleted ? (await store.getIdea(ideaId))?.idea.explanation : undefined;
       return json({
         ideaId,
         reviewId: outcome.review.id,
-        nextDue: outcome.state.due,
-        phase: outcome.state.phase,
+        reviewedAt: outcome.review.reviewedAt,
+        ...(outcome.duplicate ? { duplicate: true } : {}),
+        ...(outcome.deleted ? { deleted: true } : {}),
+        ...(outcome.state ? { nextDue: outcome.state.due, phase: outcome.state.phase } : {}),
         feedback,
-        ...(feedback.showExplanation && current.idea.explanation ? { explanation: current.idea.explanation } : {}),
+        ...(explanation ? { explanation } : {}),
         ...(feedback.repeatInSession ? { repeatGap: REPEAT_GAP } : {}),
         ...(nextQueue
           ? {
