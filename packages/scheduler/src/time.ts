@@ -38,21 +38,73 @@ export function formatCalendarDay(dayNumber: number): string {
 
 /**
  * Primer instante del día siguiente del calendario de `date` en `timeZone`.
- * Respeta cambios de hora de 23 o 25 horas y zonas que adelantan el reloj a
- * medianoche (como `America/Havana`).
+ * Respeta cambios de hora de 23 o 25 horas, zonas que adelantan el reloj a
+ * medianoche (como `America/Havana`) y zonas donde la fecha local retrocede
+ * tras cruzarla (como `America/Goose_Bay`, 1 nov 2009: 00:00–00:01 ADT →
+ * 23:01 AST del 31 oct), devolviendo siempre la primera medianoche.
  */
 export function startOfNextCalendarDay(date: Date, timeZone: string): Date {
-  const dayOf = calendarDay(timeZone);
-  const targetDay = dayOf(date) + 1;
-  // Todos los desfases IANA modernos van en segundos enteros; 36 h cubren cualquier día con cambio de hora.
-  let lo = Math.floor(date.getTime() / 1000);
-  let hi = lo + 36 * 3600;
-  while (lo + 1 < hi) {
-    const mid = Math.floor((lo + hi) / 2);
-    if (dayOf(new Date(mid * 1000)) >= targetDay) hi = mid;
-    else lo = mid;
+  if (!timeZone) throw new TypeError("Falta la zona horaria de la persona (timeZone).");
+  if (!isValidTimeZone(timeZone)) throw new RangeError(`Zona horaria IANA no válida: ${timeZone}`);
+  const format = new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  });
+  const local = (sec: number) => {
+    const parts = format.formatToParts(new Date(sec * 1000));
+    const part = (type: string) => Number(parts.find((p) => p.type === type)!.value);
+    const day = Date.UTC(part("year"), part("month") - 1, part("day")) / MS_PER_DAY;
+    const secsOfDay = (part("hour") % 24) * 3600 + part("minute") * 60 + part("second");
+    return { day, secsOfDay };
+  };
+
+  let cur = Math.floor(date.getTime() / 1000);
+  const targetDay = local(cur).day + 1;
+
+  // Avanzamos hacia la medianoche estimada según el reloj local vigente: así una
+  // búsqueda binaria ciega no salta por encima de una ventana corta del día siguiente
+  // seguida de un atraso horario que devuelve el calendario al día anterior.
+  for (let i = 0; i < 8; i += 1) {
+    const nowLocal = local(cur);
+    const rem = 86_400 - nowLocal.secsOfDay;
+    const candidate = cur + rem;
+    const candLocal = local(candidate);
+    if (candLocal.day < targetDay) {
+      // Hubo un atraso horario antes de alcanzar el día siguiente: seguimos desde aquí.
+      cur = candidate;
+      continue;
+    }
+    if (local(candidate - 1).day < targetDay) {
+      return new Date(candidate * 1000);
+    }
+    // Hubo un adelanto horario antes de medianoche: retrocedemos para acotar la transición.
+    let lo = cur;
+    let hi = candidate;
+    if (candLocal.day === targetDay && candLocal.secsOfDay > 0) {
+      const approx = candidate - candLocal.secsOfDay;
+      if (approx > cur) {
+        const approxLocal = local(approx);
+        if (approxLocal.day >= targetDay && local(approx - 1).day < targetDay) {
+          return new Date(approx * 1000);
+        }
+        if (approxLocal.day < targetDay) lo = approx;
+        else hi = approx;
+      }
+    }
+    while (lo + 1 < hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (local(mid).day >= targetDay) hi = mid;
+      else lo = mid;
+    }
+    return new Date(hi * 1000);
   }
-  return new Date(hi * 1000);
+  throw new Error(`No se pudo calcular el inicio del día siguiente en ${timeZone}`);
 }
 
 /**

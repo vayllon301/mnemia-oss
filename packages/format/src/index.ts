@@ -198,17 +198,22 @@ export type Review = z.infer<typeof Review>;
 
 /**
  * Comprueba que un repaso encaja con su idea y fija la forma. Con `cardId`,
- * la tarjeta debe ser de la idea y la forma es la suya; sin `cardId` (la
- * pregunta se creó en el momento) hay que indicar la forma.
+ * la tarjeta debe ser de la idea (actual o retirada, cuya forma nunca cambia)
+ * y la forma es la suya; sin `cardId` (la pregunta se creó en el momento) hay
+ * que indicar la forma.
  */
 export function alignReview<T extends { cardId?: string | undefined; form?: Form | undefined }>(
   idea: IdeaContent,
   review: T,
+  retiredCards?: Readonly<Record<string, Form>>,
 ): { ok: true; review: Omit<T, "form"> & { form: Form } } | { ok: false; reason: string } {
   if (review.cardId !== undefined) {
     const card = idea.cards.find((c) => c.id === review.cardId);
-    if (!card) return { ok: false, reason: `La tarjeta ${review.cardId} no es de la idea ${idea.id}` };
-    return { ok: true, review: { ...review, form: card.form } };
+    if (card) return { ok: true, review: { ...review, form: card.form } };
+    const retiredForm =
+      retiredCards && Object.hasOwn(retiredCards, review.cardId) ? retiredCards[review.cardId] : undefined;
+    if (retiredForm) return { ok: true, review: { ...review, form: retiredForm } };
+    return { ok: false, reason: `La tarjeta ${review.cardId} no es de la idea ${idea.id}` };
   }
   if (!review.form) return { ok: false, reason: "Indica la tarjeta (cardId) o la forma (form) con la que se preguntó" };
   return { ok: true, review: { ...review, form: review.form } };

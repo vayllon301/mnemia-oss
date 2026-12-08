@@ -120,9 +120,30 @@ describe("formato", () => {
   it("un repaso lleva la forma de su tarjeta, o la que se indique si no hay tarjeta", () => {
     const i = idea("a", { cards: [{ id: "c1", form: "explain", prompt: "¿?", media: [] }] });
     expect(alignReview(i, { cardId: "c1", form: "tell" as const })).toEqual({ ok: true, review: { cardId: "c1", form: "explain" } });
+    expect(alignReview(i, { cardId: "c1" })).toEqual({ ok: true, review: { cardId: "c1", form: "explain" } });
     expect(alignReview(i, { form: "apply" as const })).toEqual({ ok: true, review: { form: "apply" } });
     expect(alignReview(i, { cardId: "de-otra" }).ok).toBe(false);
     expect(alignReview(i, {}).ok).toBe(false);
+  });
+
+  it("acepta un repaso de una tarjeta retirada conservando su forma original", () => {
+    const i = idea("a", { cards: [{ id: "c2", form: "apply", prompt: "¿?", media: [] }] });
+    const retired = JSON.parse('{"c1":"recall","__proto__":"explain"}') as Record<string, "recall" | "explain">;
+    expect(alignReview(i, { cardId: "c1", form: "tell" as const }, retired)).toEqual({
+      ok: true,
+      review: { cardId: "c1", form: "recall" },
+    });
+    expect(alignReview(i, { cardId: "c1" }, retired)).toEqual({
+      ok: true,
+      review: { cardId: "c1", form: "recall" },
+    });
+    expect(alignReview(i, { cardId: "__proto__" }, retired)).toEqual({
+      ok: true,
+      review: { cardId: "__proto__", form: "explain" },
+    });
+    // Una clave del prototipo que no es propia no cuenta como tarjeta retirada.
+    expect(alignReview(i, { cardId: "constructor" }, retired).ok).toBe(false);
+    expect(alignReview(i, { cardId: "de-otra" }, retired).ok).toBe(false);
   });
 
   it("rechaza colecciones con ids repetidos o enlaces rotos", () => {

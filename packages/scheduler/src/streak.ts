@@ -65,6 +65,11 @@ export function reviewsByDay(
  * protección cubren un día sin repasar. Premia repasar, no acumular puntos.
  * Los repasos fechados después de `now` no cuentan. Los umbrales son valores
  * de partida del diseño, sin estudio detrás.
+ *
+ * Limitación conocida: la racha se recalcula entera con la zona horaria actual
+ * (`timeZone`) en lugar de congelar el día local de cada repaso pasado, así que
+ * quien viaje al oeste puede perder días ya ganados si sus repasos anteriores
+ * cruzan la medianoche al reevaluarlos en la nueva zona.
  */
 export function streak(
   reviews: Pick<Review, "reviewedAt">[],

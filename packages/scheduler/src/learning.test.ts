@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { Idea } from "@mnemia/format";
 import {
+  DEEP_SESSION_DEFAULT_LIMIT,
+  DEFAULT_NEW_LIMIT,
   LIGHT_SESSION_SIZE,
+  MAX_SESSION_LIMIT,
   answerCurrent,
   buildSession,
   createQueue,
@@ -14,6 +17,8 @@ import {
   lightFeedback,
   newSchedulingState,
   pickBridge,
+  planSession,
+  recalledIdeaIds,
   remaining,
   retention,
   reviewsByDay,
@@ -270,6 +275,27 @@ describe("zonas horarias y primer repaso al día siguiente", () => {
     expect(startOfNextCalendarDay(new Date("2026-03-07T20:00:00.000Z"), "America/Havana").toISOString()).toBe(
       "2026-03-08T05:00:00.000Z",
     );
+    // America/Goose_Bay atrasa el reloj a las 00:01 del 1 nov 2009 (00:00–00:01 ADT → 23:01 AST del 31 oct):
+    // debe devolver la primera medianoche (03:00 UTC), no la segunda (04:00 UTC).
+    expect(startOfNextCalendarDay(new Date("2009-10-31T14:00:00.000Z"), "America/Goose_Bay").toISOString()).toBe(
+      "2009-11-01T03:00:00.000Z",
+    );
+    // Ya dentro de esa ventana de 1 minuto (00:00:30 ADT = 1 nov), el día siguiente es el 2 nov a las 04:00 UTC (AST).
+    expect(startOfNextCalendarDay(new Date("2009-11-01T03:00:30.000Z"), "America/Goose_Bay").toISOString()).toBe(
+      "2009-11-02T04:00:00.000Z",
+    );
+    // Tras el atraso horario (03:30 UTC = 31 oct 23:30 AST), el día siguiente llega a las 04:00 UTC.
+    expect(startOfNextCalendarDay(new Date("2009-11-01T03:30:00.000Z"), "America/Goose_Bay").toISOString()).toBe(
+      "2009-11-01T04:00:00.000Z",
+    );
+    // São Paulo atrasa el reloj justo a medianoche (17 feb 2019 00:00 → 16 feb 23:00 = 02:00 UTC; el 17 empieza a las 03:00 UTC).
+    expect(startOfNextCalendarDay(new Date("2019-02-16T15:00:00.000Z"), "America/Sao_Paulo").toISOString()).toBe(
+      "2019-02-17T03:00:00.000Z",
+    );
+    // Apia saltó el 30 dic 2011 entero: del 29 dic 23:59:59 pasó al 31 dic 00:00:00 (2011-12-30T10:00:00Z).
+    expect(startOfNextCalendarDay(new Date("2011-12-29T12:00:00.000Z"), "Pacific/Apia").toISOString()).toBe(
+      "2011-12-30T10:00:00.000Z",
+    );
     // Sin zona horaria configurada, espera 24 horas completas desde la creación.
     expect(firstReviewAt(new Date("2026-12-07T15:00:00.000Z"), null).toISOString()).toBe("2026-12-08T15:00:00.000Z");
     expect(firstReviewAt(new Date("2026-12-07T15:00:00.000Z"), "Europe/Madrid").toISOString()).toBe(
@@ -293,48 +319,128 @@ describe("situación de idea, puente, retención y actividad diaria", () => {
     expect(buildSession(items, now).map((i) => i.idea.id)).toEqual(["activa"]);
   });
 
-  it("pickBridge propone una sola tarjeta profunda en ligero para la idea más asentada en recordar", () => {
-    const settled = (stability: number, reps: number) => ({
+  it("pickBridge exige evidencia de acierto en recall y estar vencida, y planSession la reserva fuera de items", () => {
+    const settled = (stability: number, reps: number, due = now.toISOString()) => ({
       ...newSchedulingState(now),
+      due,
       phase: "review" as const,
       stability,
       reps,
     });
-    const session = [
+    const tomorrow = new Date(now.getTime() + 86_400_000).toISOString();
+    const candidates = [
       { idea: multi("nueva", ["recall", "explain"]), state: newSchedulingState(now), status: "active" as const },
       { idea: multi("solo-recordar", ["recall"]), state: settled(50, 5), status: "active" as const },
-      { idea: multi("sin-recordar", ["explain", "apply"]), state: settled(80, 5), status: "active" as const },
+      { idea: multi("sin-acierto-recall", ["recall", "explain"]), state: settled(90, 5), status: "active" as const },
+      { idea: multi("no-vencida", ["recall", "explain"]), state: settled(95, 5, tomorrow), status: "active" as const },
       { idea: multi("media", ["recall", "explain"]), state: settled(10, 2), status: "active" as const },
       { idea: multi("fuerte", ["apply", "recall", "explain"]), state: settled(30, 1), status: "active" as const },
     ];
-    // En profundo o en sesión vacía no hay tarjeta puente.
-    expect(pickBridge(session, "deep")).toBeUndefined();
-    expect(pickBridge([], "light")).toBeUndefined();
-    // Elige la más estable con tarjeta de recordar + profunda y rota según reps en la escalera.
-    const picked = pickBridge(session, "light");
+    const recalledIds = recalledIdeaIds(
+      [
+        // sin-acierto-recall solo acertó en explain y falló en recall: no cuenta como evidencia en recall.
+        { ideaId: "sin-acierto-recall", form: "explain", grade: "easy", reviewedAt: "2026-11-01T09:00:00.000Z" },
+        { ideaId: "sin-acierto-recall", form: "recall", grade: "again", reviewedAt: "2026-11-02T09:00:00.000Z" },
+        { ideaId: "solo-recordar", form: "recall", grade: "good", reviewedAt: "2026-11-01T09:00:00.000Z" },
+        { ideaId: "no-vencida", form: "recall", grade: "good", reviewedAt: "2026-11-01T09:00:00.000Z" },
+        { ideaId: "media", form: "recall", grade: "good", reviewedAt: "2026-11-01T09:00:00.000Z" },
+        { ideaId: "fuerte", form: "recall", grade: "easy", reviewedAt: "2026-11-01T09:00:00.000Z" },
+      ],
+      now,
+    );
+    expect(pickBridge(candidates, "deep", { now, recalledIds })).toBeUndefined();
+    expect(pickBridge([], "light", { now, recalledIds })).toBeUndefined();
+    const picked = pickBridge(candidates, "light", { now, recalledIds });
     expect(picked?.item.idea.id).toBe("fuerte");
-    // Escalera profunda de "fuerte": [explain, apply]; con reps = 1 empieza por explain, con reps = 2 pasa a apply.
     expect(picked?.card.form).toBe("explain");
-    const next = pickBridge([{ idea: multi("fuerte", ["apply", "recall", "explain"]), state: settled(30, 2) }], "light");
+    const next = pickBridge(
+      [{ idea: multi("fuerte", ["apply", "recall", "explain"]), state: settled(30, 2) }],
+      "light",
+      { now, recalledIds },
+    );
     expect(next?.card.form).toBe("apply");
+
+    // En planSession (ligero), la idea puente se reserva fuera de items y no se pregunta dos veces.
+    const planned = planSession(candidates, now, { pace: "light", sessionSize: 15, recalledIds });
+    expect(planned.bridge?.entry.idea.id).toBe("fuerte");
+    expect(planned.bridge?.card.form).toBe("explain");
+    expect(planned.items.some((i) => i.entry.idea.id === "fuerte")).toBe(false);
+    expect(planned.items.every((i) => i.card.form === "recall")).toBe(true);
+
+    // Si solo queda esa idea vencida (p. ej. tras saltar la puente), entra en items en la siguiente sesión.
+    const alone = planSession(
+      [{ idea: multi("fuerte", ["apply", "recall", "explain"]), state: settled(30, 1), status: "active" as const }],
+      now,
+      { pace: "light", sessionSize: 15, recalledIds },
+    );
+    expect(alone.bridge).toBeUndefined();
+    expect(alone.items.map((i) => i.entry.idea.id)).toEqual(["fuerte"]);
+    expect(alone.items[0]?.card.form).toBe("recall");
   });
 
-  it("calcula la retención real de ideas asentadas y no esconde los fallos al pasar a reaprendizaje", () => {
+  it("planSession aplica min(limit, sessionSize) en ligero y tope por defecto y máximo en profundo", () => {
+    const scheduler = createScheduler({ fuzz: false });
+    const past = new Date("2026-11-01T09:00:00.000Z");
+    const dueState = scheduler.review(newSchedulingState(past), "good", past);
+    const many = Array.from({ length: 120 }, (_, i) => ({
+      idea: idea(`d${i}`, `t${i % 5}`),
+      state: dueState,
+      status: "active" as const,
+    }));
+    expect(DEFAULT_NEW_LIMIT).toBe(10);
+    expect(DEEP_SESSION_DEFAULT_LIMIT).toBe(50);
+    expect(MAX_SESSION_LIMIT).toBe(100);
+    // Ligero: el menor entre limit y sessionSize.
+    expect(planSession(many, now, { pace: "light", sessionSize: 5, limit: 20 }).items).toHaveLength(5);
+    expect(planSession(many, now, { pace: "light", sessionSize: 15, limit: 3 }).items).toHaveLength(3);
+    // Profundo: tope por defecto (50) y máximo (100), nunca devuelve las 120 de golpe.
+    expect(planSession(many, now, { pace: "deep" }).items).toHaveLength(50);
+    expect(planSession(many, now, { pace: "deep", limit: 80 }).items).toHaveLength(80);
+    expect(planSession(many, now, { pace: "deep", limit: 205 }).items).toHaveLength(100);
+  });
+
+  it("calcula la retención solo sobre recuperaciones espaciadas (>= 1 día) en fase review", () => {
     expect(retention([], now)).toBeNull();
     const t = (iso: string) => iso;
     // Idea que aún solo está aprendiéndose: sin datos de retención.
     expect(retention([{ id: "1", ideaId: "a", grade: "good", reviewedAt: t("2026-12-06T09:00:00.000Z") }], now)).toBeNull();
-    // Idea "constructor" y "__proto__" asentadas: easy pasa a review, luego un fallo y un acierto en últimos 30 días.
+    // Repasos en fase review hechos el mismo día o a menos de 24 h del anterior NO cuentan en retención.
+    expect(
+      retention(
+        [
+          { id: "q1", ideaId: "rapida", grade: "easy", reviewedAt: t("2026-12-01T09:00:00.000Z") },
+          { id: "q2", ideaId: "rapida", grade: "good", reviewedAt: t("2026-12-01T09:01:00.000Z") },
+          { id: "q3", ideaId: "rapida", grade: "again", reviewedAt: t("2026-12-02T09:00:59.000Z") }, // 23h59m59s después de q2
+        ],
+        now,
+      ),
+    ).toBeNull();
+    // Exactamente 24 h después del repaso anterior en fase review sí cuenta.
+    expect(
+      retention(
+        [
+          { id: "e1", ideaId: "exacta", grade: "easy", reviewedAt: t("2026-12-01T09:00:00.000Z") },
+          { id: "e2", ideaId: "exacta", grade: "good", reviewedAt: t("2026-12-02T09:00:00.000Z") },
+        ],
+        now,
+      ),
+    ).toBe(1);
+    // Idea "constructor" y "__proto__" asentadas: easy pasa a review, luego un fallo y un acierto espaciados en últimos 30 días.
     const reviews = [
+      // Idea vieja sin ningún repaso en la ventana de 30 días: se salta sin afectar.
+      { id: "old1", ideaId: "antigua", grade: "easy" as const, reviewedAt: t("2026-09-01T09:00:00.000Z") },
+      { id: "old2", ideaId: "antigua", grade: "again" as const, reviewedAt: t("2026-09-10T09:00:00.000Z") },
       // Fuera de la ventana de 30 días: asienta la idea.
       { id: "r1", ideaId: "constructor", grade: "easy" as const, reviewedAt: t("2026-10-15T09:00:00.000Z") },
-      // En últimos 30 días, en fase review → fallo (0/1), pasa a relearning.
+      // En últimos 30 días, en fase review y >1 día después → fallo (0/1), pasa a relearning.
       { id: "r2", ideaId: "constructor", grade: "again" as const, reviewedAt: t("2026-11-20T09:00:00.000Z") },
       // Reaprendizaje: NO cuenta en retención, devuelve a review.
       { id: "r3", ideaId: "constructor", grade: "good" as const, reviewedAt: t("2026-11-20T09:15:00.000Z") },
-      // Otra vez en review → acierto (1/2).
+      // Repregunta 10 minutos después ya en review: <1 día, NO cuenta.
+      { id: "r3b", ideaId: "constructor", grade: "good" as const, reviewedAt: t("2026-11-20T09:25:00.000Z") },
+      // Otra vez en review y 15 días después → acierto (1/2).
       { id: "r4", ideaId: "constructor", grade: "good" as const, reviewedAt: t("2026-12-05T09:00:00.000Z") },
-      // En otra idea con id "__proto__": easy asienta, luego acierto en review (2/3).
+      // En otra idea con id "__proto__": easy asienta, luego acierto espaciado en review (2/3).
       { id: "r5", ideaId: "__proto__", grade: "easy" as const, reviewedAt: t("2026-11-10T09:00:00.000Z") },
       { id: "r6", ideaId: "__proto__", grade: "hard" as const, reviewedAt: t("2026-12-01T09:00:00.000Z") },
       // Repaso futuro: ignorado.

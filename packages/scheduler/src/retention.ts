@@ -9,14 +9,25 @@ export interface RetentionOptions {
 const MS_PER_DAY = 86_400_000;
 
 /**
- * Retención real sobre ideas ya asentadas (`phase === "review"` en el momento
- * del repaso) en los últimos `days` días: proporción de respuestas que no son
- * `again`, comparable directamente con la retención objetivo de FSRS (0,90).
+ * Retención real sobre recuperaciones espaciadas en los últimos `days` días
+ * (por defecto 30). Devuelve `null` si no hay datos en la ventana.
+ *
+ * - **Denominador:** repasos fechados dentro de `[now - days, now]` en los que
+ *   la idea estaba ya asentada (`phase === "review"`) justo antes del repaso
+ *   **y** había pasado al menos un día completo (`>= 24 h`) desde su repaso
+ *   anterior. Excluye repasos de aprendizaje, reaprendizaje y repreguntas en
+ *   el mismo día.
+ * - **Numerador:** los repasos del denominador con calificación distinta de
+ *   `again` (`hard`, `good` o `easy`).
+ *
+ * Es un indicador práctico de retención en repasos espaciados, no comparable
+ * directamente con el objetivo de 0,90 de FSRS (que mide la probabilidad de
+ * recuerdo en el instante exacto de vencimiento y con tarjetas de forma fija).
  *
  * Se evalúa el estado de la idea justo antes de cada repaso (repitiendo su
- * historial con FSRS) en lugar de mirar su fase actual: si se mirara la fase
- * actual, fallar una idea asentada la pasaría a `relearning` y haría
- * desaparecer el propio fallo de la medida. Devuelve `null` sin datos.
+ * historial con FSRS) para que un fallo que pase la idea a `relearning` no
+ * desaparezca de la medida. Las ideas sin ningún repaso en la ventana se
+ * saltan antes de repetir su historial.
  */
 export function retention(
   reviews: Pick<Review, "id" | "ideaId" | "grade" | "reviewedAt">[],
@@ -36,13 +47,23 @@ export function retention(
   let total = 0;
   let hits = 0;
   for (const list of byIdea.values()) {
+    let hasInWindow = false;
+    for (const r of list) {
+      const at = new Date(r.reviewedAt).getTime();
+      if (at >= cutoff && at <= nowMs) {
+        hasInWindow = true;
+        break;
+      }
+    }
+    if (!hasInWindow) continue;
     const ordered = list
       .map((r) => ({ id: r.id, grade: r.grade, at: new Date(r.reviewedAt).getTime() }))
       .sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     let state = newSchedulingState(new Date(0));
     for (const r of ordered) {
       if (r.at > nowMs) continue;
-      if (r.at >= cutoff && state.phase === "review") {
+      const elapsedMs = state.lastReview ? r.at - new Date(state.lastReview).getTime() : 0;
+      if (r.at >= cutoff && state.phase === "review" && elapsedMs >= MS_PER_DAY) {
         total += 1;
         if (r.grade !== "again") hits += 1;
       }
