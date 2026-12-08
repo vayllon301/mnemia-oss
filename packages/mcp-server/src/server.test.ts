@@ -6,11 +6,11 @@ import { createMnemiaServer } from "./server.js";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { jsonFileStore, memoryStore } from "./store.js";
+import { jsonFileStore, memoryStore, type Store } from "./store.js";
 
 let clock = new Date("2026-12-07T09:00:00.000Z");
 
-async function connect(store = memoryStore()) {
+async function connect(store: Store = memoryStore()) {
   clock = new Date("2026-12-07T09:00:00.000Z");
   const server = createMnemiaServer(store, { now: () => clock });
   const [a, b] = InMemoryTransport.createLinkedPair();
@@ -21,12 +21,13 @@ async function connect(store = memoryStore()) {
     const text = (r.content as { type: string; text: string }[])[0]!.text;
     return { isError: r.isError === true, data: r.isError ? text : JSON.parse(text) };
   };
-  return { client, tool };
+  return { client, tool, store };
 }
 
 const mitocondria = {
   title: "La mitocondria produce ATP",
   rubric: ["Produce ATP", "Por respiración celular"],
+  explanation: "Convierte la energía química de los nutrientes en ATP utilizable.",
   topics: ["célula"],
   cards: [
     { prompt: "¿Qué produce la mitocondria?", answer: "ATP" },
@@ -40,10 +41,16 @@ const cloroplasto = {
   cards: [{ prompt: "¿Qué orgánulo hace la fotosíntesis?", answer: "El cloroplasto" }],
 };
 
-async function seeded() {
-  const ctx = await connect();
+/** Siembra un cuaderno, acepta las ideas de la bandeja y avanza al día siguiente para poder repasarlas. */
+async function seeded(timeZone: string | null = "Europe/Madrid") {
+  const store = memoryStore();
+  if (timeZone) await store.updateSettings({ timeZone });
+  const ctx = await connect(store);
   const notebook = (await ctx.tool("create_notebook", { title: "Biología" })).data;
   const { ids } = (await ctx.tool("add_ideas", { notebookId: notebook.id, provider: "claude", ideas: [mitocondria, cloroplasto] })).data;
+  await ctx.tool("accept_ideas", { ideaIds: ids });
+  // Regla 5: primer repaso al día siguiente.
+  clock = new Date("2026-12-08T09:00:00.000Z");
   return { ...ctx, notebook, ids: ids as string[] };
 }
 
@@ -52,48 +59,154 @@ describe("servidor MCP", () => {
     const { client } = await connect();
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual([
+      "accept_ideas",
       "add_cards",
       "add_ideas",
+      "archive_ideas",
       "create_notebook",
       "get_review_session",
       "get_stats",
       "link_ideas",
       "list_ideas",
+      "list_inbox",
       "list_notebooks",
       "record_review",
     ]);
   });
 
+  it("las ideas de conversación entran en bandeja, no se repasan hasta aceptarlas y empiezan al día siguiente", async () => {
+    const store = memoryStore();
+    await store.updateSettings({ timeZone: "Europe/Madrid" });
+    const { tool } = await connect(store);
+    const notebook = (await tool("create_notebook", { title: "Biología" })).data;
+    const added = (await tool("add_ideas", { notebookId: notebook.id, provider: "claude", ideas: [mitocondria, cloroplasto] })).data;
+    expect(added.status).toBe("inbox");
+    // 09:00 UTC del 7 dic son las 10:00 en Madrid → siguiente día: 8 dic 00:00 CET = 7 dic 23:00 UTC.
+    expect(added.firstReviewFrom).toBe("2026-12-07T23:00:00.000Z");
+
+    // Mientras están en bandeja no entran en sesión ni aceptan repasos.
+    expect((await tool("list_notebooks")).data).toEqual([{ id: notebook.id, title: "Biología", ideas: 0, due: 0, new: 0, inbox: 2 }]);
+    expect((await tool("get_review_session")).data.items).toEqual([]);
+    expect((await tool("record_review", { ideaId: added.ids[0], form: "recall", grade: "good" })).isError).toBe(true);
+
+    const inbox = (await tool("list_inbox")).data;
+    expect(inbox.ideas.map((i: { id: string }) => i.id)).toEqual(added.ids);
+
+    // Aceptamos una el mismo día que se creó y archivamos la otra.
+    expect((await tool("accept_ideas", { ideaIds: [added.ids[0]] })).data).toEqual({ accepted: [added.ids[0]] });
+    expect((await tool("archive_ideas", { ideaIds: [added.ids[1]] })).data).toEqual({ archived: [added.ids[1]] });
+    // El mismo día (22:59 UTC = 23:59 Madrid), la aceptada todavía no entra en sesión.
+    clock = new Date("2026-12-07T22:59:00.000Z");
+    expect((await tool("get_review_session")).data.items).toEqual([]);
+    expect((await tool("list_notebooks")).data).toEqual([{ id: notebook.id, title: "Biología", ideas: 1, due: 0, new: 0, inbox: 0 }]);
+
+    // Un minuto después ya es día siguiente en Madrid (00:00 CET = 23:00 UTC): entra la aceptada, no la archivada.
+    clock = new Date("2026-12-07T23:00:00.000Z");
+    const session = (await tool("get_review_session")).data;
+    expect(session.items.map((i: { ideaId: string }) => i.ideaId)).toEqual([added.ids[0]]);
+    expect((await tool("record_review", { ideaId: added.ids[1], form: "recall", grade: "good" })).isError).toBe(true);
+  });
+
   it("crea ideas, las repasa y programa la idea, no la tarjeta", async () => {
     const { tool, notebook } = await seeded();
-    expect((await tool("list_notebooks")).data).toEqual([{ id: notebook.id, title: "Biología", ideas: 2, due: 0, new: 2 }]);
+    expect((await tool("list_notebooks")).data).toEqual([{ id: notebook.id, title: "Biología", ideas: 2, due: 0, new: 2, inbox: 0 }]);
 
     const session = (await tool("get_review_session")).data;
-    expect(session).toHaveLength(2);
-    const first = session[0];
+    expect(session.pace).toBe("light");
+    expect(session.items).toHaveLength(2);
+    expect(session.queue.pending).toHaveLength(2);
+    const first = session.items[0];
     expect(first).toMatchObject({ title: mitocondria.title, isNew: true, card: { form: "recall", answer: "ATP" } });
 
     expect(first).toMatchObject({ pace: "light", card: { media: [] } });
-    const graded = (await tool("record_review", { ideaId: first.ideaId, cardId: first.card.id, pace: first.pace, grade: "good", confidence: 0.8 })).data;
+    const graded = (
+      await tool("record_review", {
+        ideaId: first.ideaId,
+        cardId: first.card.id,
+        pace: first.pace,
+        grade: "good",
+        confidence: 0.8,
+        queue: session.queue,
+      })
+    ).data;
     expect(graded.phase).not.toBe("new");
+    expect(graded.feedback).toEqual({ showExplanation: false, repeatInSession: false, askWhy: false });
+    expect(graded.nextIdeaId).toBe(session.items[1].ideaId);
+    expect(graded.sessionFinished).toBe(false);
 
     // Tras el repaso la idea ya no es nueva, se pregunte con la tarjeta que se pregunte.
     const ideas = (await tool("list_ideas", { topic: " Célula" })).data;
-    expect(ideas).toMatchObject([{ id: first.ideaId, forms: ["recall", "explain"], phase: graded.phase }]);
-    expect((await tool("get_stats")).data).toMatchObject({ notebooks: 1, ideas: 2, cards: 3, reviews: 1 });
+    expect(ideas).toMatchObject([{ id: first.ideaId, forms: ["recall", "explain"], status: "active", phase: graded.phase }]);
+    expect((await tool("get_stats")).data).toMatchObject({
+      notebooks: 1,
+      ideas: 2,
+      active: 2,
+      inbox: 0,
+      cards: 3,
+      reviews: 1,
+      streak: { days: 0, todayDone: false, remainingToday: 4, freezes: 0 },
+    });
+  });
+
+  it("record_review guía a la IA tras fallar y repetir en la sesión, y get_review_session ofrece tarjeta puente", async () => {
+    const { tool, ids } = await seeded();
+    const session = (await tool("get_review_session")).data;
+    expect(session.bridge).toBeUndefined();
+    const first = session.items[0];
+    const second = session.items[1];
+
+    // Primer fallo: abre explicación y repite en la sesión, aún sin preguntar el porqué.
+    const fail1 = (
+      await tool("record_review", { ideaId: first.ideaId, cardId: first.card.id, pace: "light", grade: "again", queue: session.queue })
+    ).data;
+    expect(fail1.feedback).toEqual({ showExplanation: true, repeatInSession: true, askWhy: false });
+    expect(fail1.repeatGap).toBe(3);
+    expect(fail1.explanation).toBe(mitocondria.explanation);
+    expect(fail1.queue.pending).toEqual([second.ideaId, first.ideaId]);
+
+    // Acierto en la segunda idea.
+    clock = new Date("2026-12-08T09:01:00.000Z");
+    const ok2 = (
+      await tool("record_review", { ideaId: second.ideaId, cardId: second.card.id, pace: "light", grade: "good", queue: fail1.queue })
+    ).data;
+    expect(ok2.nextIdeaId).toBe(first.ideaId);
+
+    // Segundo fallo en la primera: ahora sí toca preguntar el porqué.
+    clock = new Date("2026-12-08T09:02:00.000Z");
+    const fail2 = (
+      await tool("record_review", { ideaId: first.ideaId, cardId: first.card.id, pace: "light", grade: "again", queue: ok2.queue })
+    ).data;
+    expect(fail2.feedback).toEqual({ showExplanation: true, repeatInSession: true, askWhy: true });
+
+    // Acierto con easy: la asienta en fase review y termina la cola.
+    clock = new Date("2026-12-08T09:03:00.000Z");
+    const ok1 = (
+      await tool("record_review", { ideaId: first.ideaId, cardId: first.card.id, pace: "light", grade: "easy", queue: fail2.queue })
+    ).data;
+    expect(ok1.sessionFinished).toBe(true);
+    expect(ok1.phase).toBe("review");
+
+    // Cuando vuelve a vencer ya asentada en recordar, la sesión ligera propone una única tarjeta puente profunda.
+    clock = new Date("2027-01-15T09:00:00.000Z");
+    const later = (await tool("get_review_session", { pace: "light" })).data;
+    expect(later.bridge).toMatchObject({ ideaId: ids[0], pace: "deep", card: { form: "explain" } });
+    // En profundo no hay tarjeta puente.
+    expect((await tool("get_review_session", { pace: "deep" })).data.bridge).toBeUndefined();
   });
 
   it("en ritmo profundo cambia la forma de un repaso a otro", async () => {
     const { tool, ids } = await seeded();
     const cardOf = async () => {
-      const session = (await tool("get_review_session", { pace: "deep" })).data as { ideaId: string; card: { id: string; form: string } }[];
-      return session.find((s) => s.ideaId === ids[0])!.card;
+      const session = (await tool("get_review_session", { pace: "deep" })).data as {
+        items: { ideaId: string; card: { id: string; form: string } }[];
+      };
+      return session.items.find((s) => s.ideaId === ids[0])!.card;
     };
     const before = await cardOf();
     expect(before.form).toBe("recall");
     // Si se falla, la idea no está asentada y se sigue preguntando en recordar.
     await tool("record_review", { ideaId: ids[0], cardId: before.id, pace: "deep", grade: "again" });
-    clock = new Date("2026-12-08T09:00:00.000Z");
+    clock = new Date("2026-12-09T09:00:00.000Z");
     const retry = await cardOf();
     expect(retry.form).toBe("recall");
     // Ya asentada, el ritmo profundo va rotando por todas las formas.
@@ -190,10 +303,11 @@ describe("servidor MCP", () => {
     expect(idea).toMatchObject({ phase: expected.phase, due: expected.due });
   });
 
-  it("la sesión devuelve los medios de la tarjeta", async () => {
+  it("la sesión devuelve los medios de la tarjeta y respeta el tamaño de sesión de los ajustes", async () => {
     const at = "2026-12-07T09:00:00.000Z";
     const media = [{ kind: "image" as const, url: "https://ejemplo.org/celula.png", alt: "Una célula" }];
     const store = memoryStore();
+    await store.updateSettings({ sessionSize: 1 });
     await store.createNotebook({ id: "n1", title: "Biología", language: "es", createdAt: at });
     await store.addIdeas([
       {
@@ -208,10 +322,73 @@ describe("servidor MCP", () => {
           createdAt: at,
         },
         state: newSchedulingState(new Date(at)),
+        status: "active",
+      },
+      {
+        idea: {
+          id: "i2",
+          notebookId: "n1",
+          title: "Segunda idea",
+          rubric: ["R"],
+          topics: [],
+          links: [],
+          cards: [{ id: "c2", form: "recall", prompt: "¿Dos?", media: [] }],
+          createdAt: at,
+        },
+        state: newSchedulingState(new Date(at)),
+        status: "active",
       },
     ]);
     const { tool } = await connect(store);
-    expect((await tool("get_review_session")).data[0].card.media).toEqual(media);
+    const light = (await tool("get_review_session")).data;
+    expect(light.items).toHaveLength(1);
+    expect(light.items[0].card.media).toEqual(media);
+    // Sin zona horaria en ajustes, get_stats devuelve streak null.
+    expect((await tool("get_stats")).data.streak).toBeNull();
+  });
+
+  it("maneja bien ids raros como constructor y __proto__ en el almacén y en la cola", async () => {
+    const at = "2026-12-07T09:00:00.000Z";
+    const store = memoryStore();
+    await store.createNotebook({ id: "n1", title: "Raros", language: "es", createdAt: at });
+    for (const id of ["constructor", "__proto__"]) {
+      await store.addIdeas([
+        {
+          idea: {
+            id,
+            notebookId: "n1",
+            title: `Idea ${id}`,
+            rubric: ["clave"],
+            topics: [],
+            links: [],
+            cards: [{ id: `${id}-c`, form: "recall", prompt: `¿${id}?`, media: [] }],
+            createdAt: at,
+          },
+          state: newSchedulingState(new Date(at)),
+          status: "inbox",
+        },
+      ]);
+    }
+    const { tool } = await connect(store);
+    expect((await tool("accept_ideas", { ideaIds: ["constructor", "__proto__"] })).data.accepted.sort()).toEqual([
+      "__proto__",
+      "constructor",
+    ]);
+    const session = (await tool("get_review_session")).data;
+    expect(session.items.map((i: { ideaId: string }) => i.ideaId).sort()).toEqual(["__proto__", "constructor"]);
+    // Fallar dos veces __proto__ con la cola debe activar askWhy sin corromper prototipos.
+    const protoItem = session.items.find((i: { ideaId: string }) => i.ideaId === "__proto__");
+    const ctorItem = session.items.find((i: { ideaId: string }) => i.ideaId === "constructor");
+    let q = session.queue;
+    if (q.pending[0] === "constructor") {
+      q = (await tool("record_review", { ideaId: ctorItem.ideaId, cardId: ctorItem.card.id, grade: "good", queue: q })).data.queue;
+      clock = new Date("2026-12-07T09:01:00.000Z");
+    }
+    const r1 = (await tool("record_review", { ideaId: protoItem.ideaId, cardId: protoItem.card.id, grade: "again", queue: q })).data;
+    expect(r1.feedback.askWhy).toBe(false);
+    clock = new Date("2026-12-07T09:02:00.000Z");
+    const r2 = (await tool("record_review", { ideaId: protoItem.ideaId, cardId: protoItem.card.id, grade: "again", queue: r1.queue })).data;
+    expect(r2.feedback.askWhy).toBe(true);
   });
 
   it("no guarda preguntas en blanco ni acepta ids vacíos", async () => {
@@ -249,7 +426,7 @@ describe("servidor MCP", () => {
     ]);
   });
 
-  it("el archivo de datos guarda y recupera, y rechaza los de otra versión", async () => {
+  it("el archivo de datos guarda situación y ajustes, y rechaza los de otra versión", async () => {
     const dir = mkdtempSync(join(tmpdir(), "mnemia-"));
     try {
       const file = join(dir, "sub", "store.json");
@@ -260,11 +437,46 @@ describe("servidor MCP", () => {
       await store.updateIdeas(["x"], () => ({ save: new Map(), result: undefined }));
       expect(existsSync(file)).toBe(false);
       await store.createNotebook({ id: "n1", title: "Biología", language: "es", createdAt: at });
-      // Otra instancia (otro arranque del servidor) lee lo guardado.
-      expect(await jsonFileStore(file).listNotebooks()).toMatchObject([{ id: "n1", title: "Biología" }]);
+      await store.updateSettings({ timeZone: "Europe/Madrid", sessionSize: 10 });
+      await store.addIdeas([
+        {
+          idea: {
+            id: "i1",
+            notebookId: "n1",
+            title: "t",
+            rubric: ["r"],
+            topics: [],
+            links: [],
+            cards: [{ id: "c1", form: "recall", prompt: "¿?", media: [] }],
+            createdAt: at,
+          },
+          state: newSchedulingState(new Date("2026-12-08T00:00:00.000Z")),
+          status: "inbox",
+        },
+        {
+          idea: {
+            id: "__proto__",
+            notebookId: "n1",
+            title: "proto",
+            rubric: ["r"],
+            topics: [],
+            links: [],
+            cards: [{ id: "c2", form: "recall", prompt: "¿?", media: [] }],
+            createdAt: at,
+          },
+          state: newSchedulingState(new Date(at)),
+          status: "archived",
+        },
+      ]);
+      // Otra instancia (otro arranque del servidor) lee cuadernos, situación y ajustes.
+      const reloaded = jsonFileStore(file);
+      expect(await reloaded.listNotebooks()).toMatchObject([{ id: "n1", title: "Biología" }]);
+      expect(await reloaded.getSettings()).toEqual({ timeZone: "Europe/Madrid", sessionSize: 10 });
+      expect((await reloaded.getIdea("i1"))?.status).toBe("inbox");
+      expect((await reloaded.getIdea("__proto__"))?.status).toBe("archived");
 
       const old = join(dir, "antiguo.json");
-      writeFileSync(old, JSON.stringify({ decks: [], cards: [], states: {}, logs: [] }));
+      writeFileSync(old, JSON.stringify({ version: 2, notebooks: [], ideas: [], states: {}, reviews: [] }));
       await expect(jsonFileStore(old).listNotebooks()).rejects.toThrow(/otra versión/);
     } finally {
       rmSync(dir, { recursive: true, force: true });

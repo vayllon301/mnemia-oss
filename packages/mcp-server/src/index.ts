@@ -5,7 +5,20 @@ export {
   SERVER_VERSION,
   type MnemiaServerOptions,
 } from "./server.js";
-export { jsonFileStore, memoryStore, type Store, type StoreData } from "./store.js";
+export {
+  applySettingsPatch,
+  DEFAULT_SESSION_SIZE,
+  defaultSettings,
+  jsonFileStore,
+  memoryStore,
+  shouldRecalculateFirstDue,
+  STORE_VERSION,
+  type ReviewOutcome,
+  type Settings,
+  type Store,
+  type StoreData,
+  type StoredIdea,
+} from "./store.js";
 export {
   createMcpFetchHandler,
   handleMcpRequest,
