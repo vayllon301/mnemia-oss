@@ -4,53 +4,127 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createMnemiaServer } from "./server.js";
 import { memoryStore } from "./store.js";
 
+let clock = new Date("2026-12-07T09:00:00.000Z");
+
 async function connect() {
-  const server = createMnemiaServer(memoryStore(), { now: () => new Date("2026-12-07T09:00:00.000Z") });
+  clock = new Date("2026-12-07T09:00:00.000Z");
+  const server = createMnemiaServer(memoryStore(), { now: () => clock });
   const [a, b] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: "test", version: "0.0.0" });
   await Promise.all([server.connect(a), client.connect(b)]);
-  return client;
+  const tool = async (name: string, args: Record<string, unknown> = {}) => {
+    const r = await client.callTool({ name, arguments: args });
+    const text = (r.content as { type: string; text: string }[])[0]!.text;
+    return { isError: r.isError === true, data: r.isError ? text : JSON.parse(text) };
+  };
+  return { client, tool };
 }
 
-const parse = (r: Awaited<ReturnType<Client["callTool"]>>) =>
-  JSON.parse((r.content as { type: string; text: string }[])[0]!.text);
+const mitocondria = {
+  title: "La mitocondria produce ATP",
+  rubric: ["Produce ATP", "Por respiración celular"],
+  topics: ["célula"],
+  cards: [
+    { prompt: "¿Qué produce la mitocondria?", answer: "ATP" },
+    { form: "explain", prompt: "¿Por qué una célula muscular tiene muchas mitocondrias?" },
+  ],
+};
+const cloroplasto = {
+  title: "El cloroplasto hace la fotosíntesis",
+  rubric: ["Convierte luz en glucosa"],
+  topics: ["fotosíntesis"],
+  cards: [{ prompt: "¿Qué orgánulo hace la fotosíntesis?", answer: "El cloroplasto" }],
+};
+
+async function seeded() {
+  const ctx = await connect();
+  const notebook = (await ctx.tool("create_notebook", { title: "Biología" })).data;
+  const { ids } = (await ctx.tool("add_ideas", { notebookId: notebook.id, provider: "claude", ideas: [mitocondria, cloroplasto] })).data;
+  return { ...ctx, notebook, ids: ids as string[] };
+}
 
 describe("servidor MCP", () => {
   it("expone las herramientas", async () => {
-    const client = await connect();
+    const { client } = await connect();
     const { tools } = await client.listTools();
-    expect(tools.map((t) => t.name).sort()).toEqual(
-      ["add_cards", "create_deck", "get_review_session", "get_stats", "grade_card", "list_decks"],
-    );
+    expect(tools.map((t) => t.name).sort()).toEqual([
+      "add_cards",
+      "add_ideas",
+      "create_notebook",
+      "get_review_session",
+      "get_stats",
+      "link_ideas",
+      "list_ideas",
+      "list_notebooks",
+      "record_review",
+    ]);
   });
 
-  it("crea, repasa y califica", async () => {
-    const client = await connect();
-    const deck = parse(await client.callTool({ name: "create_deck", arguments: { title: "Biología" } }));
-    await client.callTool({
-      name: "add_cards",
-      arguments: {
-        deckId: deck.id,
-        provider: "claude",
-        cards: [
-          { prompt: "¿Qué produce la mitocondria?", answer: "ATP", concepts: ["célula"] },
-          { kind: "explain", prompt: "¿Por qué las hojas son verdes?", answer: "La clorofila refleja el verde", concepts: ["fotosíntesis"] },
-        ],
-      },
-    });
-    const session = parse(await client.callTool({ name: "get_review_session", arguments: {} }));
+  it("crea ideas, las repasa y programa la idea, no la tarjeta", async () => {
+    const { tool, notebook } = await seeded();
+    expect((await tool("list_notebooks")).data).toEqual([{ id: notebook.id, title: "Biología", ideas: 2, due: 0, new: 2 }]);
+
+    const session = (await tool("get_review_session")).data;
     expect(session).toHaveLength(2);
-    const graded = parse(
-      await client.callTool({ name: "grade_card", arguments: { cardId: session[0].id, grade: "good", confidence: 0.8 } }),
-    );
+    const first = session[0];
+    expect(first).toMatchObject({ title: mitocondria.title, isNew: true, card: { form: "recall", answer: "ATP" } });
+
+    const graded = (await tool("record_review", { ideaId: first.ideaId, cardId: first.card.id, grade: "good", confidence: 0.8 })).data;
     expect(graded.phase).not.toBe("new");
-    const stats = parse(await client.callTool({ name: "get_stats", arguments: {} }));
-    expect(stats).toMatchObject({ decks: 1, cards: 2, reviews: 1 });
+
+    // Tras el repaso la idea ya no es nueva, se pregunte con la tarjeta que se pregunte.
+    const ideas = (await tool("list_ideas", { topic: "célula" })).data;
+    expect(ideas).toMatchObject([{ id: first.ideaId, forms: ["recall", "explain"], phase: graded.phase }]);
+    expect((await tool("get_stats")).data).toMatchObject({ notebooks: 1, ideas: 2, cards: 3, reviews: 1 });
   });
 
-  it("falla con un mazo inexistente", async () => {
-    const client = await connect();
-    const r = await client.callTool({ name: "add_cards", arguments: { deckId: "x", cards: [{ prompt: "a", answer: "b" }] } });
-    expect(r.isError).toBe(true);
+  it("en ritmo profundo cambia la forma de un repaso a otro", async () => {
+    const { tool, ids } = await seeded();
+    const cardOf = async () => {
+      const session = (await tool("get_review_session", { pace: "deep" })).data as { ideaId: string; card: { id: string; form: string } }[];
+      return session.find((s) => s.ideaId === ids[0])!.card;
+    };
+    const before = await cardOf();
+    expect(before.form).toBe("recall");
+    await tool("record_review", { ideaId: ids[0], cardId: before.id, pace: "deep", grade: "again" });
+    clock = new Date("2026-12-08T09:00:00.000Z");
+    expect((await cardOf()).form).toBe("explain");
+  });
+
+  it("añade tarjetas a una idea sin tocar su progreso", async () => {
+    const { tool, ids } = await seeded();
+    await tool("record_review", { ideaId: ids[1], grade: "good", form: "tell" });
+    const before = (await tool("list_ideas")).data.find((i: { id: string }) => i.id === ids[1]);
+    const added = (await tool("add_cards", { ideaId: ids[1], cards: [{ form: "apply", prompt: "¿Qué pasa si falta luz?" }] })).data;
+    expect(added).toMatchObject({ added: 1, cards: 2 });
+    const after = (await tool("list_ideas")).data.find((i: { id: string }) => i.id === ids[1]);
+    expect(after).toMatchObject({ forms: ["recall", "apply"], phase: before.phase, due: before.due });
+    expect((await tool("add_cards", { ideaId: "x", cards: [{ prompt: "a" }] })).isError).toBe(true);
+  });
+
+  it("enlaza ideas sin repetir enlaces", async () => {
+    const { tool, ids } = await seeded();
+    const [a, b] = ids;
+    expect((await tool("link_ideas", { links: [{ from: a, to: b, type: "contrast" }] })).data).toEqual({ linked: 1, alreadyLinked: 0 });
+    // El contraste vale en los dos sentidos; el prerrequisito tiene dirección.
+    const again = await tool("link_ideas", {
+      links: [
+        { from: b, to: a, type: "contrast" },
+        { from: b, to: a, type: "prerequisite" },
+      ],
+    });
+    expect(again.data).toEqual({ linked: 1, alreadyLinked: 1 });
+    const ideas = (await tool("list_ideas")).data as { id: string; links: unknown[] }[];
+    expect(ideas.find((i) => i.id === a)?.links).toEqual([{ type: "contrast", ideaId: b }]);
+    expect(ideas.find((i) => i.id === b)?.links).toEqual([{ type: "prerequisite", ideaId: a }]);
+    expect((await tool("link_ideas", { links: [{ from: a, to: "no-existe", type: "related" }] })).isError).toBe(true);
+    expect((await tool("link_ideas", { links: [{ from: a, to: a, type: "related" }] })).isError).toBe(true);
+  });
+
+  it("falla con cuadernos, ideas o tarjetas que no existen", async () => {
+    const { tool, ids } = await seeded();
+    expect((await tool("add_ideas", { notebookId: "x", ideas: [mitocondria] })).isError).toBe(true);
+    expect((await tool("record_review", { ideaId: "x", grade: "good" })).isError).toBe(true);
+    expect((await tool("record_review", { ideaId: ids[0], cardId: "de-otra", grade: "good" })).isError).toBe(true);
   });
 });

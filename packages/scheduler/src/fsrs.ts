@@ -11,9 +11,10 @@ import {
 import type { Grade } from "@mnemia/format";
 
 /**
- * Estado de planificación de una tarjeta, serializable a JSON.
- * Se guarda aparte de la tarjeta: la misma tarjeta de un mazo público tiene
- * un estado distinto para cada persona.
+ * Progreso de una persona con una idea, serializable a JSON. Se programa la
+ * idea, no cada tarjeta: fallar en cualquier forma de preguntar cuenta para
+ * la misma idea. Se guarda aparte del contenido: la misma idea de una
+ * colección tiene un estado distinto para cada persona.
  */
 export interface SchedulingState {
   due: string;
@@ -99,7 +100,7 @@ export function createScheduler(options: SchedulerOptions = {}) {
     review(state: SchedulingState, grade: Grade, now: Date = new Date()): SchedulingState {
       return fromFsrs(engine.next(toFsrs(state, now), now, gradeToRating[grade]).card);
     },
-    /** Probabilidad estimada de recordar la tarjeta ahora mismo (0–1). */
+    /** Probabilidad estimada de recordar la idea ahora mismo (0–1). */
     retrievability(state: SchedulingState, now: Date = new Date()): number {
       if (state.phase === "new") return 0;
       return engine.get_retrievability(toFsrs(state, now), now, false);

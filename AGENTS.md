@@ -1,29 +1,38 @@
 # Mnemia OSS: guía para agentes
 
 Núcleo abierto de Mnemia: repetición espaciada conectada a tu IA por MCP.
-La IA propone tarjetas desde la conversación, la persona acepta o descarta
-cada una, y el planificador decide cuándo repasarlas.
+La IA propone ideas desde la conversación, la persona acepta o descarta cada
+una, y el planificador decide cuándo repasarlas.
 
 ## Paquetes
 
 | Paquete | Qué es |
 | --- | --- |
-| `packages/format` (`@mnemia/format`) | Esquemas Zod de `Card`, `Deck`, `ReviewLog` y el archivo portable `mnemia.deck` |
-| `packages/scheduler` (`@mnemia/scheduler`) | FSRS (ts-fsrs) + capa de aprendizaje basada en *Make It Stick* |
-| `packages/mcp-server` (`@mnemia/mcp-server`) | Servidor MCP autoalojable (stdio); datos en `~/.mnemia/store.json` |
+| `packages/format` (`@mnemia/format`) | Esquemas Zod de `Notebook`, `Idea`, `Card`, `Review` y el archivo portable `mnemia.collection` |
+| `packages/scheduler` (`@mnemia/scheduler`) | FSRS (ts-fsrs) por idea + capa de aprendizaje basada en *Make It Stick* |
+| `packages/mcp-server` (`@mnemia/mcp-server`) | Servidor MCP autoalojable (stdio y HTTP); datos en `~/.mnemia/store.json` |
+
+## Modelo
+
+- Un cuaderno (`Notebook`) contiene ideas (`Idea`). Una idea tiene rúbrica,
+  temas, enlaces (`Link`: prerequisite, contrast, related) y una o más
+  tarjetas (`Card`), cada una en una forma (`Form`: recall, explain, apply,
+  connect, tell).
+- Se programa la idea, no la tarjeta: un `SchedulingState` por idea. Cada
+  repaso (`Review`) guarda con qué tarjeta, forma y ritmo se preguntó.
+- Una colección (`Collection`) es una copia de ideas para compartir, sin
+  progreso.
 
 ## Principios del planificador
 
 - FSRS sin modificar, retención objetivo 0,90. La capa de aprendizaje solo
-  entrega una nota por repaso; nunca toca intervalos.
-- Nivel Ligero por defecto: revelar y marcar Fallé / Dudé / La sabía
-  (Again / Hard / Good). Sesiones de 15 tarjetas.
-- Respuesta correcta siempre visible; explicación tras fallo o duda.
-- Lo fallado vuelve en la misma sesión con al menos 3 tarjetas por medio.
-- Temas intercalados; tarjetas del mismo concepto separadas.
-- Las tarjetas nuevas esperan en una bandeja de entrada y entran al ritmo de la
-  carga diaria.
+  entrega una calificación por repaso; nunca toca intervalos.
+- Respuesta correcta siempre visible; recuperar antes de verla.
+- Temas intercalados.
+- Dos ritmos de sesión: ligero (forma recordar, poca fricción) y profundo
+  (cambia la forma de preguntar).
 - Nada de botón «ya me la sé» ni ajustes manuales de intervalos.
+- Si una regla es una hipótesis sin datos, dilo en el código.
 
 ## Reglas
 

@@ -43,13 +43,13 @@ const post = (headers: Record<string, string> = {}) =>
   });
 
 describe("MCP por HTTP", () => {
-  it("un cliente MCP crea un mazo y lo ve en otra petición", async () => {
+  it("un cliente MCP crea un cuaderno y lo ve en otra petición", async () => {
     const { fetch } = setup();
     const client = await connect(fetch);
-    await client.callTool({ name: "create_deck", arguments: { title: "Historia" } });
-    const r = await client.callTool({ name: "list_decks", arguments: {} });
-    const decks = JSON.parse((r.content as { text: string }[])[0]!.text);
-    expect(decks).toMatchObject([{ title: "Historia", cards: 0 }]);
+    await client.callTool({ name: "create_notebook", arguments: { title: "Historia" } });
+    const r = await client.callTool({ name: "list_notebooks", arguments: {} });
+    const notebooks = JSON.parse((r.content as { text: string }[])[0]!.text);
+    expect(notebooks).toMatchObject([{ title: "Historia", ideas: 0 }]);
     await client.close();
   });
 

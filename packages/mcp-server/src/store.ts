@@ -1,7 +1,7 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
-import type { Card, Deck, ReviewLog } from "@mnemia/format";
-import { newSchedulingState, type ScheduledCard, type SchedulingState } from "@mnemia/scheduler";
+import type { Idea, Notebook, Review } from "@mnemia/format";
+import { newSchedulingState, type ScheduledIdea, type SchedulingState } from "@mnemia/scheduler";
 
 /**
  * Almacenamiento del servidor MCP. Las operaciones son pequeñas a propósito
@@ -10,31 +10,38 @@ import { newSchedulingState, type ScheduledCard, type SchedulingState } from "@m
  * esta misma interfaz sobre una base de datos.
  */
 export interface Store {
-  listDecks(): Promise<Deck[]>;
-  getDeck(id: string): Promise<Deck | undefined>;
-  createDeck(deck: Deck): Promise<void>;
-  /** Tarjetas con su estado de planificación; solo las del mazo si se indica. */
-  listCards(deckId?: string): Promise<ScheduledCard[]>;
-  addCards(items: ScheduledCard[]): Promise<void>;
+  listNotebooks(): Promise<Notebook[]>;
+  getNotebook(id: string): Promise<Notebook | undefined>;
+  createNotebook(notebook: Notebook): Promise<void>;
+  /** Ideas con su progreso; solo las del cuaderno si se indica. */
+  listIdeas(notebookId?: string): Promise<ScheduledIdea[]>;
+  getIdea(id: string): Promise<ScheduledIdea | undefined>;
+  addIdeas(items: ScheduledIdea[]): Promise<void>;
+  /**
+   * Cambia el contenido de una idea de forma atómica y devuelve cómo queda, o
+   * `undefined` si no existe. No toca su progreso.
+   */
+  updateIdea(id: string, change: (idea: Idea) => Idea): Promise<Idea | undefined>;
   /**
    * Guarda un repaso de forma atómica y devuelve el estado en que queda la
-   * tarjeta, o `undefined` si no existe. `next` calcula el estado a partir del
+   * idea, o `undefined` si no existe. `next` calcula el estado a partir del
    * actual; un almacén puede no llamarlo si el repaso no es el más reciente y
    * tiene que recalcular el historial.
    */
-  review(log: ReviewLog, next: (current: SchedulingState) => SchedulingState): Promise<SchedulingState | undefined>;
-  listLogs(): Promise<ReviewLog[]>;
+  review(review: Review, next: (current: SchedulingState) => SchedulingState): Promise<SchedulingState | undefined>;
+  listReviews(): Promise<Review[]>;
 }
 
 /** Forma del archivo JSON de la versión autoalojada. */
 export interface StoreData {
-  decks: Deck[];
-  cards: Card[];
+  notebooks: Notebook[];
+  ideas: Idea[];
+  /** Progreso por id de idea. */
   states: Record<string, SchedulingState>;
-  logs: ReviewLog[];
+  reviews: Review[];
 }
 
-const empty = (): StoreData => ({ decks: [], cards: [], states: {}, logs: [] });
+const empty = (): StoreData => ({ notebooks: [], ideas: [], states: {}, reviews: [] });
 
 /**
  * Construye un `Store` sobre un documento que se carga y se guarda entero.
@@ -54,42 +61,53 @@ function documentStore(load: () => Promise<StoreData>, save: (d: StoreData) => P
     return next;
   };
 
-  // Una tarjeta sin estado guardado (datos antiguos o editados a mano) cuenta como nueva.
-  const stateOf = (data: StoreData, card: Card): SchedulingState =>
-    data.states[card.id] ?? newSchedulingState(new Date(card.createdAt));
+  // Una idea sin estado guardado (datos editados a mano) cuenta como nueva.
+  const scheduled = (data: StoreData, idea: Idea): ScheduledIdea => ({
+    idea,
+    state: data.states[idea.id] ?? newSchedulingState(new Date(idea.createdAt)),
+  });
 
   return {
-    listDecks: () => run((d) => d.decks, false),
-    getDeck: (id) => run((d) => d.decks.find((x) => x.id === id), false),
-    createDeck: (deck) =>
+    listNotebooks: () => run((d) => d.notebooks, false),
+    getNotebook: (id) => run((d) => d.notebooks.find((x) => x.id === id), false),
+    createNotebook: (notebook) =>
       run((d) => {
-        d.decks.push(deck);
+        d.notebooks.push(notebook);
       }, true),
-    listCards: (deckId) =>
-      run(
-        (d) =>
-          d.cards
-            .filter((c) => !deckId || c.deckId === deckId)
-            .map((card) => ({ card, state: stateOf(d, card) })),
-        false,
-      ),
-    addCards: (items) =>
+    listIdeas: (notebookId) =>
+      run((d) => d.ideas.filter((i) => !notebookId || i.notebookId === notebookId).map((i) => scheduled(d, i)), false),
+    getIdea: (id) =>
       run((d) => {
-        for (const { card, state } of items) {
-          d.cards.push(card);
-          d.states[card.id] = state;
+        const idea = d.ideas.find((i) => i.id === id);
+        return idea && scheduled(d, idea);
+      }, false),
+    addIdeas: (items) =>
+      run((d) => {
+        for (const { idea, state } of items) {
+          d.ideas.push(idea);
+          d.states[idea.id] = state;
         }
       }, true),
-    review: (log, next) =>
+    updateIdea: (id, change) =>
       run((d) => {
-        const card = d.cards.find((c) => c.id === log.cardId);
-        if (!card) return undefined;
-        const state = next(stateOf(d, card));
-        d.states[card.id] = state;
-        d.logs.push(log);
+        const index = d.ideas.findIndex((i) => i.id === id);
+        if (index < 0) return undefined;
+        const current = d.ideas[index]!;
+        // La idea no cambia de id ni de cuaderno al editarla.
+        const updated = { ...change(current), id: current.id, notebookId: current.notebookId };
+        d.ideas[index] = updated;
+        return updated;
+      }, true),
+    review: (review, next) =>
+      run((d) => {
+        const idea = d.ideas.find((i) => i.id === review.ideaId);
+        if (!idea) return undefined;
+        const state = next(scheduled(d, idea).state);
+        d.states[idea.id] = state;
+        d.reviews.push(review);
         return state;
       }, true),
-    listLogs: () => run((d) => d.logs, false),
+    listReviews: () => run((d) => d.reviews, false),
   };
 }
 
@@ -112,7 +130,10 @@ export function jsonFileStore(path: string): Store {
   return documentStore(
     async () => {
       try {
-        return { ...empty(), ...JSON.parse(await readFile(path, "utf8")) } as StoreData;
+        const saved = JSON.parse(await readFile(path, "utf8")) as Partial<StoreData> & { decks?: unknown };
+        // El formato anterior guardaba mazos y tarjetas sueltas; no se convierte solo.
+        if (saved.decks) throw new Error(`${path} es de una versión anterior de Mnemia (mazos). Muévelo para empezar de cero.`);
+        return { ...empty(), ...saved };
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code === "ENOENT") return empty();
         throw err;

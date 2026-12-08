@@ -1,4 +1,4 @@
-import type { ReviewLog } from "@mnemia/format";
+import type { Review } from "@mnemia/format";
 
 export interface CalibrationReport {
   /** Repasos con confianza declarada. */
@@ -13,8 +13,8 @@ export interface CalibrationReport {
  * Calibración (Make It Stick): compara lo que creías saber con lo que
  * de verdad recordaste. "again" cuenta como fallo; el resto, como acierto.
  */
-export function calibration(logs: ReviewLog[]): CalibrationReport | null {
-  const rated = logs.filter((l): l is ReviewLog & { confidence: number } => l.confidence !== undefined);
+export function calibration(reviews: Review[]): CalibrationReport | null {
+  const rated = reviews.filter((r): r is Review & { confidence: number } => r.confidence !== undefined);
   if (rated.length === 0) return null;
   let brier = 0;
   let conf = 0;

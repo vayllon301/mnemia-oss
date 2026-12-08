@@ -1,36 +1,37 @@
-import type { Card } from "@mnemia/format";
+import type { Card, Idea, Pace } from "@mnemia/format";
 import type { SchedulingState } from "./fsrs.js";
 
-export interface ScheduledCard {
-  card: Card;
+/** Una idea con el progreso de una persona. */
+export interface ScheduledIdea {
+  idea: Idea;
   state: SchedulingState;
 }
 
 export interface SessionOptions {
-  /** Máximo de tarjetas en la sesión. */
+  /** Máximo de ideas en la sesión. */
   limit?: number;
-  /** Máximo de tarjetas nuevas por sesión. */
+  /** Máximo de ideas nuevas por sesión. */
   newLimit?: number;
   /**
-   * Intercalado (Make It Stick): mezclar conceptos en vez de repasarlos en
+   * Intercalado (Make It Stick): mezclar temas en vez de repasarlos en
    * bloque. Mejora la discriminación entre ideas parecidas.
    */
   interleave?: boolean;
 }
 
-/** Clave de agrupación para intercalar: primer concepto, o el mazo. */
-function topicOf(card: Card): string {
-  return card.concepts[0] ?? `deck:${card.deckId}`;
+/** Clave de agrupación para intercalar: primer tema, o el cuaderno. */
+function topicOf(idea: Idea): string {
+  return idea.topics[0] ?? `notebook:${idea.notebookId}`;
 }
 
 /**
- * Reparte las tarjetas por temas y las saca por turnos, de forma que dos
- * tarjetas seguidas rara vez sean del mismo tema.
+ * Reparte las ideas por temas y las saca por turnos, de forma que dos ideas
+ * seguidas rara vez sean del mismo tema.
  */
-export function interleaveByTopic<T extends { card: Card }>(items: T[]): T[] {
+export function interleaveByTopic<T extends { idea: Idea }>(items: T[]): T[] {
   const buckets = new Map<string, T[]>();
   for (const item of items) {
-    const key = topicOf(item.card);
+    const key = topicOf(item.idea);
     const bucket = buckets.get(key);
     if (bucket) bucket.push(item);
     else buckets.set(key, [item]);
@@ -48,13 +49,13 @@ export function interleaveByTopic<T extends { card: Card }>(items: T[]): T[] {
 
 /**
  * Construye la sesión de repaso de hoy: primero lo vencido (lo más atrasado
- * primero), luego algunas nuevas, todo intercalado por temas.
+ * primero), luego algunas ideas nuevas, todo intercalado por temas.
  */
 export function buildSession(
-  items: ScheduledCard[],
+  items: ScheduledIdea[],
   now: Date = new Date(),
   { limit = 50, newLimit = 10, interleave = true }: SessionOptions = {},
-): ScheduledCard[] {
+): ScheduledIdea[] {
   const t = now.getTime();
   const due = items
     .filter((i) => i.state.phase !== "new" && new Date(i.state.due).getTime() <= t)
@@ -62,4 +63,20 @@ export function buildSession(
   const fresh = items.filter((i) => i.state.phase === "new").slice(0, newLimit);
   const picked = [...due, ...fresh].slice(0, limit);
   return interleave ? interleaveByTopic(picked) : picked;
+}
+
+/**
+ * Elige con qué tarjeta guardada preguntar por una idea. En ritmo ligero solo
+ * se usan las de forma `recall` (si la idea tiene alguna); en profundo, todas.
+ * Dentro de las candidatas se rota con cada repaso, para que la misma idea no
+ * se pregunte siempre igual.
+ *
+ * La rotación es deliberadamente simple: todavía no hay datos para decidir
+ * qué forma conviene según lo asentada que esté la idea.
+ */
+export function pickCard(idea: Idea, state: SchedulingState, pace: Pace = "light"): Card {
+  const recall = idea.cards.filter((c) => c.form === "recall");
+  const candidates = pace === "light" && recall.length > 0 ? recall : idea.cards;
+  // El formato garantiza al menos una tarjeta por idea.
+  return candidates[state.reps % candidates.length]!;
 }

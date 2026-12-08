@@ -1,39 +1,45 @@
 /**
- * @mnemia/format — formato abierto de tarjetas y mazos.
+ * @mnemia/format — formato abierto de Mnemia.
  *
- * Es la "lingua franca" entre el servidor MCP, el backend, la app móvil y,
- * más adelante, el marketplace. Cualquiera debe poder leer y escribir mazos
- * de Mnemia sin depender de nuestro código.
+ * Es la "lingua franca" entre el servidor MCP, el backend, las apps y las
+ * colecciones publicadas. Cualquiera debe poder leer y escribir datos de
+ * Mnemia sin depender de nuestro código.
+ *
+ * Vocabulario (código → producto): Notebook → cuaderno, Idea → idea,
+ * Card → tarjeta, Form → forma, rubric → rúbrica, topics → temas,
+ * Link → enlace, Review → repaso, Grade → calificación, Pace → ritmo,
+ * Collection → colección.
  */
 import { z } from "zod";
 
 /** Versión del formato. Súbela solo con cambios incompatibles. */
-export const FORMAT_VERSION = 1 as const;
+export const FORMAT_VERSION = 2 as const;
 
 export const Id = z.string().min(1);
 
-/** De qué IA (o de dónde) salió la tarjeta. */
+/** De qué IA (o de dónde) salió la idea. */
 export const SourceProvider = z.enum(["claude", "chatgpt", "gemini", "manual", "import"]);
 export type SourceProvider = z.infer<typeof SourceProvider>;
 
-export const CardSource = z.object({
+export const Source = z.object({
   provider: SourceProvider,
   /** Id de la conversación en la IA de origen, si se conoce. */
   conversationId: z.string().optional(),
-  /** Fragmento de la conversación del que se sacó la tarjeta. */
+  /** Fragmento de la conversación del que se sacó la idea. */
   excerpt: z.string().max(4000).optional(),
 });
-export type CardSource = z.infer<typeof CardSource>;
+export type Source = z.infer<typeof Source>;
 
 /**
- * Tipos de tarjeta, pensados desde "Make It Stick":
- * - basic: pregunta → respuesta (práctica de recuperación).
- * - cloze: completar huecos con la sintaxis {{c1::texto}}.
- * - free_recall: escribir todo lo que recuerdas de un concepto (generación).
- * - explain: explicar el porqué o el cómo con tus palabras (elaboración).
+ * Formas de preguntar por una idea, de menos a más esfuerzo:
+ * - recall: recordar el dato o la definición.
+ * - explain: explicar el porqué o el cómo con tus palabras.
+ * - apply: usar la idea en un caso concreto.
+ * - connect: relacionarla con otra idea.
+ * - tell: contarla entera, como a alguien que no la conoce.
  */
-export const CardKind = z.enum(["basic", "cloze", "free_recall", "explain"]);
-export type CardKind = z.infer<typeof CardKind>;
+export const Form = z.enum(["recall", "explain", "apply", "connect", "tell"]);
+export type Form = z.infer<typeof Form>;
 
 export const Media = z.object({
   kind: z.enum(["image", "audio", "video"]),
@@ -44,72 +50,154 @@ export const Media = z.object({
 });
 export type Media = z.infer<typeof Media>;
 
+/** Una pregunta concreta sobre una idea, en una forma. */
 export const Card = z.object({
   id: Id,
-  deckId: Id,
-  kind: CardKind,
+  form: Form,
   prompt: z.string().min(1),
-  answer: z.string().min(1),
-  /** Explicación de la respuesta que se muestra tras contestar. */
-  explanation: z.string().optional(),
+  /** Respuesta esperada a esta pregunta. Si falta, vale la rúbrica de la idea. */
+  answer: z.string().min(1).optional(),
   media: z.array(Media).default([]),
-  /** Conceptos que toca la tarjeta; sirven para intercalar temas. */
-  concepts: z.array(z.string()).default([]),
-  tags: z.array(z.string()).default([]),
-  source: CardSource.optional(),
+});
+export type Card = z.infer<typeof Card>;
+
+/**
+ * Tipos de enlace entre ideas:
+ * - prerequisite: la idea enlazada hace falta para entender esta.
+ * - contrast: las dos ideas se confunden entre sí.
+ * - related: tienen que ver, sin ser lo anterior.
+ * `contrast` y `related` valen en los dos sentidos aunque solo se guarden en una idea.
+ */
+export const LinkType = z.enum(["prerequisite", "contrast", "related"]);
+export type LinkType = z.infer<typeof LinkType>;
+
+export const Link = z.object({ type: LinkType, ideaId: Id });
+export type Link = z.infer<typeof Link>;
+
+/** Contenido de una idea: lo que se comparte en una colección. */
+export const IdeaContent = z.object({
+  id: Id,
+  /** La idea dicha en una frase. Sirve para listarla y enlazarla. */
+  title: z.string().min(1),
+  /** Puntos clave que debe tener una respuesta correcta. */
+  rubric: z.array(z.string().min(1)).min(1),
+  /** El porqué de la idea, para mostrarlo tras responder. */
+  explanation: z.string().optional(),
+  /** Temas de los que trata; sirven para intercalar y para buscar ideas cercanas. */
+  topics: z.array(z.string().min(1)).default([]),
+  links: z.array(Link).default([]),
+  /** Tarjetas guardadas. Siempre hay al menos una, para poder preguntar sin IA. */
+  cards: z.array(Card).min(1),
+  source: Source.optional(),
   createdAt: z.iso.datetime(),
   updatedAt: z.iso.datetime().optional(),
 });
-export type Card = z.infer<typeof Card>;
-export type CardInput = z.input<typeof Card>;
+export type IdeaContent = z.infer<typeof IdeaContent>;
 
-export const Deck = z.object({
+/** Una idea dentro del cuaderno de una persona. Es lo que se programa para repasar. */
+export const Idea = IdeaContent.extend({ notebookId: Id });
+export type Idea = z.infer<typeof Idea>;
+export type IdeaInput = z.input<typeof Idea>;
+
+/** Contenedor privado de las ideas de una persona. */
+export const Notebook = z.object({
   id: Id,
   title: z.string().min(1),
   description: z.string().optional(),
   /** Código BCP 47, por ejemplo "es" o "en-US". */
   language: z.string().default("es"),
-  author: z.string().optional(),
-  /** Licencia SPDX del contenido del mazo, por ejemplo "CC-BY-4.0". */
-  license: z.string().optional(),
-  tags: z.array(z.string()).default([]),
   createdAt: z.iso.datetime(),
   updatedAt: z.iso.datetime().optional(),
 });
-export type Deck = z.infer<typeof Deck>;
+export type Notebook = z.infer<typeof Notebook>;
 
-/** Lo que la persona dice tras responder: falló, le costó, bien, fácil. */
+/** Lo que la persona decide tras responder: otra vez, difícil, bien, fácil. */
 export const Grade = z.enum(["again", "hard", "good", "easy"]);
 export type Grade = z.infer<typeof Grade>;
 
-export const ReviewLog = z.object({
+/** Ritmo de la sesión en la que se hizo el repaso. */
+export const Pace = z.enum(["light", "deep"]);
+export type Pace = z.infer<typeof Pace>;
+
+/** Una respuesta de la persona sobre una idea en un momento dado. */
+export const Review = z.object({
   /**
    * Id único del repaso. Opcional por compatibilidad; quien sincroniza lo
    * necesita para no contar dos veces el mismo repaso.
    */
   id: Id.optional(),
-  cardId: Id,
+  ideaId: Id,
+  /** Tarjeta guardada con la que se preguntó. Falta si la pregunta se creó en el momento. */
+  cardId: Id.optional(),
+  /** Forma en la que se preguntó. */
+  form: Form.optional(),
+  pace: Pace.optional(),
   grade: Grade,
   reviewedAt: z.iso.datetime(),
   /** Confianza declarada ANTES de ver la respuesta (0–1), para calibración. */
   confidence: z.number().min(0).max(1).optional(),
   durationMs: z.number().int().nonnegative().optional(),
 });
-export type ReviewLog = z.infer<typeof ReviewLog>;
+export type Review = z.infer<typeof Review>;
 
-/** Archivo portable de un mazo: lo que se exporta, importa y vende. */
-export const DeckFile = z.object({
-  format: z.literal("mnemia.deck"),
-  version: z.literal(FORMAT_VERSION),
-  deck: Deck,
-  cards: z.array(Card),
+/** Datos de una colección: un conjunto de ideas publicado, con autor y versión. */
+export const Collection = z.object({
+  id: Id,
+  title: z.string().min(1),
+  description: z.string().optional(),
+  language: z.string().default("es"),
+  author: z.string().optional(),
+  /** Licencia SPDX del contenido, por ejemplo "CC-BY-4.0". */
+  license: z.string().optional(),
+  /** Versión de la colección; sube con cada publicación. */
+  version: z.number().int().positive().default(1),
+  createdAt: z.iso.datetime(),
+  updatedAt: z.iso.datetime().optional(),
 });
-export type DeckFile = z.infer<typeof DeckFile>;
+export type Collection = z.infer<typeof Collection>;
 
-export function parseDeckFile(data: unknown): DeckFile {
-  return DeckFile.parse(data);
+/** Archivo portable de una colección: lo que se exporta, importa y publica. Sin progreso. */
+export const CollectionFile = z
+  .object({
+    format: z.literal("mnemia.collection"),
+    version: z.literal(FORMAT_VERSION),
+    collection: Collection,
+    ideas: z.array(IdeaContent),
+  })
+  .superRefine((file, ctx) => {
+    const ids = new Set<string>();
+    file.ideas.forEach((idea, i) => {
+      if (ids.has(idea.id)) ctx.addIssue({ code: "custom", message: `Id de idea repetido: ${idea.id}`, path: ["ideas", i, "id"] });
+      ids.add(idea.id);
+    });
+    file.ideas.forEach((idea, i) => {
+      idea.links.forEach((link, j) => {
+        if (!ids.has(link.ideaId) || link.ideaId === idea.id) {
+          ctx.addIssue({
+            code: "custom",
+            message: `El enlace apunta a una idea que no está en la colección: ${link.ideaId}`,
+            path: ["ideas", i, "links", j, "ideaId"],
+          });
+        }
+      });
+    });
+  });
+export type CollectionFile = z.infer<typeof CollectionFile>;
+
+export function parseCollectionFile(data: unknown): CollectionFile {
+  return CollectionFile.parse(data);
 }
 
-export function createDeckFile(deck: Deck, cards: Card[]): DeckFile {
-  return DeckFile.parse({ format: "mnemia.deck", version: FORMAT_VERSION, deck, cards });
+/**
+ * Crea el archivo de una colección a partir de ideas. Quita los enlaces a
+ * ideas que quedan fuera, para que el archivo se entienda solo.
+ */
+export function createCollectionFile(collection: Collection, ideas: IdeaContent[]): CollectionFile {
+  const ids = new Set(ideas.map((i) => i.id));
+  return CollectionFile.parse({
+    format: "mnemia.collection",
+    version: FORMAT_VERSION,
+    collection,
+    ideas: ideas.map((idea) => ({ ...idea, links: idea.links.filter((l) => ids.has(l.ideaId) && l.ideaId !== idea.id) })),
+  });
 }
