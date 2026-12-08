@@ -1,6 +1,6 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
-import type { Idea, IdeaStatus, Notebook, Review } from "@mnemia/format";
+import { alignReview, type Card, type Form, type Idea, type IdeaStatus, type Notebook, type Review } from "@mnemia/format";
 import {
   LIGHT_SESSION_SIZE,
   createScheduler,
@@ -25,12 +25,38 @@ export interface Settings {
 /** Idea almacenada con su progreso y su situación para la persona. */
 export interface StoredIdea extends ScheduledIdea {
   status: IdeaStatus;
+  /** Primera fecha admisible de repaso cuando la idea entra aplazada (conversación). */
+  firstReviewFrom?: string;
+  /** Momento en que se archivó estando activa; permite aceptar repasos anteriores. */
+  archivedAt?: string;
+  /** Tarjetas retiradas de la idea, con la forma inmutable que tenían. */
+  retiredCards?: Record<string, Form>;
+}
+
+/** Entrada para añadir una idea al almacén. */
+export interface AddIdeaInput {
+  idea: Idea;
+  /** Estado inicial; si `deferFirstReview` es true, el almacén lo calcula con la zona horaria vigente. */
+  state?: SchedulingState;
+  status?: IdeaStatus;
+  /** Si es true (ideas de conversación), calcula `firstReviewFrom` y `state.due` dentro de la operación atómica. */
+  deferFirstReview?: boolean;
+  /** Primera fecha admisible ya fijada (ignorada si `deferFirstReview` es true). */
+  firstReviewFrom?: string;
 }
 
 export type ReviewOutcome =
-  | { ok: true; state: SchedulingState; failures: number }
+  | { ok: true; state: SchedulingState; failures: number; duplicate: boolean; review: Review }
   | { ok: false; reason: "not_found" }
-  | { ok: false; reason: "not_active"; status: IdeaStatus };
+  | { ok: false; reason: "not_active"; status: IdeaStatus }
+  | { ok: false; reason: "too_early"; firstReviewFrom: string }
+  | { ok: false; reason: "card_mismatch"; message: string }
+  | { ok: false; reason: "duplicate_conflict"; existingIdeaId: string };
+
+export interface StoreClockOptions {
+  /** Reloj inyectable para pruebas. */
+  now?: () => Date;
+}
 
 /**
  * Almacenamiento del servidor MCP. Las operaciones son pequeñas a propósito
@@ -42,39 +68,49 @@ export interface Store {
   listNotebooks(): Promise<Notebook[]>;
   getNotebook(id: string): Promise<Notebook | undefined>;
   createNotebook(notebook: Notebook): Promise<void>;
+  /** Borra un cuaderno y sus ideas, conservando sus repasos para racha y totales. */
+  deleteNotebook(id: string, options?: { at?: string }): Promise<boolean>;
   /** Ideas con su progreso y situación; solo las del cuaderno si se indica. */
   listIdeas(notebookId?: string): Promise<StoredIdea[]>;
   getIdea(id: string): Promise<StoredIdea | undefined>;
-  addIdeas(items: (ScheduledIdea & { status?: IdeaStatus })[]): Promise<void>;
+  /**
+   * Inserta ideas de forma atómica con ids únicos (sin reutilizar ids borrados).
+   * Si un elemento lleva `deferFirstReview`, calcula su primera fecha admisible
+   * con los ajustes vigentes dentro de la misma operación atómica.
+   */
+  addIdeas(items: AddIdeaInput[]): Promise<StoredIdea[]>;
   /**
    * Lee varias ideas y guarda las que `change` devuelva en `save`, todo de
    * forma atómica. Los dos mapas van por id de idea: en el primero faltan las
    * que no existen, y de `save` solo se guardan las que estaban en el primero.
    * Cada una se guarda sobre la idea de su clave, sin cambiar de id ni de
-   * cuaderno; no toca su progreso ni su situación.
+   * cuaderno ni la forma de tarjetas existentes; guarda las tarjetas retiradas.
    */
   updateIdeas<T>(
     ids: string[],
     change: (ideas: Map<string, Idea>) => { save: Map<string, Idea>; result: T },
   ): Promise<T>;
+  /** Borra una idea, limpia los enlaces a ella y conserva sus repasos para racha y totales. */
+  deleteIdea(id: string, options?: { at?: string }): Promise<boolean>;
   /**
    * Cambia la situación de las ideas indicadas (si se pasa `onlyFrom`, solo
    * las que están en esa situación) y devuelve los ids que cambiaron.
    */
-  setIdeaStatus(ids: string[], status: IdeaStatus, options?: { onlyFrom?: IdeaStatus }): Promise<string[]>;
+  setIdeaStatus(ids: string[], status: IdeaStatus, options?: { onlyFrom?: IdeaStatus; at?: string }): Promise<string[]>;
   /**
-   * Guarda un repaso de forma atómica si la idea existe y está activa, y
-   * devuelve su nuevo progreso (con `stateAfterReview`) junto con los fallos
-   * totales de su historial contando este repaso.
+   * Guarda un repaso de forma atómica e idempotente por `review.id`, respetando
+   * situación, fecha de archivado, primera fecha admisible y tarjetas retiradas,
+   * y devuelve su progreso (con `stateAfterReview`) junto con los fallos totales.
    */
   review(review: Review): Promise<ReviewOutcome>;
+  /** Todos los repasos (incluidos los de ideas borradas), ordenados por `(reviewedAt, id)`. */
   listReviews(): Promise<Review[]>;
   getSettings(): Promise<Settings>;
-  updateSettings(patch: Partial<Settings>): Promise<Settings>;
+  updateSettings(patch: Partial<Settings>, options?: { at?: Date }): Promise<Settings>;
 }
 
 /** Versión del archivo de datos autoalojado. Súbela cuando cambie su forma. */
-export const STORE_VERSION = 3;
+export const STORE_VERSION = 4;
 
 /** Forma del archivo JSON de la versión autoalojada. */
 export interface StoreData {
@@ -85,6 +121,14 @@ export interface StoreData {
   states: Record<string, SchedulingState>;
   /** Situación por id de idea (`inbox`, `active` o `archived`). */
   status: Record<string, IdeaStatus>;
+  /** Primera fecha admisible de repaso para ideas aplazadas, por id de idea. */
+  firstReviewFrom: Record<string, string>;
+  /** Cuándo se archivó cada idea activa, por id de idea. */
+  archivedAt: Record<string, string>;
+  /** Tarjetas retiradas de cada idea con su forma original, por id de idea. */
+  retiredCards: Record<string, Record<string, Form>>;
+  /** Ids de ideas borradas, que no se pueden reutilizar. */
+  deletedIdeaIds: string[];
   reviews: Review[];
   settings: Settings;
 }
@@ -97,17 +141,61 @@ const empty = (): StoreData => ({
   ideas: [],
   states: {},
   status: {},
+  firstReviewFrom: {},
+  archivedAt: {},
+  retiredCards: {},
+  deletedIdeaIds: [],
   reviews: [],
   settings: defaultSettings(),
 });
 
 // Acceso seguro por id para que claves como "constructor" o "__proto__" no choquen con Object.prototype.
-const getOwn = <T>(record: Record<string, T>, key: string): T | undefined =>
-  Object.hasOwn(record, key) ? record[key] : undefined;
+const getOwn = <T>(record: Readonly<Record<string, T>> | undefined, key: string): T | undefined =>
+  record && Object.hasOwn(record, key) ? record[key] : undefined;
 
 const setOwn = <T>(record: Record<string, T>, key: string, value: T): void => {
   Object.defineProperty(record, key, { value, enumerable: true, writable: true, configurable: true });
 };
+
+const deleteOwn = <T>(record: Record<string, T>, key: string): void => {
+  if (Object.hasOwn(record, key)) delete record[key];
+};
+
+const compareReviews = (a: Review, b: Review): number =>
+  new Date(a.reviewedAt).getTime() - new Date(b.reviewedAt).getTime() || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
+/**
+ * Comprueba que ninguna tarjeta existente o retirada cambie de forma al editar
+ * una idea, y devuelve el mapa actualizado de tarjetas retiradas con su forma.
+ * El `id` identifica a la tarjeta y su forma es inmutable: cambiar de forma
+ * equivale a crear una tarjeta nueva.
+ */
+export function mergeRetiredCards(
+  currentCards: readonly Card[],
+  nextCards: readonly Card[],
+  currentRetired: Readonly<Record<string, Form>> = {},
+): { ok: true; retiredCards: Record<string, Form> } | { ok: false; cardId: string; expectedForm: Form; receivedForm: Form } {
+  const knownForms = new Map<string, Form>();
+  for (const [cardId, form] of Object.entries(currentRetired)) knownForms.set(cardId, form);
+  for (const card of currentCards) knownForms.set(card.id, card.form);
+
+  for (const card of nextCards) {
+    const expected = knownForms.get(card.id);
+    if (expected !== undefined && expected !== card.form) {
+      return { ok: false, cardId: card.id, expectedForm: expected, receivedForm: card.form };
+    }
+  }
+
+  const nextIds = new Set(nextCards.map((c) => c.id));
+  const retiredCards: Record<string, Form> = {};
+  for (const [cardId, form] of Object.entries(currentRetired)) {
+    if (!nextIds.has(cardId)) setOwn(retiredCards, cardId, form);
+  }
+  for (const card of currentCards) {
+    if (!nextIds.has(card.id)) setOwn(retiredCards, card.id, card.form);
+  }
+  return { ok: true, retiredCards };
+}
 
 /**
  * Valida y aplica un cambio parcial sobre los ajustes. Lanza un error si la
@@ -132,13 +220,17 @@ export function applySettingsPatch(current: Settings, patch: Partial<Settings>):
 }
 
 /**
- * Comprueba si una idea nueva tiene su primer repaso aplazado (vino de una
- * conversación): las ideas de bandeja o las nuevas con `due > createdAt` se
- * recalculan si la persona configura o cambia su zona horaria.
+ * Comprueba si una idea nueva y aplazada debe recalcular su primera fecha al
+ * cambiar de zona horaria: solo si todavía NO ha llegado a estar disponible en
+ * `now`. Una idea que ya estaba disponible nunca vuelve a esconderse.
  */
-export function shouldRecalculateFirstDue(idea: Idea, state: SchedulingState, status: IdeaStatus): boolean {
-  if (state.phase !== "new") return false;
-  return status === "inbox" || new Date(state.due).getTime() > new Date(idea.createdAt).getTime();
+export function shouldRecalculateFirstDue(
+  state: SchedulingState,
+  firstReviewFrom: string | undefined,
+  now: Date,
+): boolean {
+  if (state.phase !== "new" || !firstReviewFrom) return false;
+  return new Date(firstReviewFrom).getTime() > now.getTime();
 }
 
 /**
@@ -146,7 +238,12 @@ export function shouldRecalculateFirstDue(idea: Idea, state: SchedulingState, st
  * Las operaciones se encadenan para que dos llamadas a la vez no se pisen
  * (dentro de un mismo proceso).
  */
-function documentStore(load: () => Promise<StoreData>, save: (d: StoreData) => Promise<void>): Store {
+function documentStore(
+  load: () => Promise<StoreData>,
+  save: (d: StoreData) => Promise<void>,
+  opts: StoreClockOptions = {},
+): Store {
+  const now = opts.now ?? (() => new Date());
   let queue: Promise<unknown> = Promise.resolve();
   /** `fn` devuelve `[resultado, cambió]`; solo se guarda si cambió. */
   const run = <T>(fn: (data: StoreData) => [T, boolean]): Promise<T> => {
@@ -164,19 +261,63 @@ function documentStore(load: () => Promise<StoreData>, save: (d: StoreData) => P
   const scheduler = createScheduler();
 
   // Una idea sin estado o sin situación guardada (datos editados a mano) cuenta como nueva y activa.
-  const stored = (data: StoreData, idea: Idea): StoredIdea => ({
-    idea,
-    state: getOwn(data.states, idea.id) ?? newSchedulingState(new Date(idea.createdAt)),
-    status: getOwn(data.status, idea.id) ?? "active",
-  });
+  const stored = (data: StoreData, idea: Idea): StoredIdea => {
+    const firstReviewFrom = getOwn(data.firstReviewFrom, idea.id);
+    const archivedAt = getOwn(data.archivedAt, idea.id);
+    const retiredCards = getOwn(data.retiredCards, idea.id);
+    return {
+      idea,
+      state: getOwn(data.states, idea.id) ?? newSchedulingState(new Date(idea.createdAt)),
+      status: getOwn(data.status, idea.id) ?? "active",
+      ...(firstReviewFrom !== undefined ? { firstReviewFrom } : {}),
+      ...(archivedAt !== undefined ? { archivedAt } : {}),
+      ...(retiredCards && Object.keys(retiredCards).length > 0 ? { retiredCards } : {}),
+    };
+  };
+
+  const removeIdeas = (d: StoreData, removedIds: Set<string>, atIso: string) => {
+    if (removedIds.size === 0) return;
+    d.ideas = d.ideas
+      .filter((i) => !removedIds.has(i.id))
+      .map((i) =>
+        i.links.some((l) => removedIds.has(l.ideaId))
+          ? { ...i, links: i.links.filter((l) => !removedIds.has(l.ideaId)), updatedAt: atIso }
+          : i,
+      );
+    const deletedSet = new Set(d.deletedIdeaIds);
+    for (const id of removedIds) {
+      deleteOwn(d.states, id);
+      deleteOwn(d.status, id);
+      deleteOwn(d.firstReviewFrom, id);
+      deleteOwn(d.archivedAt, id);
+      deleteOwn(d.retiredCards, id);
+      if (!deletedSet.has(id)) {
+        d.deletedIdeaIds.push(id);
+        deletedSet.add(id);
+      }
+    }
+  };
 
   return {
     listNotebooks: () => read((d) => d.notebooks),
     getNotebook: (id) => read((d) => d.notebooks.find((x) => x.id === id)),
     createNotebook: (notebook) =>
       run((d) => {
+        if (d.notebooks.some((n) => n.id === notebook.id)) {
+          throw new Error(`Ya existe el cuaderno ${notebook.id}`);
+        }
         d.notebooks.push(notebook);
         return [undefined, true];
+      }),
+    deleteNotebook: (id, options) =>
+      run((d) => {
+        const idx = d.notebooks.findIndex((n) => n.id === id);
+        if (idx === -1) return [false, false];
+        const atIso = options?.at ?? now().toISOString();
+        const ownIds = new Set(d.ideas.filter((i) => i.notebookId === id).map((i) => i.id));
+        removeIdeas(d, ownIds, atIso);
+        d.notebooks.splice(idx, 1);
+        return [true, true];
       }),
     listIdeas: (notebookId) =>
       read((d) => d.ideas.filter((i) => !notebookId || i.notebookId === notebookId).map((i) => stored(d, i))),
@@ -187,31 +328,76 @@ function documentStore(load: () => Promise<StoreData>, save: (d: StoreData) => P
       }),
     addIdeas: (items) =>
       run((d) => {
-        for (const { idea, state, status = "active" } of items) {
-          d.ideas.push(idea);
-          setOwn(d.states, idea.id, state);
-          setOwn(d.status, idea.id, status);
+        const existingIds = new Set(d.ideas.map((i) => i.id));
+        const deletedIds = new Set(d.deletedIdeaIds);
+        const batchIds = new Set<string>();
+        for (const item of items) {
+          const id = item.idea.id;
+          if (batchIds.has(id) || existingIds.has(id)) {
+            throw new Error(`Ya existe la idea ${id}`);
+          }
+          if (deletedIds.has(id)) {
+            throw new Error(`No se puede reutilizar el id de una idea borrada: ${id}`);
+          }
+          batchIds.add(id);
         }
-        return [undefined, true];
+        const settings = { ...defaultSettings(), ...d.settings };
+        const added: StoredIdea[] = [];
+        for (const item of items) {
+          const status = item.status ?? "active";
+          let state: SchedulingState;
+          let firstReviewFrom: string | undefined;
+          if (item.deferFirstReview) {
+            const firstDue = firstReviewAt(new Date(item.idea.createdAt), settings.timeZone);
+            firstReviewFrom = firstDue.toISOString();
+            state = newSchedulingState(firstDue);
+          } else {
+            state = item.state ?? newSchedulingState(new Date(item.idea.createdAt));
+            firstReviewFrom = item.firstReviewFrom;
+          }
+          d.ideas.push(item.idea);
+          setOwn(d.states, item.idea.id, state);
+          setOwn(d.status, item.idea.id, status);
+          if (firstReviewFrom !== undefined) setOwn(d.firstReviewFrom, item.idea.id, firstReviewFrom);
+          added.push(stored(d, item.idea));
+        }
+        return [added, items.length > 0];
       }),
     updateIdeas: (ids, change) =>
       run((d) => {
         const found = new Map(d.ideas.filter((i) => ids.includes(i.id)).map((i) => [i.id, i]));
         // `change` recibe copias: lo que toque sin devolverlo en `save` no se guarda.
         const { save, result } = change(structuredClone(found));
-        let changed = false;
+        const pending: { index: number; id: string; idea: Idea; retiredCards: Record<string, Form> }[] = [];
         for (const [id, idea] of save) {
           const current = found.get(id);
           if (!current) continue;
-          // La idea no cambia de id ni de cuaderno al editarla.
-          d.ideas[d.ideas.indexOf(current)] = { ...idea, id, notebookId: current.notebookId };
-          changed = true;
+          const updated: Idea = { ...idea, id, notebookId: current.notebookId };
+          const merged = mergeRetiredCards(current.cards, updated.cards, getOwn(d.retiredCards, id));
+          if (!merged.ok) {
+            throw new Error(
+              `La forma de la tarjeta ${merged.cardId} no puede cambiar (${merged.expectedForm} → ${merged.receivedForm}): crea otra tarjeta`,
+            );
+          }
+          pending.push({ index: d.ideas.indexOf(current), id, idea: updated, retiredCards: merged.retiredCards });
         }
-        return [result, changed];
+        for (const edit of pending) {
+          d.ideas[edit.index] = edit.idea;
+          if (Object.keys(edit.retiredCards).length > 0) setOwn(d.retiredCards, edit.id, edit.retiredCards);
+          else deleteOwn(d.retiredCards, edit.id);
+        }
+        return [result, pending.length > 0];
+      }),
+    deleteIdea: (id, options) =>
+      run((d) => {
+        if (!d.ideas.some((i) => i.id === id)) return [false, false];
+        removeIdeas(d, new Set([id]), options?.at ?? now().toISOString());
+        return [true, true];
       }),
     setIdeaStatus: (ids, status, options) =>
       run((d) => {
         const byId = new Map(d.ideas.map((i) => [i.id, i]));
+        const atIso = options?.at ?? now().toISOString();
         const changedIds: string[] = [];
         for (const id of new Set(ids)) {
           const idea = byId.get(id);
@@ -220,28 +406,59 @@ function documentStore(load: () => Promise<StoreData>, save: (d: StoreData) => P
           if (options?.onlyFrom && current !== options.onlyFrom) continue;
           if (current === status) continue;
           setOwn(d.status, id, status);
+          if (status === "archived" && current === "active") {
+            setOwn(d.archivedAt, id, atIso);
+          } else if (status === "active") {
+            deleteOwn(d.archivedAt, id);
+          }
           changedIds.push(id);
         }
         return [changedIds, changedIds.length > 0];
       }),
     review: (review) =>
       run<ReviewOutcome>((d) => {
+        const existing = d.reviews.find((r) => r.id === review.id);
+        if (existing) {
+          if (existing.ideaId !== review.ideaId) {
+            return [{ ok: false, reason: "duplicate_conflict", existingIdeaId: existing.ideaId }, false];
+          }
+          const idea = d.ideas.find((i) => i.id === existing.ideaId);
+          if (!idea) return [{ ok: false, reason: "not_found" }, false];
+          const current = stored(d, idea);
+          const failures = d.reviews.filter((r) => r.ideaId === idea.id && r.grade === "again").length;
+          return [{ ok: true, state: current.state, failures, duplicate: true, review: existing }, false];
+        }
         const idea = d.ideas.find((i) => i.id === review.ideaId);
         if (!idea) return [{ ok: false, reason: "not_found" }, false];
         const current = stored(d, idea);
-        if (current.status !== "active") {
-          return [{ ok: false, reason: "not_active", status: current.status }, false];
+        const at = new Date(review.reviewedAt);
+        const atMs = at.getTime();
+        if (current.status === "inbox") {
+          return [{ ok: false, reason: "not_active", status: "inbox" }, false];
         }
-        d.reviews.push(review);
+        if (current.status === "archived") {
+          if (!current.archivedAt || atMs >= new Date(current.archivedAt).getTime()) {
+            return [{ ok: false, reason: "not_active", status: "archived" }, false];
+          }
+        }
+        if (current.firstReviewFrom && atMs < new Date(current.firstReviewFrom).getTime()) {
+          return [{ ok: false, reason: "too_early", firstReviewFrom: current.firstReviewFrom }, false];
+        }
+        const aligned = alignReview(current.idea, review, current.retiredCards);
+        if (!aligned.ok) {
+          return [{ ok: false, reason: "card_mismatch", message: aligned.reason }, false];
+        }
+        const saved: Review = { ...aligned.review, reviewedAt: at.toISOString() };
+        d.reviews.push(saved);
         const history = d.reviews.filter((r) => r.ideaId === idea.id);
-        const state = stateAfterReview(scheduler, new Date(idea.createdAt), current.state, review, () => history);
+        const state = stateAfterReview(scheduler, new Date(idea.createdAt), current.state, saved, () => history);
         setOwn(d.states, idea.id, state);
         const failures = history.filter((r) => r.grade === "again").length;
-        return [{ ok: true, state, failures }, true];
+        return [{ ok: true, state, failures, duplicate: false, review: saved }, true];
       }),
-    listReviews: () => read((d) => d.reviews),
+    listReviews: () => read((d) => [...d.reviews].sort(compareReviews)),
     getSettings: () => read((d) => ({ ...defaultSettings(), ...d.settings })),
-    updateSettings: (patch) =>
+    updateSettings: (patch, options) =>
       run((d) => {
         const current = { ...defaultSettings(), ...d.settings };
         const next = applySettingsPatch(current, patch);
@@ -250,13 +467,13 @@ function documentStore(load: () => Promise<StoreData>, save: (d: StoreData) => P
         if (!changed) return [next, false];
         d.settings = next;
         if (tzChanged) {
+          const at = options?.at ?? now();
           for (const idea of d.ideas) {
             const item = stored(d, idea);
-            if (shouldRecalculateFirstDue(idea, item.state, item.status)) {
-              setOwn(d.states, idea.id, {
-                ...item.state,
-                due: firstReviewAt(new Date(idea.createdAt), next.timeZone).toISOString(),
-              });
+            if (shouldRecalculateFirstDue(item.state, item.firstReviewFrom, at)) {
+              const nextDue = firstReviewAt(new Date(idea.createdAt), next.timeZone).toISOString();
+              setOwn(d.firstReviewFrom, idea.id, nextDue);
+              setOwn(d.states, idea.id, { ...item.state, due: nextDue });
             }
           }
         }
@@ -265,13 +482,14 @@ function documentStore(load: () => Promise<StoreData>, save: (d: StoreData) => P
   };
 }
 
-export function memoryStore(initial: StoreData = empty()): Store {
+export function memoryStore(initial: StoreData = empty(), opts: StoreClockOptions = {}): Store {
   let data = structuredClone(initial);
   return documentStore(
     async () => structuredClone(data),
     async (d) => {
       data = structuredClone(d);
     },
+    opts,
   );
 }
 
@@ -280,7 +498,7 @@ export function memoryStore(initial: StoreData = empty()): Store {
  * dejar el archivo a medias. No es seguro con dos procesos a la vez sobre el
  * mismo archivo.
  */
-export function jsonFileStore(path: string): Store {
+export function jsonFileStore(path: string, opts: StoreClockOptions = {}): Store {
   return documentStore(
     async () => {
       try {
@@ -303,5 +521,6 @@ export function jsonFileStore(path: string): Store {
       await writeFile(tmp, JSON.stringify(data, null, 2));
       await rename(tmp, path);
     },
+    opts,
   );
 }

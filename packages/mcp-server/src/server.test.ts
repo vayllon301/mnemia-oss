@@ -2,11 +2,11 @@ import { describe, expect, it } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createScheduler, newSchedulingState, replayReviews } from "@mnemia/scheduler";
-import { createMnemiaServer } from "./server.js";
+import { createMnemiaServer, SERVER_VERSION } from "./server.js";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { jsonFileStore, memoryStore, type Store } from "./store.js";
+import { jsonFileStore, memoryStore, STORE_VERSION, type Store } from "./store.js";
 
 let clock = new Date("2026-12-07T09:00:00.000Z");
 
@@ -55,8 +55,9 @@ async function seeded(timeZone: string | null = "Europe/Madrid") {
 }
 
 describe("servidor MCP", () => {
-  it("expone las herramientas", async () => {
+  it("expone las herramientas, la versión actualizada, confirmación al archivar y anotaciones en las nuevas", async () => {
     const { client } = await connect();
+    expect(SERVER_VERSION).not.toBe("0.2.0");
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual([
       "accept_ideas",
@@ -65,13 +66,34 @@ describe("servidor MCP", () => {
       "archive_ideas",
       "create_notebook",
       "get_review_session",
+      "get_settings",
       "get_stats",
       "link_ideas",
       "list_ideas",
       "list_inbox",
       "list_notebooks",
       "record_review",
+      "restore_ideas",
+      "update_settings",
     ]);
+    const byName = new Map(tools.map((t) => [t.name, t]));
+    expect(byName.get("archive_ideas")?.description).toMatch(/persona|confirm/i);
+    // Solo las herramientas nuevas llevan anotaciones en esta rama.
+    expect(byName.get("get_settings")).toMatchObject({
+      title: expect.any(String),
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    });
+    expect(byName.get("update_settings")).toMatchObject({
+      title: expect.any(String),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    });
+    expect(byName.get("restore_ideas")).toMatchObject({
+      title: expect.any(String),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    });
+    for (const existing of ["accept_ideas", "add_cards", "add_ideas", "archive_ideas", "get_review_session", "record_review"]) {
+      expect(byName.get(existing)?.annotations).toBeUndefined();
+    }
   });
 
   it("las ideas de conversación entran en bandeja, no se repasan hasta aceptarlas y empiezan al día siguiente", async () => {
@@ -95,10 +117,13 @@ describe("servidor MCP", () => {
     // Aceptamos una el mismo día que se creó y archivamos la otra.
     expect((await tool("accept_ideas", { ideaIds: [added.ids[0]] })).data).toEqual({ accepted: [added.ids[0]] });
     expect((await tool("archive_ideas", { ideaIds: [added.ids[1]] })).data).toEqual({ archived: [added.ids[1]] });
-    // El mismo día (22:59 UTC = 23:59 Madrid), la aceptada todavía no entra en sesión.
+    // El mismo día (22:59 UTC = 23:59 Madrid), la aceptada todavía no entra en sesión ni admite record_review.
     clock = new Date("2026-12-07T22:59:00.000Z");
     expect((await tool("get_review_session")).data.items).toEqual([]);
     expect((await tool("list_notebooks")).data).toEqual([{ id: notebook.id, title: "Biología", ideas: 1, due: 0, new: 0, inbox: 0 }]);
+    const tooEarly = await tool("record_review", { ideaId: added.ids[0], form: "recall", grade: "good" });
+    expect(tooEarly.isError).toBe(true);
+    expect(tooEarly.data).toMatch(/primer repaso|mañana|todavía|a partir de/i);
 
     // Un minuto después ya es día siguiente en Madrid (00:00 CET = 23:00 UTC): entra la aceptada, no la archivada.
     clock = new Date("2026-12-07T23:00:00.000Z");
@@ -186,12 +211,16 @@ describe("servidor MCP", () => {
     expect(ok1.sessionFinished).toBe(true);
     expect(ok1.phase).toBe("review");
 
-    // Cuando vuelve a vencer ya asentada en recordar, la sesión ligera propone una única tarjeta puente profunda.
+    // Cuando vuelve a vencer ya asentada en recordar, la sesión ligera reserva la puente FUERA de items y queue.
     clock = new Date("2027-01-15T09:00:00.000Z");
     const later = (await tool("get_review_session", { pace: "light" })).data;
     expect(later.bridge).toMatchObject({ ideaId: ids[0], pace: "deep", card: { form: "explain" } });
-    // En profundo no hay tarjeta puente.
-    expect((await tool("get_review_session", { pace: "deep" })).data.bridge).toBeUndefined();
+    expect(later.items.map((i: { ideaId: string }) => i.ideaId)).toEqual([ids[1]]);
+    expect(later.queue.pending).toEqual([ids[1]]);
+    // En profundo no hay tarjeta puente y entran las dos en items.
+    const deepLater = (await tool("get_review_session", { pace: "deep" })).data;
+    expect(deepLater.bridge).toBeUndefined();
+    expect(deepLater.items.map((i: { ideaId: string }) => i.ideaId).sort()).toEqual([...ids].sort());
   });
 
   it("en ritmo profundo cambia la forma de un repaso a otro", async () => {
@@ -386,9 +415,12 @@ describe("servidor MCP", () => {
     }
     const r1 = (await tool("record_review", { ideaId: protoItem.ideaId, cardId: protoItem.card.id, grade: "again", queue: q })).data;
     expect(r1.feedback.askWhy).toBe(false);
+    expect(Object.entries(r1.queue.failures)).toEqual([["__proto__", 1]]);
     clock = new Date("2026-12-07T09:02:00.000Z");
     const r2 = (await tool("record_review", { ideaId: protoItem.ideaId, cardId: protoItem.card.id, grade: "again", queue: r1.queue })).data;
     expect(r2.feedback.askWhy).toBe(true);
+    // La clave __proto__ no se pierde al deserializar la cola y el contador pasa de 1 a 2.
+    expect(Object.entries(r2.queue.failures)).toEqual([["__proto__", 2]]);
   });
 
   it("no guarda preguntas en blanco ni acepta ids vacíos", async () => {
@@ -476,8 +508,283 @@ describe("servidor MCP", () => {
       expect((await reloaded.getIdea("__proto__"))?.status).toBe("archived");
 
       const old = join(dir, "antiguo.json");
-      writeFileSync(old, JSON.stringify({ version: 2, notebooks: [], ideas: [], states: {}, reviews: [] }));
+      writeFileSync(old, JSON.stringify({ version: STORE_VERSION - 1, notebooks: [], ideas: [], states: {}, reviews: [] }));
       await expect(jsonFileStore(old).listNotebooks()).rejects.toThrow(/otra versión/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("record_review valida la cabeza de la cola antes de escribir y es idempotente con reviewId", async () => {
+    const { tool, store } = await seeded();
+    const session = (await tool("get_review_session")).data;
+    const [first, second] = session.items;
+
+    // Cola desfasada (apunta a first, pero se intenta registrar second): rechaza SIN escribir ni programar.
+    const mismatch = await tool("record_review", {
+      ideaId: second.ideaId,
+      cardId: second.card.id,
+      pace: "light",
+      grade: "good",
+      queue: session.queue,
+    });
+    expect(mismatch.isError).toBe(true);
+    expect(await store.listReviews()).toHaveLength(0);
+    expect((await store.getIdea(second.ideaId))?.state.reps).toBe(0);
+
+    // Con reviewId estable: repetir la llamada devuelve el mismo resultado sin volver a programar.
+    const rev1 = await tool("record_review", {
+      reviewId: "rev-estable-1",
+      ideaId: first.ideaId,
+      cardId: first.card.id,
+      pace: "light",
+      grade: "good",
+      queue: session.queue,
+    });
+    expect(rev1.isError).toBe(false);
+    clock = new Date("2026-12-08T09:05:00.000Z");
+    const retry = await tool("record_review", {
+      reviewId: "rev-estable-1",
+      ideaId: first.ideaId,
+      cardId: first.card.id,
+      pace: "light",
+      grade: "good",
+      queue: session.queue,
+    });
+    expect(retry.isError).toBe(false);
+    expect(retry.data).toEqual(rev1.data);
+    expect(await store.listReviews()).toHaveLength(1);
+    expect((await store.getIdea(first.ideaId))?.state.reps).toBe(1);
+
+    // Reutilizar el mismo reviewId para otra idea se rechaza.
+    const conflict = await tool("record_review", {
+      reviewId: "rev-estable-1",
+      ideaId: second.ideaId,
+      cardId: second.card.id,
+      grade: "good",
+    });
+    expect(conflict.isError).toBe(true);
+    expect(await store.listReviews()).toHaveLength(1);
+  });
+
+  it("get_settings, update_settings y restore_ideas funcionan en autoalojado y no esconden ideas ya disponibles", async () => {
+    const store = memoryStore(undefined, { now: () => clock });
+    const { tool } = await connect(store);
+    expect((await tool("get_settings")).data).toEqual({ timeZone: null, sessionSize: 15 });
+
+    // Configura Madrid y crea una idea a las 23:30 de Madrid (22:30 UTC) → disponible a las 23:00 UTC.
+    expect((await tool("update_settings", { timeZone: "Europe/Madrid", sessionSize: 8 })).data).toEqual({
+      timeZone: "Europe/Madrid",
+      sessionSize: 8,
+    });
+    const nb = (await tool("create_notebook", { title: "Geografía" })).data;
+    clock = new Date("2026-12-07T22:30:00.000Z");
+    const { ids } = (await tool("add_ideas", { notebookId: nb.id, provider: "claude", ideas: [mitocondria] })).data;
+    await tool("accept_ideas", { ideaIds: ids });
+
+    // A las 08:00 en Madrid (07:00 UTC) la idea ya está disponible.
+    clock = new Date("2026-12-08T07:00:00.000Z");
+    expect((await tool("get_review_session")).data.items).toHaveLength(1);
+
+    // Al cambiar a Tokio no vuelve a esconderse 8 horas.
+    await tool("update_settings", { timeZone: "Asia/Tokyo" });
+    expect((await tool("get_review_session")).data.items).toHaveLength(1);
+
+    // Archivar y restaurar con restore_ideas (sin afectar a ideas de la bandeja).
+    const { ids: inboxIds } = (await tool("add_ideas", { notebookId: nb.id, provider: "claude", ideas: [cloroplasto] })).data;
+    await tool("archive_ideas", { ideaIds: ids });
+    expect((await tool("get_review_session")).data.items).toEqual([]);
+    expect((await tool("restore_ideas", { ideaIds: [...ids, ...inboxIds] })).data).toEqual({ restored: ids });
+    expect((await tool("get_review_session")).data.items.map((i: { ideaId: string }) => i.ideaId)).toEqual(ids);
+  });
+
+  it("add_ideas calcula la primera fecha dentro de la operación atómica frente a un cambio concurrente de zona horaria", async () => {
+    const store = memoryStore(undefined, { now: () => clock });
+    const { tool } = await connect(store);
+    const nb = (await tool("create_notebook", { title: "Historia" })).data;
+    clock = new Date("2026-12-07T15:00:00.000Z");
+    const [added] = await Promise.all([
+      tool("add_ideas", { notebookId: nb.id, provider: "claude", ideas: [mitocondria] }),
+      store.updateSettings({ timeZone: "Europe/Madrid" }, { at: clock }),
+    ]);
+    // Sea cual sea el orden de ejecución en la cola atómica, la fecha guardada coincide con Europe/Madrid (23:00Z).
+    const saved = await store.getIdea(added.data.ids[0]);
+    expect(saved?.firstReviewFrom).toBe("2026-12-07T23:00:00.000Z");
+    expect(saved?.state.due).toBe("2026-12-07T23:00:00.000Z");
+  });
+
+  it("get_review_session aplica min(limit, sessionSize) en ligero y tope por defecto en profundo", async () => {
+    const store = memoryStore();
+    const at = "2026-12-07T09:00:00.000Z";
+    await store.updateSettings({ sessionSize: 3 });
+    await store.createNotebook({ id: "n1", title: "Grande", language: "es", createdAt: at });
+    const scheduler = createScheduler({ fuzz: false });
+    const past = new Date("2026-11-01T09:00:00.000Z");
+    const dueState = scheduler.review(newSchedulingState(past), "good", past);
+    await store.addIdeas(
+      Array.from({ length: 120 }, (_, i) => ({
+        idea: {
+          id: `i-${i}`,
+          notebookId: "n1",
+          title: `Idea ${i}`,
+          rubric: ["r"],
+          topics: [`t${i % 4}`],
+          links: [],
+          cards: [{ id: `c-${i}`, form: "recall" as const, prompt: `¿${i}?`, media: [] }],
+          createdAt: past.toISOString(),
+        },
+        state: dueState,
+        status: "active" as const,
+      })),
+    );
+    const { tool } = await connect(store);
+    // En ligero manda min(limit, sessionSize).
+    expect((await tool("get_review_session", { pace: "light", limit: 20 })).data.items).toHaveLength(3);
+    expect((await tool("get_review_session", { pace: "light", limit: 2 })).data.items).toHaveLength(2);
+    // En profundo tiene tope por defecto (50) y nunca devuelve las 120.
+    expect((await tool("get_review_session", { pace: "deep" })).data.items).toHaveLength(50);
+    expect((await tool("get_review_session", { pace: "deep", limit: 80 })).data.items).toHaveLength(80);
+  });
+
+  it("paridad entre memoryStore y jsonFileStore: ids únicos, id borrado no reutilizable, tarjetas retiradas, archivado, borrado y orden de repasos", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mnemia-parity-"));
+    try {
+      const stores: [string, Store][] = [
+        ["memory", memoryStore(undefined, { now: () => clock })],
+        ["file", jsonFileStore(join(dir, "store.json"), { now: () => clock })],
+      ];
+      for (const [, store] of stores) {
+        clock = new Date("2026-12-07T09:00:00.000Z");
+        await store.updateSettings({ timeZone: "Europe/Madrid" }, { at: clock });
+        await store.createNotebook({ id: "n1", title: "N1", language: "es", createdAt: clock.toISOString() });
+        // Id de cuaderno único.
+        await expect(
+          store.createNotebook({ id: "n1", title: "Dup", language: "es", createdAt: clock.toISOString() }),
+        ).rejects.toThrow();
+
+        const mkIdea = (id: string, cards = [{ id: `${id}-c1`, form: "recall" as const, prompt: "¿?", media: [] }]) => ({
+          id,
+          notebookId: "n1",
+          title: id,
+          rubric: ["r"],
+          topics: [],
+          links: [],
+          cards,
+          createdAt: clock.toISOString(),
+        });
+        await store.addIdeas([{ idea: mkIdea("i1"), state: newSchedulingState(clock), status: "active" }]);
+        // Id de idea único.
+        await expect(
+          store.addIdeas([{ idea: mkIdea("i1"), state: newSchedulingState(clock), status: "active" }]),
+        ).rejects.toThrow();
+
+        // La forma de una tarjeta nunca cambia; sustituirla retira la anterior con su forma.
+        await expect(
+          store.updateIdeas(["i1"], (found) => {
+            const idea = found.get("i1")!;
+            idea.cards = [{ id: "i1-c1", form: "explain", prompt: "¿?", media: [] }];
+            return { save: new Map([["i1", idea]]), result: undefined };
+          }),
+        ).rejects.toThrow(/forma/i);
+        await store.updateIdeas(["i1"], (found) => {
+          const idea = found.get("i1")!;
+          idea.cards = [{ id: "i1-c2", form: "explain", prompt: "¿Por qué?", media: [] }];
+          return { save: new Map([["i1", idea]]), result: undefined };
+        });
+        // Repaso con la tarjeta retirada conserva su forma original (recall), aunque indique otra.
+        const retiredRes = await store.review({
+          id: "r-late",
+          ideaId: "i1",
+          cardId: "i1-c1",
+          form: "tell",
+          grade: "easy",
+          reviewedAt: "2026-12-10T10:00:00.000Z",
+        });
+        expect(retiredRes).toMatchObject({ ok: true, duplicate: false, review: { id: "r-late", form: "recall" } });
+        // Repaso idempotente por id.
+        const dupRes = await store.review({
+          id: "r-late",
+          ideaId: "i1",
+          cardId: "i1-c1",
+          form: "recall",
+          grade: "easy",
+          reviewedAt: "2026-12-10T10:00:00.000Z",
+        });
+        expect(dupRes).toMatchObject({ ok: true, duplicate: true });
+
+        // Archivar a las 12:00 acepta un repaso anterior (11:00) y rechaza uno posterior (13:00).
+        await store.setIdeaStatus(["i1"], "archived", { at: "2026-12-12T12:00:00.000Z" });
+        const beforeArch = await store.review({
+          id: "r-before-arch",
+          ideaId: "i1",
+          cardId: "i1-c2",
+          form: "explain",
+          grade: "good",
+          reviewedAt: "2026-12-12T11:00:00.000Z",
+        });
+        expect(beforeArch).toMatchObject({ ok: true, duplicate: false });
+        const afterArch = await store.review({
+          id: "r-after-arch",
+          ideaId: "i1",
+          cardId: "i1-c2",
+          form: "explain",
+          grade: "good",
+          reviewedAt: "2026-12-12T13:00:00.000Z",
+        });
+        expect(afterArch).toMatchObject({ ok: false, reason: "not_active", status: "archived" });
+
+        // listReviews siempre ordena por (reviewedAt, id).
+        await store.addIdeas([{ idea: mkIdea("i2"), state: newSchedulingState(clock), status: "active" }]);
+        await store.review({
+          id: "r-early",
+          ideaId: "i2",
+          cardId: "i2-c1",
+          form: "recall",
+          grade: "good",
+          reviewedAt: "2026-12-08T10:00:00.000Z",
+        });
+        expect((await store.listReviews()).map((r) => r.id)).toEqual(["r-early", "r-late", "r-before-arch"]);
+
+        // Borrar i1 conserva sus repasos pero no permite reutilizar su id ni cuenta para retención en get_stats.
+        expect(await store.deleteIdea("i1")).toBe(true);
+        expect((await store.listReviews()).map((r) => r.id)).toEqual(["r-early", "r-late", "r-before-arch"]);
+        await expect(
+          store.addIdeas([{ idea: mkIdea("i1"), state: newSchedulingState(clock), status: "active" }]),
+        ).rejects.toThrow(/borrada|existe/i);
+
+        // En get_stats: los repasos de i1 cuentan para reviews/racha, pero dejan de contar para retención.
+        const { tool } = await connect(store);
+        clock = new Date("2026-12-13T10:00:00.000Z");
+        const stats = (await tool("get_stats")).data;
+        expect(stats.reviews).toBe(3);
+        expect(stats.retention).toBeNull();
+
+        // Idea aplazada (conversación): incluso tras un repaso válido en fecha, un repaso tardío anterior a firstReviewFrom se rechaza con too_early.
+        const [deferred] = await store.addIdeas([
+          { idea: { ...mkIdea("i3"), createdAt: "2026-12-13T10:00:00.000Z" }, status: "active", deferFirstReview: true },
+        ]);
+        expect(deferred?.firstReviewFrom).toBe("2026-12-13T23:00:00.000Z");
+        expect(
+          await store.review({
+            id: "r-def-ok",
+            ideaId: "i3",
+            cardId: "i3-c1",
+            form: "recall",
+            grade: "good",
+            reviewedAt: "2026-12-14T10:00:00.000Z",
+          }),
+        ).toMatchObject({ ok: true, duplicate: false });
+        expect(
+          await store.review({
+            id: "r-def-early-late",
+            ideaId: "i3",
+            cardId: "i3-c1",
+            form: "recall",
+            grade: "again",
+            reviewedAt: "2026-12-13T22:00:00.000Z",
+          }),
+        ).toMatchObject({ ok: false, reason: "too_early", firstReviewFrom: "2026-12-13T23:00:00.000Z" });
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
