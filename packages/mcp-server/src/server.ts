@@ -3,8 +3,10 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import {
   alignReview,
+  Card,
   Form,
   Grade,
+  Id,
   Idea,
   LinkType,
   Pace,
@@ -45,10 +47,10 @@ export interface MnemiaServerOptions {
   now?: () => Date;
 }
 
-const CardInput = z.object({
+// Mismas reglas que el formato: lo que entra por aquí tiene que poder exportarse después.
+const CardInput = Card.pick({ prompt: true }).extend({
   form: Form.default("recall"),
-  prompt: z.string().min(1),
-  answer: z.string().min(1).optional().describe("Respuesta esperada; si falta, vale la rúbrica de la idea"),
+  answer: Card.shape.answer.describe("Respuesta esperada; si falta, vale la rúbrica de la idea"),
 });
 
 export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {}) {
@@ -104,7 +106,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       title: "Listar ideas",
       description:
         "Lista las ideas guardadas (sin las preguntas), para no duplicarlas y para enlazarlas. Se puede filtrar por cuaderno y por tema.",
-      inputSchema: { notebookId: z.string().optional(), topic: Topic.optional() },
+      inputSchema: { notebookId: Id.optional(), topic: Topic.optional() },
     },
     async ({ notebookId, topic }) => {
       if (notebookId && !(await store.getNotebook(notebookId))) return unknownNotebook(notebookId);
@@ -177,7 +179,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       inputSchema: { ideaId: z.string(), cards: z.array(CardInput).min(1).max(20) },
     },
     async ({ ideaId, cards }) => {
-      const added = cards.map((c) => ({ ...c, id: randomUUID(), media: [] }));
+      const added = cards.map((c) => Card.parse({ ...c, id: randomUUID() }));
       const total = await store.updateIdeas([ideaId], (found) => {
         const idea = found.get(ideaId);
         if (!idea) return { save: [], result: undefined };
@@ -257,7 +259,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         "minutos. Ritmo `deep`: cambia la forma de preguntar y pide una respuesta escrita; puedes crear tú una " +
         "pregunta nueva sobre la idea y comparar la respuesta con su rúbrica.",
       inputSchema: {
-        notebookId: z.string().optional(),
+        notebookId: Id.optional(),
         limit: z.number().int().min(1).max(100).default(20),
         pace: Pace.default("light"),
       },
@@ -290,7 +292,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         "Registra cómo le fue a la persona con una idea y la reprograma con FSRS. La calificación la decide la persona.",
       inputSchema: {
         ideaId: z.string(),
-        cardId: z.string().optional().describe("Tarjeta con la que se preguntó; omítelo si creaste tú la pregunta"),
+        cardId: Id.optional().describe("Tarjeta con la que se preguntó; omítelo si creaste tú la pregunta"),
         form: Form.optional().describe("Forma en la que se preguntó; obligatoria si no se usó una tarjeta guardada"),
         pace: Pace.optional().describe("Ritmo de la sesión en la que se preguntó"),
         grade: Grade.describe("again: no la sabía; hard: con esfuerzo; good: bien; easy: sin pensar"),

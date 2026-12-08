@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { createScheduler, newSchedulingState, replayReviews } from "@mnemia/scheduler";
 import { createMnemiaServer } from "./server.js";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,9 +10,9 @@ import { jsonFileStore, memoryStore } from "./store.js";
 
 let clock = new Date("2026-12-07T09:00:00.000Z");
 
-async function connect() {
+async function connect(store = memoryStore()) {
   clock = new Date("2026-12-07T09:00:00.000Z");
-  const server = createMnemiaServer(memoryStore(), { now: () => clock });
+  const server = createMnemiaServer(store, { now: () => clock });
   const [a, b] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: "test", version: "0.0.0" });
   await Promise.all([server.connect(a), client.connect(b)]);
@@ -174,11 +175,75 @@ describe("servidor MCP", () => {
     clock = new Date("2026-12-08T00:02:00.000Z");
     await tool("record_review", { ideaId: ids[0], form: "recall", grade: "good" });
     clock = new Date("2026-12-07T23:58:00.000Z");
-    const second = await tool("record_review", { ideaId: ids[0], form: "recall", grade: "good" });
+    const second = await tool("record_review", { ideaId: ids[0], form: "recall", grade: "easy" });
     expect(second.isError).toBe(false);
     expect((await tool("get_stats")).data.reviews).toBe(2);
+    // El progreso es el de repetir los dos repasos por orden de fecha, no de llegada.
+    const scheduler = createScheduler();
+    const expected = replayReviews(scheduler, new Date("2026-12-07T09:00:00.000Z"), [
+      { id: "1", grade: "easy", reviewedAt: "2026-12-07T23:58:00.000Z" },
+      { id: "2", grade: "good", reviewedAt: "2026-12-08T00:02:00.000Z" },
+    ]);
+    const inArrivalOrder = scheduler.review(newSchedulingState(new Date("2026-12-07T09:00:00.000Z")), "good", new Date("2026-12-08T00:02:00.000Z"));
+    expect(expected.due).not.toBe(inArrivalOrder.due);
     const idea = (await tool("list_ideas")).data.find((i: { id: string }) => i.id === ids[0]);
-    expect(idea.phase).not.toBe("new");
+    expect(idea).toMatchObject({ phase: expected.phase, due: expected.due });
+  });
+
+  it("la sesión devuelve los medios de la tarjeta", async () => {
+    const at = "2026-12-07T09:00:00.000Z";
+    const media = [{ kind: "image" as const, url: "https://ejemplo.org/celula.png", alt: "Una célula" }];
+    const store = memoryStore();
+    await store.createNotebook({ id: "n1", title: "Biología", language: "es", createdAt: at });
+    await store.addIdeas([
+      {
+        idea: {
+          id: "i1",
+          notebookId: "n1",
+          title: "Partes de la célula",
+          rubric: ["Núcleo"],
+          topics: [],
+          links: [],
+          cards: [{ id: "c1", form: "recall", prompt: "¿Qué señala la flecha?", media }],
+          createdAt: at,
+        },
+        state: newSchedulingState(new Date(at)),
+      },
+    ]);
+    const { tool } = await connect(store);
+    expect((await tool("get_review_session")).data[0].card.media).toEqual(media);
+  });
+
+  it("no guarda preguntas en blanco ni acepta ids vacíos", async () => {
+    const { tool, ids } = await seeded();
+    expect((await tool("add_cards", { ideaId: ids[0], cards: [{ prompt: "   " }] })).isError).toBe(true);
+    expect((await tool("add_ideas", { notebookId: "x", ideas: [{ ...mitocondria, cards: [{ prompt: " " }] }] })).isError).toBe(true);
+    expect((await tool("list_ideas", { notebookId: "" })).isError).toBe(true);
+    expect((await tool("get_review_session", { notebookId: "" })).isError).toBe(true);
+    expect((await tool("record_review", { ideaId: ids[0], cardId: "", form: "recall", grade: "good" })).isError).toBe(true);
+    expect((await tool("get_stats")).data).toMatchObject({ cards: 3, reviews: 0 });
+  });
+
+  it("cambiar ideas solo guarda lo que se devuelve, sin mover la idea de cuaderno", async () => {
+    const store = memoryStore();
+    const at = "2026-12-07T09:00:00.000Z";
+    const idea = (id: string) => ({
+      idea: { id, notebookId: "n1", title: id, rubric: ["x"], topics: [], links: [], cards: [{ id: "c", form: "recall" as const, prompt: "¿?", media: [] }], createdAt: at },
+      state: newSchedulingState(new Date(at)),
+    });
+    await store.addIdeas([idea("a"), idea("b")]);
+    await store.updateIdeas(["a", "b"], (found) => {
+      const a = found.get("a")!;
+      a.notebookId = "otro";
+      a.title = "cambiada";
+      found.get("b")!.title = "no devuelta";
+      return { save: [a], result: undefined };
+    });
+    const saved = await store.listIdeas();
+    expect(saved.map((s) => [s.idea.id, s.idea.notebookId, s.idea.title])).toEqual([
+      ["a", "n1", "cambiada"],
+      ["b", "n1", "b"],
+    ]);
   });
 
   it("el archivo de datos guarda y recupera, y rechaza los de otra versión", async () => {

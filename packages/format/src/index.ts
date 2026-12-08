@@ -5,7 +5,8 @@
  * colecciones publicadas. Cualquiera debe poder leer y escribir datos de
  * Mnemia sin depender de nuestro código.
  *
- * Las fechas van siempre en UTC con `Z` (ISO 8601), sin desplazamiento horario.
+ * Las fechas van siempre en UTC con `Z` (ISO 8601), sin desplazamiento horario
+ * y con milisegundos como mucho.
  *
  * Vocabulario (código → producto): Notebook → cuaderno, Idea → idea,
  * Card → tarjeta, Form → forma, rubric → rúbrica, topics → temas,
@@ -18,6 +19,14 @@ import { z } from "zod";
 export const FORMAT_VERSION = 2 as const;
 
 export const Id = z.string().min(1);
+
+/**
+ * Fecha y hora en UTC. No admite más precisión que milisegundos: es lo que se
+ * guarda, y dos repasos que solo difieran por debajo se ordenarían mal.
+ */
+export const Timestamp = z.iso
+  .datetime()
+  .refine((s) => !/\.\d{4,}/.test(s), "La fecha admite milisegundos como mucho");
 
 /** Texto obligatorio: no vale vacío ni solo espacios. */
 const Text = z.string().trim().min(1);
@@ -87,7 +96,7 @@ export const Link = z.object({ type: LinkType, ideaId: Id });
 export type Link = z.infer<typeof Link>;
 
 /** Tema en forma canónica (sin espacios alrededor, en minúsculas), para que "Célula" y "célula" sean el mismo. */
-export const Topic = z.string().normalize("NFC").trim().toLowerCase().min(1);
+export const Topic = z.string().trim().toLowerCase().normalize("NFC").min(1);
 
 const ideaContent = {
   id: Id,
@@ -134,8 +143,8 @@ export const Idea = z
     ...ideaContent,
     notebookId: Id,
     source: Source.optional(),
-    createdAt: z.iso.datetime(),
-    updatedAt: z.iso.datetime().optional(),
+    createdAt: Timestamp,
+    updatedAt: Timestamp.optional(),
   })
   .superRefine(checkIdea);
 export type Idea = z.infer<typeof Idea>;
@@ -148,8 +157,8 @@ export const Notebook = z.object({
   description: z.string().optional(),
   /** Código BCP 47, por ejemplo "es" o "en-US". */
   language: z.string().default("es"),
-  createdAt: z.iso.datetime(),
-  updatedAt: z.iso.datetime().optional(),
+  createdAt: Timestamp,
+  updatedAt: Timestamp.optional(),
 });
 export type Notebook = z.infer<typeof Notebook>;
 
@@ -172,7 +181,7 @@ export const Review = z.object({
   form: Form,
   pace: Pace.optional(),
   grade: Grade,
-  reviewedAt: z.iso.datetime(),
+  reviewedAt: Timestamp,
   /** Confianza declarada ANTES de ver la respuesta (0–1), para calibración. */
   confidence: z.number().min(0).max(1).optional(),
   durationMs: z.number().int().nonnegative().optional(),
@@ -187,7 +196,7 @@ export type Review = z.infer<typeof Review>;
 export function alignReview<T extends { cardId?: string | undefined; form?: Form | undefined }>(
   idea: IdeaContent,
   review: T,
-): { ok: true; review: T & { form: Form } } | { ok: false; reason: string } {
+): { ok: true; review: Omit<T, "form"> & { form: Form } } | { ok: false; reason: string } {
   if (review.cardId !== undefined) {
     const card = idea.cards.find((c) => c.id === review.cardId);
     if (!card) return { ok: false, reason: `La tarjeta ${review.cardId} no es de la idea ${idea.id}` };
@@ -208,8 +217,8 @@ export const Collection = z.object({
   license: z.string().optional(),
   /** Versión de la colección; sube con cada publicación. */
   version: z.number().int().positive().default(1),
-  createdAt: z.iso.datetime(),
-  updatedAt: z.iso.datetime().optional(),
+  createdAt: Timestamp,
+  updatedAt: Timestamp.optional(),
 });
 export type Collection = z.infer<typeof Collection>;
 

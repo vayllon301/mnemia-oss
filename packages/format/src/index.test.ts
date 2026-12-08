@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { Card, Idea, alignReview, createCollectionFile, parseCollectionFile, type IdeaContent } from "./index.js";
+import {
+  Card,
+  Idea,
+  Review,
+  Topic,
+  alignReview,
+  createCollectionFile,
+  parseCollectionFile,
+  type IdeaContent,
+} from "./index.js";
 
 const now = "2026-12-07T09:00:00.000Z";
 const idea = (id: string, extra: Partial<IdeaContent> = {}): IdeaContent => ({
@@ -39,6 +48,18 @@ describe("formato", () => {
       createdAt: now,
     });
     expect(parsed.topics).toEqual(["célula", "fotosíntesis"]);
+    // Volver a normalizar no cambia nada: lo que se guarda se encuentra con lo que se escribió.
+    const caron = "J\u030C";
+    expect(Topic.parse(Topic.parse(caron))).toBe(Topic.parse(caron));
+  });
+
+  it("las fechas van en UTC y con milisegundos como mucho; los textos no pueden ser solo espacios", () => {
+    const review = (reviewedAt: string) =>
+      Review.safeParse({ id: "r", ideaId: "i", form: "recall", grade: "good", reviewedAt }).success;
+    expect(["2026-12-07T09:00:00Z", "2026-12-07T09:00:00.5Z", "2026-12-07T09:00:00.123Z"].every(review)).toBe(true);
+    expect(["2026-12-07T09:00:00.0001Z", "2026-12-07T09:00:00+02:00", "2026-02-30T09:00:00Z"].some(review)).toBe(false);
+    expect(Card.safeParse({ id: "c", form: "recall", prompt: "   " }).success).toBe(false);
+    expect(Card.parse({ id: "c", form: "recall", prompt: " ¿? " }).prompt).toBe("¿?");
   });
 
   it("rechaza tarjetas con el id repetido, enlaces repetidos o a la propia idea, y medios que no sean https", () => {

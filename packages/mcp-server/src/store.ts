@@ -106,13 +106,15 @@ function documentStore(load: () => Promise<StoreData>, save: (d: StoreData) => P
       }),
     updateIdeas: (ids, change) =>
       run((d) => {
-        const found = new Map(d.ideas.filter((i) => ids.includes(i.id)).map((i) => [i.id, i]));
-        const { save, result } = change(new Map(found));
+        const found = d.ideas.filter((i) => ids.includes(i.id));
+        // `change` recibe copias: lo que toque sin devolverlo en `save` no se guarda.
+        const { save, result } = change(new Map(found.map((i) => [i.id, structuredClone(i)])));
         let changed = false;
         for (const idea of save) {
-          const index = found.has(idea.id) ? d.ideas.findIndex((i) => i.id === idea.id) : -1;
-          if (index < 0) continue;
-          d.ideas[index] = { ...idea, notebookId: d.ideas[index]!.notebookId };
+          const current = found.find((i) => i.id === idea.id);
+          if (!current) continue;
+          d.ideas[d.ideas.indexOf(current)] = { ...idea, id: current.id, notebookId: current.notebookId };
+          found.splice(found.indexOf(current), 1);
           changed = true;
         }
         return [result, changed];
