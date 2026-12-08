@@ -5,18 +5,17 @@ import { createScheduler, newSchedulingState, replayReviews } from "@mnemia/sche
 import { createMnemiaServer, SERVER_VERSION } from "./server.js";
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
-import { hostname, tmpdir, uptime } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MAX_CARDS_PER_IDEA, MAX_ID_LENGTH } from "@mnemia/format";
 import {
   jsonFileStore,
   linkLockFile,
   MAX_REJECTED_REVIEWS,
-  MAX_STATUS_HISTORY,
   memoryStore,
   nextUpdatedAt,
   pruneRejectedReviews,
-  statusDecisionAt,
+  reapLock,
   STORE_VERSION,
   type Store,
   type StoredRejection,
@@ -515,15 +514,27 @@ describe("servidor MCP", () => {
             createdAt: at,
           },
           state: newSchedulingState(new Date(at)),
-          status: "archived",
+          status: "active",
         },
       ]);
+      await store.setIdeaStatus(["__proto__"], "archived", { at: "2026-12-07T10:00:00.000Z" });
       // Otra instancia (otro arranque del servidor) lee cuadernos, situación y ajustes.
       const reloaded = jsonFileStore(file);
       expect(await reloaded.listNotebooks()).toMatchObject([{ id: "n1", title: "Biología" }]);
       expect(await reloaded.getSettings()).toEqual({ timeZone: "Europe/Madrid", sessionSize: 10 });
       expect((await reloaded.getIdea("i1"))?.status).toBe("inbox");
-      expect((await reloaded.getIdea("__proto__"))?.status).toBe("archived");
+      expect(await reloaded.getIdea("__proto__")).toMatchObject({
+        status: "archived",
+        archivedFrom: "active",
+        archivedAt: "2026-12-07T10:00:00.000Z",
+      });
+      // Al recuperarla desaparecen el origen y la fecha de archivado.
+      expect(await reloaded.restoreIdeas(["__proto__"])).toEqual([{ id: "__proto__", status: "active" }]);
+      const restored = await jsonFileStore(file).getIdea("__proto__");
+      expect(restored?.status).toBe("active");
+      expect(restored).not.toHaveProperty("archivedFrom");
+      expect(restored).not.toHaveProperty("archivedAt");
+      expect(JSON.parse(readFileSync(file, "utf8")).archived).toEqual({});
 
       const old = join(dir, "antiguo.json");
       writeFileSync(old, JSON.stringify({ version: STORE_VERSION - 1, notebooks: [], ideas: [], states: {}, reviews: [] }));
@@ -681,57 +692,48 @@ describe("servidor MCP", () => {
     expect(s2.items.find((x: { ideaId: string }) => x.ideaId === skippedBridgeId).card.form).toBe("recall");
   });
 
-  it("record_review acepta un repaso fechado antes del borrado y rechaza los posteriores", async () => {
+  it("record_review rechaza cualquier repaso de una idea borrada y los ya guardados siguen contando para totales y racha", async () => {
     const store = memoryStore(undefined, { now: () => clock });
     const { tool } = await connect(store);
+    await store.updateSettings({ timeZone: "Europe/Madrid" });
     const nb = (await tool("create_notebook", { title: "Historia" })).data;
     const { ids } = (await tool("add_ideas", { notebookId: nb.id, provider: "claude", ideas: [mitocondria] })).data;
     await tool("accept_ideas", { ideaIds: ids });
-    const idea = (await store.getIdea(ids[0]))!;
+    const cardId = (await store.getIdea(ids[0]))!.idea.cards[0]!.id;
 
-    // Se borra la idea con fecha de las 16:00Z.
+    clock = new Date("2026-12-08T15:00:00.000Z");
+    const saved = await tool("record_review", { reviewId: "rev-vivo", ideaId: ids[0], cardId, grade: "good" });
+    expect(saved.isError).toBe(false);
+    const statsBefore = (await tool("get_stats")).data;
+    expect(statsBefore).toMatchObject({ reviews: 1 });
+    expect(statsBefore.streak).not.toBeNull();
+
+    // Se borra la idea a las 16:00Z.
     expect(await store.deleteIdea(ids[0], { at: "2026-12-08T16:00:00.000Z" })).toBe(true);
 
-    // Con el reloj a las 15:30Z (anterior al borrado): se acepta y se conserva para totales/racha, sin retención.
+    // Un repaso nuevo falla como idea inexistente aunque su fecha sea anterior al borrado.
     clock = new Date("2026-12-08T15:30:00.000Z");
-    const beforeDel = await tool("record_review", {
-      reviewId: "rev-pre-del",
-      ideaId: ids[0],
-      cardId: idea.idea.cards[0]!.id,
-      grade: "good",
-    });
-    expect(beforeDel.isError).toBe(false);
-    expect(beforeDel.data).toMatchObject({ ideaId: ids[0], reviewId: "rev-pre-del", deleted: true, reviewedAt: "2026-12-08T15:30:00.000Z" });
-    expect(beforeDel.data.nextDue).toBeUndefined();
-
-    // Reintento del mismo repaso sobre la idea borrada devuelve duplicate: true; con otra calificación falla.
+    const beforeDel = await tool("record_review", { reviewId: "rev-antes", ideaId: ids[0], cardId, grade: "good" });
+    expect(beforeDel).toEqual({ isError: true, data: `No existe la idea ${ids[0]}.` });
     clock = new Date("2026-12-08T17:00:00.000Z");
-    const retryDel = await tool("record_review", {
-      reviewId: "rev-pre-del",
-      ideaId: ids[0],
-      cardId: idea.idea.cards[0]!.id,
-      grade: "good",
+    const afterDel = await tool("record_review", { reviewId: "rev-despues", ideaId: ids[0], cardId, grade: "good" });
+    expect(afterDel).toEqual({ isError: true, data: `No existe la idea ${ids[0]}.` });
+    expect(await store.review({ id: "rev-store", ideaId: ids[0], cardId, grade: "good", reviewedAt: "2026-12-08T15:45:00.000Z" })).toEqual({
+      ok: false,
+      reason: "not_found",
     });
-    expect(retryDel.isError).toBe(false);
-    expect(retryDel.data).toMatchObject({ duplicate: true, deleted: true, reviewedAt: "2026-12-08T15:30:00.000Z" });
-    const conflictDel = await tool("record_review", {
-      reviewId: "rev-pre-del",
-      ideaId: ids[0],
-      cardId: idea.idea.cards[0]!.id,
-      grade: "again",
-    });
-    expect(conflictDel.isError).toBe(true);
 
-    // Un repaso nuevo posterior al borrado (17:00Z >= 16:00Z) falla como idea inexistente.
-    const afterDel = await tool("record_review", {
-      reviewId: "rev-post-del",
-      ideaId: ids[0],
-      cardId: idea.idea.cards[0]!.id,
-      grade: "good",
-    });
-    expect(afterDel.isError).toBe(true);
-    expect(afterDel.data).toMatch(/No existe la idea/i);
-    expect((await tool("get_stats")).data).toMatchObject({ reviews: 1, retention: null });
+    // El reintento del repaso ya guardado no guarda nada y devuelve el original, sin progreso.
+    const retry = await tool("record_review", { reviewId: "rev-vivo", ideaId: ids[0], cardId, grade: "good" });
+    expect(retry.isError).toBe(false);
+    expect(retry.data).toMatchObject({ duplicate: true, reviewId: "rev-vivo", reviewedAt: "2026-12-08T15:00:00.000Z" });
+    expect(retry.data.nextDue).toBeUndefined();
+    expect((await tool("record_review", { reviewId: "rev-vivo", ideaId: ids[0], cardId, grade: "again" })).isError).toBe(true);
+
+    // El repaso guardado cuenta igual para totales y racha; no para retención.
+    expect((await store.listReviews()).map((r) => r.id)).toEqual(["rev-vivo"]);
+    const statsAfter = (await tool("get_stats")).data;
+    expect(statsAfter).toMatchObject({ ideas: 0, reviews: 1, retention: null, streak: statsBefore.streak });
   });
 
   it("get_settings, update_settings y restore_ideas funcionan en autoalojado y no esconden ideas ya disponibles", async () => {
@@ -942,47 +944,29 @@ describe("servidor MCP", () => {
         });
         expect((await store.listReviews()).map((r) => r.id)).toEqual(["r-early", "r-late", "r-before-arch"]);
 
-        // Borrar i1 con fecha explícita conserva repasos, bloquea reutilizar el id,
-        // acepta repasos fechados mientras estuvo activa antes del borrado y rechaza
-        // tanto los fechados mientras estuvo archivada como los posteriores al borrado.
+        // Borrar i1 con fecha explícita conserva sus repasos, bloquea reutilizar el id
+        // y rechaza cualquier repaso nuevo, sea cual sea su fecha.
         expect(await store.deleteIdea("i1", { at: "2026-12-12T18:00:00.000Z" })).toBe(true);
         expect((await store.listReviews()).map((r) => r.id)).toEqual(["r-early", "r-late", "r-before-arch"]);
-        expect(
-          await store.review({
-            id: "r-archived-before-del",
-            ideaId: "i1",
-            cardId: "i1-c2",
-            grade: "good",
-            reviewedAt: "2026-12-12T17:00:00.000Z",
-          }),
-        ).toMatchObject({ ok: false, reason: "not_active", status: "archived" });
-        expect(
-          await store.review({
-            id: "r-before-del",
-            ideaId: "i1",
-            cardId: "i1-c2",
-            grade: "good",
-            reviewedAt: "2026-12-12T11:30:00.000Z",
-          }),
-        ).toMatchObject({ ok: true, duplicate: false, deleted: true, review: { id: "r-before-del", form: "explain" } });
-        expect(
-          await store.review({
-            id: "r-after-del",
-            ideaId: "i1",
-            cardId: "i1-c2",
-            grade: "good",
-            reviewedAt: "2026-12-12T18:00:00.000Z",
-          }),
-        ).toMatchObject({ ok: false, reason: "not_found" });
+        for (const [id, reviewedAt] of [
+          ["r-before-del", "2026-12-12T11:30:00.000Z"],
+          ["r-archived-before-del", "2026-12-12T17:00:00.000Z"],
+          ["r-after-del", "2026-12-12T18:00:00.000Z"],
+        ] as const) {
+          expect(await store.review({ id, ideaId: "i1", cardId: "i1-c2", grade: "good", reviewedAt })).toEqual({
+            ok: false,
+            reason: "not_found",
+          });
+        }
         await expect(
           store.addIdeas([{ idea: mkIdea("i1"), state: newSchedulingState(clock), status: "active" }]),
         ).rejects.toThrow(/borrada|existe/i);
 
-        // En get_stats: los repasos de i1 (incluido el llegado antes del borrado) cuentan para reviews/racha, no para retención.
+        // En get_stats: los repasos guardados de i1 cuentan para reviews/racha, no para retención.
         const { tool } = await connect(store);
         clock = new Date("2026-12-13T10:00:00.000Z");
         const stats = (await tool("get_stats")).data;
-        expect(stats.reviews).toBe(4);
+        expect(stats.reviews).toBe(3);
         expect(stats.retention).toBeNull();
 
         // Idea aplazada (conversación): cambiar la zona hacia el oeste (Madrid → Los Ángeles) NO retrasa firstReviewFrom ni state.due.
@@ -1127,7 +1111,7 @@ describe("servidor MCP", () => {
       await new Promise<void>((resolve) => shortChild.once("exit", () => resolve()));
       writeFileSync(
         `${file}.lock`,
-        JSON.stringify({ pid: deadPid, token: "dead-token", host: hostname(), createdAt: Date.now() }),
+        JSON.stringify({ pid: deadPid, token: "dead-token", createdAt: Date.now() }),
       );
       const afterDeadLock = await ctxA.tool("create_notebook", { title: "Tras proceso muerto" });
       expect(afterDeadLock.isError).toBe(false);
@@ -1140,14 +1124,18 @@ describe("servidor MCP", () => {
         const beforeRaw = readFileSync(file, "utf8");
         writeFileSync(
           `${file}.lock`,
-          JSON.stringify({ pid: livePid, token: "live-token", host: hostname(), createdAt: Date.now() }),
+          JSON.stringify({ pid: livePid, token: "live-token", createdAt: Date.now() }),
         );
         const fastTimeoutStore = jsonFileStore(file, { lockTimeoutMs: 120, lockRetryMs: 10 });
         const ctxTimeout = await connect(fastTimeoutStore);
         const blocked = await ctxTimeout.tool("create_notebook", { title: "Bloqueado" });
         expect(blocked.isError).toBe(true);
-        expect(blocked.data).toMatch(/bloqueo/i);
+        // Un único mensaje con el archivo de bloqueo, el PID y la salida.
+        expect(blocked.data).toContain(`${file}.lock`);
+        expect(blocked.data).toContain(`PID ${livePid}`);
+        expect(blocked.data).toMatch(/para los servidores de Mnemia que usen .* y borra/);
         expect(readFileSync(file, "utf8")).toBe(beforeRaw);
+        expect(JSON.parse(readFileSync(`${file}.lock`, "utf8"))).toMatchObject({ pid: livePid, token: "live-token" });
         await ctxTimeout.client.close();
       } finally {
         liveChild.kill();
@@ -1160,7 +1148,7 @@ describe("servidor MCP", () => {
     }
   });
 
-  it("el historial de situaciones acotado rechaza repasos en intervalos inactivos y restore_ideas devuelve cada idea a su origen", async () => {
+  it("un repaso se admite por la situación actual: archivada solo si se archivó desde activa y es anterior al archivado; restore_ideas devuelve cada idea a su origen", async () => {
     const dir = mkdtempSync(join(tmpdir(), "mnemia-status-"));
     try {
       for (const store of [
@@ -1174,10 +1162,13 @@ describe("servidor MCP", () => {
           await tool("add_ideas", { notebookId: nb.id, provider: "claude", ideas: [mitocondria, cloroplasto] })
         ).data;
         const [ideaA, ideaB] = ids as [string, string];
+        const at = (id: string, ideaId: string, reviewedAt: string) =>
+          store.review({ id, ideaId, form: "recall", grade: "good", reviewedAt });
 
-        // Aceptamos A a las 10:30 (primera fecha admisible 24 h después: 2026-12-08T10:00Z). B sigue en bandeja.
+        // Aceptamos A a las 10:30; B sigue en bandeja y no admite repasos.
         clock = new Date("2026-12-07T10:30:00.000Z");
         await tool("accept_ideas", { ideaIds: [ideaA] });
+        expect(await at("rev-b-bandeja", ideaB, "2026-12-09T10:00:00.000Z")).toEqual({ ok: false, reason: "not_active", status: "inbox" });
 
         // El 9 dic a las 11:00 archivamos A (desde active) y B (desde inbox).
         clock = new Date("2026-12-09T11:00:00.000Z");
@@ -1185,6 +1176,20 @@ describe("servidor MCP", () => {
         const listed = (await tool("list_ideas")).data as { id: string; status: string; archivedFrom?: string }[];
         expect(listed.find((i) => i.id === ideaA)).toMatchObject({ status: "archived", archivedFrom: "active" });
         expect(listed.find((i) => i.id === ideaB)).toMatchObject({ status: "archived", archivedFrom: "inbox" });
+        expect(await store.getIdea(ideaA)).toMatchObject({ archivedFrom: "active", archivedAt: "2026-12-09T11:00:00.000Z" });
+
+        // Archivada desde activa: entra un repaso anterior al archivado, no uno en el mismo instante ni posterior.
+        expect(await at("rev-a-antes", ideaA, "2026-12-09T10:59:59.999Z")).toMatchObject({ ok: true, duplicate: false });
+        expect(await at("rev-a-justo", ideaA, "2026-12-09T11:00:00.000Z")).toEqual({ ok: false, reason: "not_active", status: "archived" });
+        expect(await at("rev-a-durante", ideaA, "2026-12-09T12:00:00.000Z")).toEqual({ ok: false, reason: "not_active", status: "archived" });
+        // Archivada desde la bandeja: nunca, aunque el repaso sea anterior al archivado.
+        expect(await at("rev-b-antes", ideaB, "2026-12-09T10:30:00.000Z")).toEqual({ ok: false, reason: "not_active", status: "archived" });
+        // Por MCP la fecha la pone el servidor: ahora la idea está archivada.
+        clock = new Date("2026-12-09T12:00:00.000Z");
+        expect(await tool("record_review", { ideaId: ideaA, form: "recall", grade: "good" })).toEqual({
+          isError: true,
+          data: `La idea ${ideaA} está archivada: hay que restaurarla antes de repasarla.`,
+        });
 
         // A las 13:00 restauramos ambas: A vuelve a active, B vuelve a inbox (nunca se aceptó).
         clock = new Date("2026-12-09T13:00:00.000Z");
@@ -1193,98 +1198,30 @@ describe("servidor MCP", () => {
           restored: [ideaA, ideaB],
           status: { [ideaA]: "active", [ideaB]: "inbox" },
         });
+        for (const id of [ideaA, ideaB]) {
+          const item = await store.getIdea(id);
+          expect(item).not.toHaveProperty("archivedFrom");
+          expect(item).not.toHaveProperty("archivedAt");
+        }
         expect((await store.getIdea(ideaA))?.status).toBe("active");
-        expect((await store.getIdea(ideaA))?.archivedFrom).toBeUndefined();
         expect((await store.getIdea(ideaB))?.status).toBe("inbox");
-        expect((await store.getIdea(ideaB))?.archivedFrom).toBeUndefined();
-
-        // Un repaso de A fechado a las 12:00 (mientras estuvo archivada entre 11:00 y 13:00) sigue rechazándose tras restaurar.
-        const duringArchive = await store.review({
-          id: "rev-durante-archivo",
-          ideaId: ideaA,
-          form: "recall",
-          grade: "good",
-          reviewedAt: "2026-12-09T12:00:00.000Z",
+        expect(await tool("record_review", { ideaId: ideaB, form: "recall", grade: "good" })).toEqual({
+          isError: true,
+          data: `La idea ${ideaB} está en la bandeja: hay que aceptarla antes de repasarla.`,
         });
-        expect(duringArchive).toEqual({ ok: false, reason: "not_active", status: "archived" });
 
-        // Un repaso fechado antes de archivar (10:30) o tras restaurar (13:05) sí se acepta.
-        expect(
-          await store.review({
-            id: "rev-antes-archivo",
-            ideaId: ideaA,
-            form: "recall",
-            grade: "good",
-            reviewedAt: "2026-12-09T10:30:00.000Z",
-          }),
-        ).toMatchObject({ ok: true });
-        expect(
-          await store.review({
-            id: "rev-tras-restaurar",
-            ideaId: ideaA,
-            form: "recall",
-            grade: "good",
-            reviewedAt: "2026-12-09T13:05:00.000Z",
-          }),
-        ).toMatchObject({ ok: true });
-
-        // Aceptamos B a las 14:00: un repaso de B fechado a las 12:00 (archivada) y otro a las 13:30 (en bandeja tras restaurar) se rechazan con su situación real.
+        // Aceptado a propósito: ya activa, entra un repaso fechado mientras estuvo archivada.
+        expect(await at("rev-a-tras-restaurar", ideaA, "2026-12-09T12:00:00.000Z")).toMatchObject({ ok: true, duplicate: false });
+        // Lo mismo con B al aceptarla: entra un repaso fechado mientras estaba en la bandeja.
         clock = new Date("2026-12-09T14:00:00.000Z");
         await tool("accept_ideas", { ideaIds: [ideaB] });
-        expect(
-          await store.review({
-            id: "rev-b-archivada",
-            ideaId: ideaB,
-            form: "recall",
-            grade: "good",
-            reviewedAt: "2026-12-09T12:00:00.000Z",
-          }),
-        ).toEqual({ ok: false, reason: "not_active", status: "archived" });
-        expect(
-          await store.review({
-            id: "rev-durante-bandeja",
-            ideaId: ideaB,
-            form: "recall",
-            grade: "good",
-            reviewedAt: "2026-12-09T13:30:00.000Z",
-          }),
-        ).toEqual({ ok: false, reason: "not_active", status: "inbox" });
+        expect(await at("rev-b-tras-aceptar", ideaB, "2026-12-09T10:00:00.000Z")).toMatchObject({ ok: true, duplicate: false });
 
-        // El historial de situaciones se acota a MAX_STATUS_HISTORY (64) aunque se archive/restaure 100 veces.
-        for (let i = 0; i < 80; i += 1) {
-          const t1 = new Date(Date.UTC(2026, 11, 10, 0, i * 2)).toISOString();
-          const t2 = new Date(Date.UTC(2026, 11, 10, 0, i * 2 + 1)).toISOString();
-          await store.setIdeaStatus([ideaA], "archived", { at: t1 });
-          await store.restoreIdeas([ideaA], { at: t2 });
-        }
-        const bounded = await store.getIdea(ideaA);
-        expect(bounded?.statusHistory?.length).toBeLessThanOrEqual(MAX_STATUS_HISTORY);
-
-        // Pasados más de 90 días, al cambiar de situación se compactan los intervalos cerrados antiguos conservando el origen del archivado.
-        await store.setIdeaStatus([ideaA], "archived", { at: "2027-04-01T10:00:00.000Z" });
-        const after90 = await store.getIdea(ideaA);
-        expect(after90?.statusHistory?.length).toBe(2);
-        expect(after90?.archivedFrom).toBe("active");
-
-        // Respaldo para ideas archivadas sin origen previo en su historial: sin repasos → inbox; con repaso → active.
-        await store.addIdeas([
-          {
-            idea: {
-              id: "legacy-inbox",
-              notebookId: nb.id,
-              title: "Sin origen ni repasos",
-              rubric: ["r"],
-              topics: [],
-              links: [],
-              cards: [{ id: "li-c", form: "recall", prompt: "¿?", media: [] }],
-              createdAt: "2026-12-09T14:00:00.000Z",
-            },
-            state: newSchedulingState(new Date("2026-12-09T14:00:00.000Z")),
-            status: "archived",
-          },
-        ]);
-        expect((await store.getIdea("legacy-inbox"))?.archivedFrom).toBe("inbox");
-        expect(await store.restoreIdeas(["legacy-inbox"])).toEqual([{ id: "legacy-inbox", status: "inbox" }]);
+        // Archivada de nuevo desde activa, B vuelve a active al recuperarla.
+        await store.setIdeaStatus([ideaB], "archived", { at: "2026-12-09T15:00:00.000Z" });
+        expect(await store.getIdea(ideaB)).toMatchObject({ archivedFrom: "active", archivedAt: "2026-12-09T15:00:00.000Z" });
+        expect(await store.restoreIdeas([ideaB, "no-existe", ideaA])).toEqual([{ id: ideaB, status: "active" }]);
+        expect((await store.listReviews()).map((r) => r.id)).toEqual(["rev-b-tras-aceptar", "rev-a-antes", "rev-a-tras-restaurar"]);
         await client.close();
       }
     } finally {
@@ -1385,21 +1322,25 @@ describe("servidor MCP", () => {
     expect(badBridge.isError).toBe(true);
   });
 
-  it("un reintento idéntico devuelve el feedback original (askWhy: false) aunque después haya habido otro fallo", async () => {
-    const { tool, ids } = await seeded();
+  it("un reintento idéntico no guarda nada, devuelve duplicate: true con el reviewedAt original y calcula el feedback con el estado actual", async () => {
+    const { tool, ids, store } = await seeded();
     const first = (await tool("record_review", { reviewId: "retry-a", ideaId: ids[0], form: "recall", grade: "again" })).data;
     expect(first.feedback.askWhy).toBe(false);
+    expect(first.duplicate).toBeUndefined();
 
     clock = new Date("2026-12-08T09:05:00.000Z");
     const second = (await tool("record_review", { reviewId: "fail-b", ideaId: ids[0], form: "recall", grade: "again" })).data;
     expect(second.feedback.askWhy).toBe(true);
+    const stateBefore = (await store.getIdea(ids[0]!))!.state;
+    const reviewsBefore = await store.listReviews();
 
-    // Repetir exactamente la primera llamada conserva askWhy: false (calculado hasta retry-a, no con el total actual).
+    // Repetir la primera llamada no guarda nada; su feedback ya cuenta los dos fallos de la idea.
     clock = new Date("2026-12-08T09:10:00.000Z");
     const retryFirst = (await tool("record_review", { reviewId: "retry-a", ideaId: ids[0], form: "recall", grade: "again" })).data;
-    expect(retryFirst.duplicate).toBe(true);
-    expect(retryFirst.feedback.askWhy).toBe(false);
-    expect(retryFirst.reviewedAt).toBe(first.reviewedAt);
+    expect(retryFirst).toMatchObject({ duplicate: true, reviewId: "retry-a", reviewedAt: first.reviewedAt, nextDue: stateBefore.due });
+    expect(retryFirst.feedback.askWhy).toBe(true);
+    expect(await store.listReviews()).toEqual(reviewsBefore);
+    expect((await store.getIdea(ids[0]!))!.state).toEqual(stateBefore);
   });
 
   it("add_cards respeta el tope único de 50 tarjetas por idea y add_ideas no guarda explicación vacía", async () => {
@@ -1523,7 +1464,7 @@ describe("servidor MCP", () => {
     expect(mcpAfterRestore.isError).toBe(false);
   });
 
-  it("procesos reales sobre jsonFileStore: no roba bloqueos vivos pausados, comprueba propiedad antes del rename, limpia temporales huérfanos, rechaza bloqueos de otra máquina y avisa en JSON corrupto", async () => {
+  it("procesos reales sobre jsonFileStore: no roba bloqueos vivos pausados, comprueba propiedad antes del rename, retira el de un propietario muerto, no pierde escrituras en paralelo y avisa en JSON corrupto", async () => {
     const dir = mkdtempSync(join(tmpdir(), "mnemia-multiproc-"));
     const storeUrl = new URL("./store.ts", import.meta.url).href;
     const runChild = (script: string, args: string[] = []) =>
@@ -1577,53 +1518,64 @@ describe("servidor MCP", () => {
         },
       ]);
 
-      // 1) Proceso pausado con SIGSTOP: aunque pase mucho más que lockStaleMs, otro proceso NO roba su bloqueo vivo.
-      const pauseScript = `
+      // El hijo toma el bloqueo, avisa con LOCKED y espera (síncrono, dentro del bloqueo) a que exista goFile.
+      const holdScript = `
+        import { existsSync } from "node:fs";
         import { jsonFileStore } from ${JSON.stringify(storeUrl)};
-        const file = process.argv[1];
-        const newTitle = process.argv[2];
-        const store = jsonFileStore(file, { lockTimeoutMs: 5000, lockStaleMs: 20 });
+        const [file, newTitle, goFile] = process.argv.slice(1);
+        const store = jsonFileStore(file, { lockTimeoutMs: 5000 });
         await store.updateIdeas(["idea-1"], (found) => {
           const idea = found.get("idea-1");
           process.stdout.write("LOCKED\\n");
-          // Breve espera síncrona para dar margen a que el padre envíe SIGSTOP dentro del bloqueo.
-          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 120);
+          while (!existsSync(goFile)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
           return { save: new Map([["idea-1", { ...idea, title: newTitle }]]), result: true };
         });
         process.stdout.write("DONE\\n");
       `;
-      const holder = runChild(pauseScript, [file, "Escrito tras pausa"]);
+      const contenderScript = `
+        import { jsonFileStore } from ${JSON.stringify(storeUrl)};
+        const file = process.argv[1];
+        const store = jsonFileStore(file, { lockTimeoutMs: 180, lockRetryMs: 10 });
+        try {
+          await store.createNotebook({ id: "nb-contender", title: "No debe entrar", language: "es", createdAt: "2026-12-07T09:01:00.000Z" });
+          process.exit(0);
+        } catch (err) {
+          process.stderr.write(err.message);
+          process.exit(2);
+        }
+      `;
+
+      // 1) Propietario vivo pausado (SIGSTOP): el otro proceso agota el plazo sin robarle el bloqueo
+      //    y, al reanudarse, el propietario confirma su escritura.
+      const go1 = join(dir, "go-1");
+      const holder = runChild(holdScript, [file, "Escrito tras pausa", go1]);
       await waitForLine(holder, "LOCKED");
       holder.kill("SIGSTOP");
       try {
-        // Otro proceso intenta escribir con lockStaleMs=20 y lockTimeoutMs=180: no debe robar el bloqueo del PID vivo.
-        const contenderScript = `
-          import { jsonFileStore } from ${JSON.stringify(storeUrl)};
-          const file = process.argv[1];
-          const store = jsonFileStore(file, { lockTimeoutMs: 180, lockStaleMs: 20, lockRetryMs: 10 });
-          try {
-            await store.createNotebook({ id: "nb-contender", title: "No debe entrar", language: "es", createdAt: "2026-12-07T09:01:00.000Z" });
-            process.exit(0);
-          } catch (err) {
-            process.stderr.write(err.message);
-            process.exit(2);
-          }
-        `;
+        // El bloqueo ya está escrito entero cuando aparece: PID, token y fecha de creación.
+        const lock = JSON.parse(readFileSync(`${file}.lock`, "utf8"));
+        expect(Object.keys(lock).sort()).toEqual(["createdAt", "pid", "token"]);
+        expect(lock.pid).toBe(holder.pid);
         const contenderRes = await waitOutput(runChild(contenderScript, [file]));
         expect(contenderRes.code).toBe(2);
-        expect(contenderRes.stderr).toContain(`${file}.lock`);
-        expect(contenderRes.stderr).toContain(`PID ${holder.pid}`);
+        expect(contenderRes.stderr).toBe(
+          `No se pudo obtener el bloqueo ${file}.lock en 180 ms: lo tiene el proceso con PID ${holder.pid}, que sigue vivo. ` +
+            `Si no hay ningún servidor de Mnemia escribiendo (o ese PID es ya de otro programa), para los servidores de Mnemia que usen ${file} y borra ${file}.lock.`,
+        );
       } finally {
         holder.kill("SIGCONT");
+        writeFileSync(go1, "");
       }
       const holderRes = await waitOutput(holder);
       expect(holderRes.code).toBe(0);
       expect((await baseStore.getIdea("idea-1"))?.idea.title).toBe("Escrito tras pausa");
       expect((await baseStore.listNotebooks()).some((n) => n.id === "nb-contender")).toBe(false);
+      unlinkSync(go1);
 
-      // 2) Fencing antes del rename: si alguien borra manualmente .lock y otro proceso escribe mientras el primero está pausado,
-      //    al reanudarse el primero comprueba propiedad del bloqueo, borra su .tmp y NO pisa los datos del segundo.
-      const fenced = runChild(pauseScript, [file, "Intento obsoleto"]);
+      // 2) Comprobación de propiedad antes del rename: si alguien borra a mano .lock y otro proceso escribe mientras
+      //    el primero está pausado, al reanudarse el primero ve que perdió el bloqueo, borra su .tmp y NO pisa al segundo.
+      const go2 = join(dir, "go-2");
+      const fenced = runChild(holdScript, [file, "Intento obsoleto", go2]);
       await waitForLine(fenced, "LOCKED");
       fenced.kill("SIGSTOP");
       try {
@@ -1642,21 +1594,23 @@ describe("servidor MCP", () => {
         expect((await baseStore.getIdea("idea-1"))?.idea.title).toBe("Ganador real");
       } finally {
         fenced.kill("SIGCONT");
+        writeFileSync(go2, "");
       }
       const fencedRes = await waitOutput(fenced);
       expect(fencedRes.code).not.toBe(0);
-      expect(fencedRes.stderr).toMatch(/perdió el bloqueo|no se sobrescribió/i);
+      expect(fencedRes.stderr).toContain(`Se perdió el bloqueo ${file}.lock antes de guardar: no se sobrescribió ${file}.`);
       expect((await baseStore.getIdea("idea-1"))?.idea.title).toBe("Ganador real");
       expect(readdirSync(dir).filter((f) => f.endsWith(".tmp"))).toEqual([]);
+      unlinkSync(go2);
 
-      // 3) Proceso muerto (SIGKILL) con bloqueo y .tmp huérfano: la siguiente escritura limpia ambos.
-      const doomed = spawn(process.execPath, ["-e", "process.exit(0)"]);
+      // 3) Propietario muerto (SIGKILL con el bloqueo tomado) y un .tmp huérfano suyo: la siguiente escritura
+      //    retira el bloqueo, limpia el temporal y lo que el muerto no confirmó no aparece.
+      const doomed = runChild(holdScript, [file, "Nunca confirmado", join(dir, "go-never")]);
+      await waitForLine(doomed, "LOCKED");
       const deadPid = doomed.pid!;
-      await new Promise<void>((resolve) => doomed.once("exit", () => resolve()));
-      writeFileSync(
-        `${file}.lock`,
-        JSON.stringify({ pid: deadPid, token: "dead-tok-1", host: hostname(), createdAt: Date.now() }),
-      );
+      doomed.kill("SIGKILL");
+      await waitOutput(doomed);
+      expect(JSON.parse(readFileSync(`${file}.lock`, "utf8")).pid).toBe(deadPid);
       const orphanTmp = `${file}.${deadPid}.orphan-uuid.tmp`;
       writeFileSync(orphanTmp, '{"partial": true');
       await baseStore.createNotebook({
@@ -1667,29 +1621,10 @@ describe("servidor MCP", () => {
       });
       expect(existsSync(orphanTmp)).toBe(false);
       expect(existsSync(`${file}.lock`)).toBe(false);
+      expect((await baseStore.getIdea("idea-1"))?.idea.title).toBe("Ganador real");
+      expect((await baseStore.listNotebooks()).some((n) => n.id === "nb-after-crash")).toBe(true);
 
-      // 4) Bloqueo de otra máquina (incluso muy antiguo): NUNCA se roba y falla indicando la otra máquina.
-      writeFileSync(
-        `${file}.lock`,
-        JSON.stringify({
-          pid: deadPid,
-          token: "remote-tok",
-          host: "otra-maquina.local",
-          createdAt: Date.now() - 600_000,
-        }),
-      );
-      const remoteStore = jsonFileStore(file, { lockTimeoutMs: 120, lockStaleMs: 10, lockRetryMs: 10 });
-      await expect(
-        remoteStore.createNotebook({
-          id: "nb-remote",
-          title: "No entra",
-          language: "es",
-          createdAt: "2026-12-07T09:06:00.000Z",
-        }),
-      ).rejects.toThrow(/otra máquina.*otra-maquina\.local/i);
-      unlinkSync(`${file}.lock`);
-
-      // 5) Tres procesos reales escribiendo en paralelo sobre el mismo archivo no pierden ninguna escritura ni dejan basura.
+      // 4) Tres procesos reales escribiendo en paralelo sobre el mismo archivo no pierden ninguna escritura ni dejan basura.
       const stressScript = `
         import { jsonFileStore } from ${JSON.stringify(storeUrl)};
         const file = process.argv[1];
@@ -1716,7 +1651,7 @@ describe("servidor MCP", () => {
       }
       expect(readdirSync(dir)).toEqual(["store.json"]);
 
-      // 6) Archivo vacío o JSON truncado: error claro nombrando la ruta del archivo.
+      // 5) Archivo vacío o JSON truncado: error claro nombrando la ruta del archivo.
       const emptyFile = join(dir, "empty.json");
       writeFileSync(emptyFile, "   \n");
       await expect(jsonFileStore(emptyFile).listNotebooks()).rejects.toThrow(new RegExp(`${emptyFile.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}.*vacío`, "i"));
@@ -1804,7 +1739,7 @@ describe("servidor MCP", () => {
     }
   });
 
-  it("updatedAt crece estrictamente en el mismo milisegundo y con reloj atrasado (también en propuestas de bandeja), y el feedback de reintento no cambia si luego entra un repaso anterior", async () => {
+  it("updatedAt crece estrictamente en el mismo milisegundo y con reloj atrasado (también en propuestas de bandeja), y el feedback de un reintento cuenta los repasos que entraron después", async () => {
     const dir = mkdtempSync(join(tmpdir(), "mnemia-mono-"));
     try {
       for (const store of [
@@ -1868,10 +1803,11 @@ describe("servidor MCP", () => {
         });
         expect(lateEarlier.ok).toBe(true);
 
-        // Reintentar r-orig conserva el feedback original (askWhy: false), no cambia a true por r-earlier.
+        // Reintentar r-orig no guarda nada y calcula el feedback con el estado actual: ya cuenta r-earlier.
         const retry = (await tool("record_review", { reviewId: "r-orig", ideaId: a, form: "recall", grade: "again" })).data;
-        expect(retry.duplicate).toBe(true);
-        expect(retry.feedback.askWhy).toBe(false);
+        expect(retry).toMatchObject({ duplicate: true, reviewedAt: first.reviewedAt });
+        expect(retry.feedback.askWhy).toBe(true);
+        expect((await store.listReviews()).map((r) => r.id)).toEqual(["r-earlier", "r-orig"]);
 
         expect(nextUpdatedAt({ createdAt: "2026-12-07T10:00:00.000Z", updatedAt: "2026-12-07T10:00:00.005Z" }, new Date("2026-12-07T09:00:00.000Z"))).toBe(
           "2026-12-07T10:00:00.006Z",
@@ -1883,7 +1819,7 @@ describe("servidor MCP", () => {
     }
   });
 
-  it("borrar una idea conserva su historial y reglas temporales, los rechazos recordados se indexan por (id, ideaId, reviewedAt) con desalojo por orden de inserción, y el historial compactado avisa con precisión", async () => {
+  it("una idea borrada no admite repasos y los rechazos recordados se indexan por (id, ideaId, reviewedAt) con desalojo por orden de inserción", async () => {
     const dir = mkdtempSync(join(tmpdir(), "mnemia-del-rej-"));
     try {
       for (const store of [
@@ -1903,51 +1839,21 @@ describe("servidor MCP", () => {
           createdAt,
         });
 
-        // Borrar una idea de la bandeja sigue rechazando repasos fechados mientras estuvo en bandeja o antes de crearse.
+        // De una idea borrada (estuviera en la bandeja o activa) no se valida nada más: siempre not_found.
         await store.addIdeas([
           { idea: mk("inbox-del", "2026-12-07T10:00:00.000Z"), status: "inbox", deferFirstReview: true },
           { idea: mk("active-del", "2026-12-07T10:00:00.000Z"), status: "active", deferFirstReview: true },
         ]);
         await store.deleteIdea("inbox-del", { at: "2026-12-09T12:00:00.000Z" });
-        expect(
-          await store.review({
-            id: "r-del-before",
-            ideaId: "inbox-del",
-            form: "recall",
-            grade: "good",
-            reviewedAt: "2026-12-07T09:00:00.000Z",
-          }),
-        ).toEqual({ ok: false, reason: "before_idea" });
-        expect(
-          await store.review({
-            id: "r-del-inbox",
-            ideaId: "inbox-del",
-            form: "recall",
-            grade: "good",
-            reviewedAt: "2026-12-08T12:00:00.000Z",
-          }),
-        ).toEqual({ ok: false, reason: "not_active", status: "inbox" });
-
-        // Idea activa aplazada borrada antes de firstReviewFrom: rechaza too_early y acepta si se borra después y el repaso es válido.
         await store.deleteIdea("active-del", { at: "2026-12-09T12:00:00.000Z" });
-        expect(
-          await store.review({
-            id: "r-del-early",
-            ideaId: "active-del",
-            form: "recall",
-            grade: "good",
-            reviewedAt: "2026-12-07T15:00:00.000Z",
-          }),
-        ).toMatchObject({ ok: false, reason: "too_early" });
-        expect(
-          await store.review({
-            id: "r-del-valid",
-            ideaId: "active-del",
-            form: "recall",
-            grade: "good",
-            reviewedAt: "2026-12-09T10:00:00.000Z",
-          }),
-        ).toMatchObject({ ok: true, deleted: true });
+        for (const [id, ideaId, reviewedAt] of [
+          ["r-del-before", "inbox-del", "2026-12-07T09:00:00.000Z"],
+          ["r-del-inbox", "inbox-del", "2026-12-08T12:00:00.000Z"],
+          ["r-del-early", "active-del", "2026-12-07T15:00:00.000Z"],
+          ["r-del-valid", "active-del", "2026-12-09T10:00:00.000Z"],
+        ] as const) {
+          expect(await store.review({ id, ideaId, form: "recall", grade: "good", reviewedAt })).toEqual({ ok: false, reason: "not_found" });
+        }
 
         // Dos rechazos con el mismo id y distinta reviewedAt no se sobrescriben, añadir durationMs devuelve el rechazo recordado,
         // y los rechazos recordados se comprueban antes que los repasos aceptados.
@@ -2003,29 +1909,6 @@ describe("servidor MCP", () => {
           }),
         ).toEqual({ ok: false, reason: "not_active", status: "inbox" });
 
-        // Historial compactado devuelve history_compacted en vez de afirmar falsamente que estaba archivada.
-        for (let i = 0; i < 80; i += 1) {
-          const t1 = new Date(Date.UTC(2026, 11, 10, 0, i * 2)).toISOString();
-          const t2 = new Date(Date.UTC(2026, 11, 10, 0, i * 2 + 1)).toISOString();
-          await store.setIdeaStatus(["live"], "archived", { at: t1 });
-          await store.restoreIdeas(["live"], { at: t2 });
-        }
-        const compacted = await store.review({
-          id: "r-old-compacted",
-          ideaId: "live",
-          form: "recall",
-          grade: "good",
-          reviewedAt: "2026-12-08T10:00:00.000Z",
-        });
-        expect(compacted).toMatchObject({ ok: false, reason: "history_compacted" });
-        const d = statusDecisionAt(
-          "active",
-          (await store.getIdea("live"))!.statusHistory,
-          "2026-12-07T10:00:00.000Z",
-          new Date("2026-12-08T10:00:00.000Z").getTime(),
-          0,
-        );
-        expect(d).toMatchObject({ active: false, reason: "history_compacted" });
       }
 
       // Desalojo por orden de inserción aunque todos los rechazos compartan la misma fecha rejectedAt (o con reloj atrasado).
@@ -2050,232 +1933,76 @@ describe("servidor MCP", () => {
     }
   });
 
-  it("borrar una idea conserva su mapa de tarjetas (vigentes y retiradas) y valida igual que si estuviera viva", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "mnemia-del-cards-"));
-    try {
-      for (const store of [
-        memoryStore(undefined, { now: () => clock }),
-        jsonFileStore(join(dir, "store.json"), { now: () => clock }),
-      ]) {
-        clock = new Date("2026-12-07T10:00:00.000Z");
-        await store.createNotebook({ id: "nb", title: "Bio", language: "es", createdAt: clock.toISOString() });
-        await store.addIdeas([
-          {
-            idea: {
-              id: "i-cards",
-              notebookId: "nb",
-              title: "Mitocondria",
-              rubric: ["ATP"],
-              topics: [],
-              links: [],
-              cards: [
-                { id: "card-explain", form: "explain", prompt: "¿Por qué?", media: [] },
-                { id: "card-retired", form: "apply", prompt: "¿Dónde?", media: [] },
-              ],
-              createdAt: "2026-12-07T10:00:00.000Z",
-            },
-            status: "active",
-          },
-        ]);
-        // Retiramos card-retired editando la idea.
-        clock = new Date("2026-12-07T11:00:00.000Z");
-        await store.updateIdeas(["i-cards"], (found) => {
-          const cur = found.get("i-cards")!;
-          return {
-            save: new Map([["i-cards", { ...cur, cards: [cur.cards[0]!] }]]),
-            result: true,
-          };
-        });
-        // Borramos la idea a las 12:00.
-        await store.deleteIdea("i-cards", { at: "2026-12-07T12:00:00.000Z" });
-
-        // Una tarjeta ajena sigue rechazándose tras el borrado (no se cuela en applied).
-        expect(
-          await store.review({
-            id: "r-bogus-card",
-            ideaId: "i-cards",
-            cardId: "not-in-idea",
-            form: "recall",
-            grade: "good",
-            reviewedAt: "2026-12-07T11:30:00.000Z",
-          }),
-        ).toMatchObject({ ok: false, reason: "card_mismatch" });
-
-        // Una tarjeta vigente sin `form` conserva su forma real (`explain`), sin inferir `recall`.
-        expect(
-          await store.review({
-            id: "r-valid-explain",
-            ideaId: "i-cards",
-            cardId: "card-explain",
-            grade: "good",
-            reviewedAt: "2026-12-07T11:31:00.000Z",
-          }),
-        ).toMatchObject({ ok: true, deleted: true, review: { id: "r-valid-explain", form: "explain" } });
-
-        // Una tarjeta retirada conservada al borrarla mantiene su forma original (`apply`).
-        expect(
-          await store.review({
-            id: "r-valid-retired",
-            ideaId: "i-cards",
-            cardId: "card-retired",
-            grade: "good",
-            reviewedAt: "2026-12-07T11:32:00.000Z",
-          }),
-        ).toMatchObject({ ok: true, deleted: true, review: { id: "r-valid-retired", form: "apply" } });
-
-        // Sin cardId pero con form explícita (pregunta al vuelo) sigue entrando.
-        expect(
-          await store.review({
-            id: "r-adhoc-tell",
-            ideaId: "i-cards",
-            form: "tell",
-            grade: "good",
-            reviewedAt: "2026-12-07T11:33:00.000Z",
-          }),
-        ).toMatchObject({ ok: true, deleted: true, review: { id: "r-adhoc-tell", form: "tell" } });
-      }
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it("retira bloqueos huérfanos con el propio PID, anteriores al arranque o inválidos ({}), avisa al agotar generaciones o sin enlaces duros, y el historial compactado ignora el margen de reloj", async () => {
+  it("retira bloqueos con el propio PID anteriores al arranque o inválidos, espera a otro hilo del mismo proceso, retira sin testigos y avisa sin enlaces duros", async () => {
     const dir = mkdtempSync(join(tmpdir(), "mnemia-lock-recovery-"));
     try {
       const file = join(dir, "store.json");
+      const lockPath = `${file}.lock`;
       const store = jsonFileStore(file, { lockTimeoutMs: 500, lockRetryMs: 10 });
+      const notebook = (id: string) => ({ id, title: id, language: "es", createdAt: "2026-12-07T10:00:00.000Z" });
 
       // 1) Bloqueo con el PID de este proceso creado antes de que este proceso arrancara (PID reutilizado) → se retira solo.
       const beforeThisProcess = Date.now() - process.uptime() * 1000 - 1_000;
-      writeFileSync(
-        `${file}.lock`,
-        JSON.stringify({ pid: process.pid, token: "orphan-self-pid", host: hostname(), createdAt: beforeThisProcess }),
-      );
-      await store.createNotebook({
-        id: "nb-self",
-        title: "Tras PID propio huérfano",
-        language: "es",
-        createdAt: "2026-12-07T10:00:00.000Z",
-      });
+      writeFileSync(lockPath, JSON.stringify({ pid: process.pid, token: "orphan-self-pid", createdAt: beforeThisProcess }));
+      await store.createNotebook(notebook("nb-self"));
       expect((await store.listNotebooks()).map((n) => n.id)).toContain("nb-self");
+      expect(existsSync(lockPath)).toBe(false);
 
-      // 1b) Con el PID de este proceso pero creado después de su arranque es de otro hilo o de otra copia del
-      // almacén: está vivo, no se roba, y el error dice que es este mismo proceso y cómo salir.
-      writeFileSync(
-        `${file}.lock`,
-        JSON.stringify({ pid: process.pid, token: "otro-hilo", host: hostname(), createdAt: Date.now() }),
+      // 2) Con el PID de este proceso pero creado después de su arranque es de otro hilo o de otra copia del
+      //    almacén: está vivo, no se roba; se espera a que lo suelte y, si no lo suelta, falla con el mensaje de siempre.
+      writeFileSync(lockPath, JSON.stringify({ pid: process.pid, token: "otro-hilo", createdAt: Date.now() }));
+      await expect(store.createNotebook(notebook("nb-hilo"))).rejects.toThrow(
+        `No se pudo obtener el bloqueo ${lockPath} en 500 ms: lo tiene el proceso con PID ${process.pid}, que sigue vivo.`,
       );
-      await expect(
-        store.createNotebook({ id: "nb-hilo", title: "No entra", language: "es", createdAt: "2026-12-07T10:00:30.000Z" }),
-      ).rejects.toThrow(/este mismo proceso.*borra/s);
-      expect(JSON.parse(readFileSync(`${file}.lock`, "utf8")).token).toBe("otro-hilo");
+      expect(JSON.parse(readFileSync(lockPath, "utf8")).token).toBe("otro-hilo");
       expect((await store.listNotebooks()).map((n) => n.id)).not.toContain("nb-hilo");
-      rmSync(`${file}.lock`);
+      const released = setTimeout(() => rmSync(lockPath), 50);
+      await store.createNotebook(notebook("nb-hilo"));
+      clearTimeout(released);
+      expect((await store.listNotebooks()).map((n) => n.id)).toContain("nb-hilo");
 
-      // 2) Bloqueo creado antes del arranque de la máquina aunque lleve un PID vivo → se retira solo.
-      const liveChild = spawn(process.execPath, ["-e", "process.stdin.resume()"]);
-      try {
-        const preBootMs = Date.now() - uptime() * 1000 - 180_000;
-        writeFileSync(
-          `${file}.lock`,
-          JSON.stringify({ pid: liveChild.pid!, token: "pre-boot-tok", host: hostname(), createdAt: preBootMs }),
-        );
-        await store.createNotebook({
-          id: "nb-preboot",
-          title: "Tras reinicio",
-          language: "es",
-          createdAt: "2026-12-07T10:01:00.000Z",
-        });
-        expect((await store.listNotebooks()).map((n) => n.id)).toContain("nb-preboot");
-      } finally {
-        liveChild.kill();
-        await new Promise<void>((resolve) => liveChild.once("exit", () => resolve()));
+      // 3) Bloqueo con contenido inválido (`{}` o texto sin JSON) → se trata como abandonado y se retira enseguida.
+      for (const [id, raw] of [["nb-empty-obj", "{}"], ["nb-basura", "basura"]] as const) {
+        writeFileSync(lockPath, raw);
+        await store.createNotebook(notebook(id));
+        expect((await store.listNotebooks()).map((n) => n.id)).toContain(id);
       }
 
-      // 3) Bloqueo con objeto JSON sin pid ni token válidos (`{}`) → se trata como abandonado y se retira enseguida.
-      writeFileSync(`${file}.lock`, "{}");
-      await store.createNotebook({
-        id: "nb-empty-obj",
-        title: "Tras JSON vacío de bloqueo",
-        language: "es",
-        createdAt: "2026-12-07T10:02:00.000Z",
-      });
-      expect((await store.listNotebooks()).map((n) => n.id)).toContain("nb-empty-obj");
+      // 4) Retirada sin testigos: aparta el bloqueo con rename y solo lo borra si es el que vio abandonado;
+      //    si entre medias lo tomó otro, se lo devuelve. No deja nombres temporales.
+      const dead = { pid: 2_147_483_646, token: "muerto", createdAt: Date.now() };
+      const alive = JSON.stringify({ pid: process.pid, token: "vivo", createdAt: Date.now() });
+      writeFileSync(lockPath, JSON.stringify(dead));
+      await reapLock(lockPath, { raw: JSON.stringify(dead), meta: dead });
+      expect(existsSync(lockPath)).toBe(false);
+      writeFileSync(lockPath, alive);
+      await reapLock(lockPath, { raw: JSON.stringify(dead), meta: dead });
+      expect(readFileSync(lockPath, "utf8")).toBe(alive);
+      writeFileSync(lockPath, "basura");
+      await reapLock(lockPath, { raw: "basura" });
+      expect(existsSync(lockPath)).toBe(false);
+      writeFileSync(lockPath, "{}");
+      await reapLock(lockPath, { raw: "basura" });
+      expect(readFileSync(lockPath, "utf8")).toBe("{}");
+      rmSync(lockPath);
+      await reapLock(lockPath, { raw: "basura" }); // ya no está: no falla
+      expect(readdirSync(dir).sort()).toEqual(["store.json"]);
 
-      // 4) 16 limpiadores muertos seguidos para el mismo bloqueo → error específico nombrando .lock y cómo desbloquearlo.
-      const deadChild = spawn(process.execPath, ["-e", "process.exit(0)"]);
-      const deadPid = deadChild.pid!;
-      await new Promise<void>((resolve) => deadChild.once("exit", () => resolve()));
-      writeFileSync(
-        `${file}.lock`,
-        JSON.stringify({ pid: deadPid, token: "stuck-tok", host: hostname(), createdAt: Date.now() }),
-      );
-      for (let g = 0; g < 16; g += 1) {
-        writeFileSync(
-          `${file}.lock.reap.stuck-tok.${g}`,
-          JSON.stringify({ pid: deadPid, token: `dead-reap-${g}`, host: hostname(), createdAt: Date.now() }),
-        );
-      }
-      await expect(
-        store.createNotebook({
-          id: "nb-exhausted",
-          title: "No entra",
-          language: "es",
-          createdAt: "2026-12-07T10:03:00.000Z",
-        }),
-      ).rejects.toThrow(
-        new RegExp(`${file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\.lock.*agotar 16.*borra`, "i"),
-      );
-      unlinkSync(`${file}.lock`);
-      for (let g = 0; g < 16; g += 1) unlinkSync(`${file}.lock.reap.stuck-tok.${g}`);
-
-      // 5) Bloqueo de otra máquina (o cambio de nombre del equipo): error nombra el .lock y explica cómo salir.
-      writeFileSync(
-        `${file}.lock`,
-        JSON.stringify({ pid: deadPid, token: "other-tok", host: "equipo-anterior.local", createdAt: Date.now() }),
-      );
-      const shortStore = jsonFileStore(file, { lockTimeoutMs: 80, lockRetryMs: 10 });
-      await expect(
-        shortStore.createNotebook({
-          id: "nb-other",
-          title: "No entra",
-          language: "es",
-          createdAt: "2026-12-07T10:04:00.000Z",
-        }),
-      ).rejects.toThrow(/equipo-anterior\.local.*para todos los servidores.*borra/i);
-      unlinkSync(`${file}.lock`);
-
-      // 6) Sistema de archivos sin enlaces duros (exFAT / FAT: EPERM / ENOTSUP) → error claro en español.
+      // 5) Sistema de archivos sin enlaces duros (exFAT / FAT: EPERM / ENOTSUP) → error claro en español.
       for (const code of ["EPERM", "ENOTSUP"] as const) {
         const fakeLink = async () => {
           const err = new Error("not supported") as NodeJS.ErrnoException;
           err.code = code;
           throw err;
         };
-        await expect(linkLockFile(`${file}.cand`, `${file}.lock`, fakeLink)).rejects.toThrow(
-          /enlaces duros.*exFAT o FAT/i,
-        );
+        await expect(linkLockFile(`${file}.cand`, lockPath, fakeLink)).rejects.toThrow(/enlaces duros.*exFAT o FAT/i);
       }
-
-      // 7) Historial compactado: 1 ms antes de la primera entrada conservada falla cerrado incluso con margen de 5 min.
-      const decision = statusDecisionAt(
-        "active",
-        [{ status: "active", at: "2026-12-10T10:00:00.000Z" }],
-        "2026-12-07T10:00:00.000Z",
-        new Date("2026-12-10T09:59:59.999Z").getTime(),
-        5 * 60_000,
-      );
-      expect(decision).toEqual({
-        active: false,
-        reason: "history_compacted",
-        retainedFrom: "2026-12-10T10:00:00.000Z",
-      });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  it("bandeja por MCP expone updatedAt y protege accept_ideas/archive_ideas con expectedUpdatedAt y expectedStatus, y reintentar una puente sin bridge conserva repeatInSession: false", async () => {
+  it("bandeja por MCP expone updatedAt y protege accept_ideas/archive_ideas con expectedUpdatedAt y expectedStatus, y el feedback de reintentar una puente sale del bridge de la llamada", async () => {
     const dir = mkdtempSync(join(tmpdir(), "mnemia-mcp-inbox-bridge-"));
     try {
       for (const store of [
@@ -2347,34 +2074,22 @@ describe("servidor MCP", () => {
         expect(archFresh).toEqual({ archived: [a], stale: [] });
         expect((await store.getIdea(a))?.status).toBe("archived");
 
-        // Reintento de una tarjeta puente (`again` con `bridge: true`) omitiendo `bridge` conserva repeatInSession: false y sessionFinished: true.
+        // El feedback de un reintento de la tarjeta puente sale del `bridge` de esa llamada.
         clock = new Date("2026-12-09T10:00:00.000Z");
-        const firstBridge = (
-          await tool("record_review", {
-            reviewId: "bridge-retry-id",
-            ideaId: b,
-            form: "explain",
-            pace: "deep",
-            grade: "again",
-            bridge: true,
-          })
-        ).data;
+        const bridgeCall = { reviewId: "bridge-retry-id", ideaId: b, form: "explain", pace: "deep", grade: "again" };
+        const firstBridge = (await tool("record_review", { ...bridgeCall, bridge: true })).data;
         expect(firstBridge.feedback.repeatInSession).toBe(false);
         expect(firstBridge.sessionFinished).toBe(true);
 
-        const retryWithoutBridge = (
-          await tool("record_review", {
-            reviewId: "bridge-retry-id",
-            ideaId: b,
-            form: "explain",
-            pace: "deep",
-            grade: "again",
-          })
-        ).data;
-        expect(retryWithoutBridge.duplicate).toBe(true);
-        expect(retryWithoutBridge.feedback.repeatInSession).toBe(false);
-        expect(retryWithoutBridge.sessionFinished).toBe(true);
-        expect(retryWithoutBridge.nextIdeaId).toBeNull();
+        const retryWithBridge = (await tool("record_review", { ...bridgeCall, bridge: true })).data;
+        expect(retryWithBridge).toMatchObject({ duplicate: true, reviewedAt: firstBridge.reviewedAt, nextIdeaId: null, sessionFinished: true });
+        expect(retryWithBridge.feedback.repeatInSession).toBe(false);
+
+        const retryWithoutBridge = (await tool("record_review", bridgeCall)).data;
+        expect(retryWithoutBridge).toMatchObject({ duplicate: true, reviewedAt: firstBridge.reviewedAt });
+        expect(retryWithoutBridge.feedback.repeatInSession).toBe(true);
+        expect(retryWithoutBridge.sessionFinished).toBeUndefined();
+        expect((await store.listReviews()).filter((r) => r.id === "bridge-retry-id")).toHaveLength(1);
 
         await client.close();
       }

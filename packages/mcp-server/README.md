@@ -12,30 +12,25 @@ mnemia-mcp
 
 También incluye un conector HTTP (`mnemia-mcp --http`) para uso local o detrás de un proxy.
 
+## Repasos
+
+- Una idea activa admite repasos; una en la bandeja, no. Una archivada solo admite los anteriores a cuándo se archivó, y solo si estaba activa al archivarla. Al recuperarla vuelve a donde estaba (bandeja o activa) y desde entonces se le aplica la regla de su situación.
+- Una idea borrada no admite ningún repaso nuevo («No existe la idea»). Sus repasos ya guardados siguen contando para la racha y los totales.
+- Repetir un repaso con el mismo `reviewId` y el mismo contenido no guarda nada y devuelve `duplicate: true` con el `reviewedAt` original; el `feedback` se calcula con el estado de la idea en ese momento y con el `bridge` de esa llamada. Un `reviewId` ya usado para otro repaso falla.
+
 ## Almacenamiento en archivo local y bloqueo
 
-`jsonFileStore` coordina varios procesos locales que accedan al mismo archivo de datos:
+Varios procesos de la misma máquina (por ejemplo, dos clientes MCP con la ruta por defecto) pueden usar el mismo archivo de datos sin perder escrituras confirmadas:
 
-- Cada escritura crea de forma atómica un archivo de bloqueo `<archivo>.lock` mediante enlace duro (`link`) con el PID, un token único y el nombre de la máquina, relee el archivo dentro del bloqueo, escribe a un archivo temporal único con `fsync`, comprueba que sigue siendo dueño del bloqueo antes del `rename`, sustituye el archivo de forma atómica y sincroniza el directorio padre como mejor esfuerzo.
-- Un bloqueo de otro proceso local vivo de este arranque **nunca se roba por antigüedad** (ni aunque el proceso quede pausado o el equipo entre en reposo). Si el plazo expira, la operación falla indicando la ruta exacta del bloqueo y el PID.
-- Se retiran automáticamente los bloqueos abandonados: los dejados por procesos locales muertos, los creados antes del último arranque de la máquina, los que llevan el propio PID del servidor pero se crearon antes de que este arrancara (PID reutilizado, p. ej. tras reiniciar o en contenedores) y los archivos `.lock` con contenido inválido o vacío, junto con los archivos temporales huérfanos.
-- Un bloqueo creado desde otra máquina nunca se retira automáticamente porque no se puede comprobar si ese proceso sigue activo.
+- Cada escritura toma el bloqueo `<archivo>.lock`, que aparece ya escrito (se escribe un candidato y se enlaza con `link`) con el PID, un token y la fecha de creación; relee el archivo dentro del bloqueo, escribe a un temporal propio con `fsync`, comprueba que el bloqueo sigue siendo suyo y lo sustituye con `rename`. Las lecturas van directas al disco.
+- El bloqueo de un proceso vivo nunca se quita, aunque esté pausado: los demás esperan hasta 5 s y fallan con un mensaje que nombra el `.lock`, el PID y cómo salir.
+- Se retiran solos los bloqueos de un proceso muerto, los de contenido inválido y los que llevan el PID de este proceso pero se crearon antes de que arrancara (PID reutilizado). Otro almacén del mismo proceso creado después (otro hilo, otra copia del paquete) se espera como un proceso distinto.
 
-### Cómo salir de un bloqueo atascado
+Si un bloqueo se queda atascado, para los servidores de Mnemia que usen ese archivo y borra `<archivo>.lock`.
 
-Si un bloqueo queda atascado —por ejemplo, porque agotó las generaciones de limpieza, porque el nombre del equipo cambió en la red (habitual en macOS al cambiar de red Wi-Fi o DHCP) y el bloqueo figura con el nombre anterior, o porque otro proceso local ajeno reutilizó un bloqueo—:
+### Límites aceptados
 
-1. Para todos los servidores de Mnemia (clientes MCP locales) que apunten a ese archivo de datos.
-2. Borra el archivo `<archivo>.lock` (y, si existen, los testigos `<archivo>.lock.reap.*`).
-3. Vuelve a iniciar el servidor.
-
-### Requisitos del sistema de archivos
-
-- **Hace falta un sistema de archivos local con soporte de enlaces duros** (como APFS, HFS+, ext4, XFS, Btrfs o NTFS). Los volúmenes **exFAT o FAT** no admiten enlaces duros y fallan con un error claro al intentar escribir.
-- Varios almacenes sobre el mismo archivo dentro de un mismo proceso (hilos de trabajo, o dos copias del paquete) se esperan entre sí como procesos distintos. Si uno de ellos muere sin soltar el bloqueo mientras el proceso sigue vivo, el bloqueo no se retira solo: para el servidor y borra el `.lock`.
-- **No está pensado para sistemas de archivos en red** (NFS, SMB/CIFS) ni carpetas sincronizadas entre equipos distintos (iCloud Drive, Dropbox, OneDrive) con acceso concurrente: el bloqueo por archivo y la comprobación de PID solo valen dentro de una misma máquina.
-
-### Qué garantiza (y qué no) ante un corte de luz
-
-- **Qué garantiza**: el archivo temporal se vacía a disco (`fsync`) antes del `rename` atómico y después se sincroniza el directorio padre como mejor esfuerzo. En sistemas de archivos POSIX locales con barreras de escritura reales, un fallo de proceso o corte de luz deja o bien la versión anterior íntegra o bien la nueva íntegra, evitando archivos JSON truncados o a medias.
-- **Qué no garantiza**: si el sistema operativo o la caché de escritura del disco ignora `fsync` o la sincronización de directorios (por ejemplo, discos externos con caché volátil o sistemas que no implementan sincronización de directorio), la última escritura confirmada justo antes de un corte de luz podría perderse al volver a arrancar. Haz copias periódicas de tu archivo de datos si es valioso.
+- **Una sola máquina.** No vale para sistemas de archivos en red (NFS, SMB) ni carpetas sincronizadas entre equipos (iCloud Drive, Dropbox, OneDrive) con acceso a la vez.
+- **Sistema de archivos local con enlaces duros** (APFS, HFS+, ext4, XFS, Btrfs, NTFS). En exFAT o FAT falla con un error claro.
+- **Un bloqueo huérfano cuyo PID ya usa otro programa** no se retira solo; el mensaje de error dice cómo salir.
+- **Un corte de luz** puede perder la última escritura, pero el archivo queda entero: la versión anterior o la nueva.

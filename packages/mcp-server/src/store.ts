@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { link, mkdir, open, readdir, readFile, rename, stat, unlink } from "node:fs/promises";
-import { hostname, uptime } from "node:os";
+import { link, mkdir, open, readdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import {
   alignReview,
@@ -31,15 +30,6 @@ export const DEFAULT_SESSION_SIZE = LIGHT_SESSION_SIZE;
 /** Tiempo que se conservan las tarjetas retiradas para aceptar repasos sin conexión (90 días). */
 export const RETIRED_CARD_TTL_MS = 90 * 86_400_000;
 
-/**
- * Tiempo mínimo que se conservan los intervalos cerrados del historial de
- * situaciones de una idea (90 días, alineado con el plazo sin conexión).
- */
-export const STATUS_HISTORY_TTL_MS = 90 * 86_400_000;
-
-/** Máximo de transiciones conservadas en el historial de situaciones de cada idea. */
-export const MAX_STATUS_HISTORY = 64;
-
 /** Tiempo que se recuerda un repaso rechazado para devolver el mismo rechazo al reenviarlo (90 días). */
 export const REJECTED_REVIEW_TTL_MS = 90 * 86_400_000;
 
@@ -53,19 +43,13 @@ export interface Settings {
   sessionSize: number;
 }
 
-/** Cambio registrado en la situación de una idea. */
-export interface StatusChange {
-  status: IdeaStatus;
-  at: string;
-}
-
 /** Idea almacenada con su progreso y su situación para la persona. */
 export interface StoredIdea extends ScheduledIdea {
   status: IdeaStatus;
-  /** Solo cuando `status === "archived"`: situación desde la que se archivó (`inbox` o `active`). */
+  /** Solo mientras está archivada: situación desde la que se archivó (`inbox` o `active`). */
   archivedFrom?: ArchivedFrom;
-  /** Historial acotado de cambios de situación de la idea. */
-  statusHistory?: StatusChange[];
+  /** Solo mientras está archivada: cuándo se archivó. */
+  archivedAt?: string;
   /** Primera fecha admisible de repaso cuando la idea entra aplazada (conversación). */
   firstReviewFrom?: string;
   /** Tarjetas retiradas de la idea, con su forma inmutable y cuándo se retiraron. */
@@ -77,7 +61,8 @@ export interface AddIdeaInput {
   idea: Idea;
   /** Estado inicial; si `deferFirstReview` es true, el almacén lo calcula con la zona horaria vigente. */
   state?: SchedulingState;
-  status?: IdeaStatus;
+  /** Las ideas entran en la bandeja o activas; se archivan después. */
+  status?: Exclude<IdeaStatus, "archived">;
   /** Si es true (ideas de conversación), calcula `firstReviewFrom` y `state.due` dentro de la operación atómica. */
   deferFirstReview?: boolean;
   /** Primera fecha admisible ya fijada (ignorada si `deferFirstReview` es true). */
@@ -90,19 +75,18 @@ export type StoreReviewInput = Omit<Review, "form"> & { form?: Form | undefined 
 export type StoreReviewFailure =
   | { ok: false; reason: "not_found" }
   | { ok: false; reason: "before_idea" }
-  | { ok: false; reason: "not_active"; status: IdeaStatus }
-  | { ok: false; reason: "history_compacted"; retainedFrom: string }
+  | { ok: false; reason: "not_active"; status: "inbox" | "archived" }
   | { ok: false; reason: "too_early"; firstReviewFrom: string }
   | { ok: false; reason: "card_mismatch"; message: string };
 
 export type ReviewOutcome =
   | {
       ok: true;
+      /** Progreso de la idea; falta si un reintento llega cuando la idea ya se ha borrado. */
       state?: SchedulingState;
+      /** Fallos (`again`) de la idea en todo su historial en este momento. */
       failures: number;
       duplicate: boolean;
-      deleted?: boolean;
-      bridge?: boolean;
       review: Review;
     }
   | StoreReviewFailure
@@ -116,8 +100,6 @@ export interface StoreReviewOptions {
    * ni guarda rechazos recordados. Por defecto `true`.
    */
   rememberRejection?: boolean;
-  /** Marca si este repaso correspondió a la tarjeta puente de una sesión ligera. */
-  bridge?: boolean;
 }
 
 /** Rechazo recordado en el almacén autoalojado/memoria, indexado por `(id, ideaId, reviewedAt)` en orden de inserción. */
@@ -127,18 +109,6 @@ export interface StoredRejection {
   reviewedAt: string;
   outcome: StoreReviewFailure;
   rejectedAt: string;
-}
-
-/** Datos conservados al borrar una idea para validar repasos sin conexión anteriores al borrado. */
-export interface DeletedIdeaRecord {
-  deletedAt: string;
-  createdAt: string;
-  statusHistory: StatusChange[];
-  firstReviewFrom?: string;
-  /** Tarjetas vigentes de la idea al borrarse (`cardId -> form`). */
-  cards: Record<string, Form>;
-  /** Tarjetas retiradas todavía vigentes al borrarse (`cardId -> { form, retiredAt }`). */
-  retiredCards?: Record<string, RetiredCard>;
 }
 
 export interface SetIdeaStatusCheckedOptions {
@@ -163,11 +133,6 @@ export interface SetIdeaStatusResult {
   stale: string[];
 }
 
-export type StatusDecision =
-  | { active: true }
-  | { active: false; reason: "status"; status: "inbox" | "archived" }
-  | { active: false; reason: "history_compacted"; retainedFrom: string };
-
 export interface StoreClockOptions {
   /** Reloj inyectable para pruebas. */
   now?: () => Date;
@@ -176,12 +141,6 @@ export interface StoreClockOptions {
 export interface JsonFileStoreOptions extends StoreClockOptions {
   /** Tiempo máximo (ms) esperando el bloqueo entre procesos antes de fallar. Por defecto 5000. */
   lockTimeoutMs?: number;
-  /**
-   * Ventana de gracia (ms) antes de considerar abandonado un bloqueo corrupto o
-   * ilegible. Un bloqueo de un proceso local vivo o de otra máquina nunca se
-   * roba por edad. Por defecto 2000 (acotado también por este valor si es menor).
-   */
-  lockStaleMs?: number;
   /** Espera base (ms) entre reintentos de bloqueo. Por defecto 10. */
   lockRetryMs?: number;
 }
@@ -239,10 +198,10 @@ export interface Store {
    */
   restoreIdeas(ids: string[], options?: { at?: string }): Promise<{ id: string; status: ArchivedFrom }[]>;
   /**
-   * Guarda un repaso de forma atómica e idempotente por `review.id`, respetando
-   * el historial de situaciones en `reviewedAt`, borrado, primera fecha admisible,
-   * tarjetas retiradas y rechazos recordados, y devuelve su progreso junto con
-   * los fallos acumulados hasta ese repaso.
+   * Guarda un repaso de forma atómica e idempotente por `review.id` según la
+   * situación actual de la idea (`admitReview`), y devuelve su progreso junto
+   * con los fallos de la idea. Un reintento idéntico no guarda nada y devuelve
+   * `duplicate: true` con el repaso original.
    */
   review(review: StoreReviewInput, options?: StoreReviewOptions): Promise<ReviewOutcome>;
   /** Todos los repasos (incluidos los de ideas borradas), ordenados por `(reviewedAt, id)`. */
@@ -252,7 +211,7 @@ export interface Store {
 }
 
 /** Versión del archivo de datos autoalojado. Súbela cuando cambie su forma. */
-export const STORE_VERSION = 8;
+export const STORE_VERSION = 9;
 
 /** Forma del archivo JSON de la versión autoalojada. */
 export interface StoreData {
@@ -263,20 +222,16 @@ export interface StoreData {
   states: Record<string, SchedulingState>;
   /** Situación actual por id de idea (`inbox`, `active` o `archived`). */
   status: Record<string, IdeaStatus>;
-  /** Historial acotado de cambios de situación por id de idea. */
-  statusHistory: Record<string, StatusChange[]>;
+  /** Solo de las ideas archivadas: desde qué situación y cuándo se archivó cada una, por id de idea. */
+  archived: Record<string, { from: ArchivedFrom; at: string }>;
   /** Primera fecha admisible de repaso para ideas aplazadas, por id de idea. */
   firstReviewFrom: Record<string, string>;
   /** Tarjetas retiradas de cada idea con su forma original y fecha de retirada, por id de idea. */
   retiredCards: Record<string, Record<string, RetiredCard>>;
-  /** Ideas borradas (`id -> registro de borrado`): no se reutilizan y conservan metadatos y tarjetas para validar repasos anteriores al borrado. */
-  deletedIdeas: Record<string, DeletedIdeaRecord>;
+  /** Ideas borradas (`id -> fecha de borrado`): su id no se reutiliza. */
+  deletedIdeas: Record<string, string>;
   /** Rechazos recordados indexados por `(id, ideaId, reviewedAt)` en orden de inserción (90 días, tope `MAX_REJECTED_REVIEWS`). */
   rejectedReviews: StoredRejection[];
-  /** Fallos acumulados (`again`) al confirmarse cada repaso, para que un reintento conserve su feedback original aunque luego entre un repaso anterior. */
-  reviewFailures: Record<string, number>;
-  /** Repasos confirmados como tarjeta puente (`reviewId -> true`), para que un reintento conserve `repeatInSession: false`. */
-  reviewBridges: Record<string, true>;
   reviews: Review[];
   settings: Settings;
 }
@@ -289,13 +244,11 @@ const empty = (): StoreData => ({
   ideas: [],
   states: {},
   status: {},
-  statusHistory: {},
+  archived: {},
   firstReviewFrom: {},
   retiredCards: {},
   deletedIdeas: {},
   rejectedReviews: [],
-  reviewFailures: {},
-  reviewBridges: {},
   reviews: [],
   settings: defaultSettings(),
 });
@@ -312,84 +265,45 @@ const deleteOwn = <T>(record: Record<string, T>, key: string): void => {
   if (Object.hasOwn(record, key)) delete record[key];
 };
 
-/** Historial inicial de situaciones de una idea recién creada. */
-export function initialStatusHistory(status: IdeaStatus, createdAt: string): StatusChange[] {
-  return [{ status, at: new Date(createdAt).toISOString() }];
-}
-
 /**
- * Añade una transición al historial de situaciones y acota su crecimiento:
- * - No duplica transiciones consecutivas al mismo estado.
- * - Compacta intervalos cerrados que terminaron hace más de 90 días,
- *   conservando siempre al menos las dos últimas entradas para conocer el
- *   origen de un archivado (`archivedFrom`).
- * - Aplica un tope duro de `MAX_STATUS_HISTORY` (64) transiciones recientes.
+ * Decide si una idea viva admite un repaso, igual en los tres almacenes y en
+ * la sincronización, y devuelve el repaso con la forma de su tarjeta. Mira la
+ * situación **actual** de la idea, no la que tenía en `reviewedAt`:
+ * - activa: se admite;
+ * - en bandeja: no;
+ * - archivada: solo si se archivó desde activa y el repaso es anterior al
+ *   archivado (repasos hechos sin conexión justo antes de archivarla).
+ *
+ * Se acepta a propósito que entre un repaso fechado mientras la idea estuvo
+ * archivada o en bandeja si llega cuando ya está activa: no se guarda el
+ * historial de situaciones para impedirlo. `clockSkewMs` es el margen de reloj
+ * (5 min en sincronización, 0 en MCP, donde la fecha la pone el servidor).
  */
-export function recordStatusChange(
-  currentHistory: readonly StatusChange[] | undefined,
-  nextStatus: IdeaStatus,
-  atIso: string,
-  fallback?: { status: IdeaStatus; createdAt: string },
-): StatusChange[] {
-  const normalizedAt = new Date(atIso).toISOString();
-  const list: StatusChange[] =
-    currentHistory && currentHistory.length > 0
-      ? currentHistory.map((e) => ({ status: e.status, at: e.at }))
-      : fallback
-        ? initialStatusHistory(fallback.status, fallback.createdAt)
-        : [];
-  const last = list[list.length - 1];
-  if (last && last.status === nextStatus) return list;
-  list.push({ status: nextStatus, at: normalizedAt });
-
-  const nowMs = new Date(normalizedAt).getTime();
-  let start = 0;
-  // Un intervalo [list[start], list[start + 1]) que terminó hace más de 90 días se compacta,
-  // manteniendo siempre al menos los 2 últimos cambios (origen de archivado + estado actual).
-  while (list.length - start > 2) {
-    const endMs = new Date(list[start + 1]!.at).getTime();
-    if (nowMs - endMs > STATUS_HISTORY_TTL_MS) {
-      start += 1;
-    } else {
-      break;
-    }
+export function admitReview<T extends StoreReviewInput>(
+  item: StoredIdea,
+  review: T,
+  clockSkewMs = 0,
+): { ok: true; review: Omit<T, "form"> & { form: Form } } | StoreReviewFailure {
+  const atMs = new Date(review.reviewedAt).getTime();
+  if (atMs < new Date(item.idea.createdAt).getTime() - clockSkewMs) return { ok: false, reason: "before_idea" };
+  const { status, archivedFrom, archivedAt } = item;
+  if (status !== "active") {
+    const beforeArchiving =
+      archivedFrom === "active" && archivedAt !== undefined && atMs < new Date(archivedAt).getTime() + clockSkewMs;
+    if (!beforeArchiving) return { ok: false, reason: "not_active", status };
   }
-  const compacted = start > 0 ? list.slice(start) : list;
-  if (compacted.length > MAX_STATUS_HISTORY) {
-    return compacted.slice(compacted.length - MAX_STATUS_HISTORY);
+  if (item.firstReviewFrom && atMs < new Date(item.firstReviewFrom).getTime() - clockSkewMs) {
+    return { ok: false, reason: "too_early", firstReviewFrom: item.firstReviewFrom };
   }
-  return compacted;
+  const aligned = alignReview(item.idea, review, item.retiredCards);
+  return aligned.ok ? aligned : { ok: false, reason: "card_mismatch", message: aligned.reason };
 }
 
-/** Comprueba si el historial ya registra una situación previa al archivado (`inbox` o `active`). */
-export function hasRecordedArchivedOrigin(statusHistory: readonly StatusChange[] | undefined): boolean {
-  if (!statusHistory) return false;
-  for (let i = statusHistory.length - 1; i >= 0; i -= 1) {
-    const s = statusHistory[i]!.status;
-    if (s === "inbox" || s === "active") return true;
-  }
-  return false;
-}
-
-/**
- * Situación desde la que se archivó una idea (`inbox` o `active`), o `undefined`
- * si no está archivada. Para ideas archivadas sin origen en su historial, aplica
- * la regla de respaldo: `active` si tiene algún repaso o constancia previa de
- * aceptación; `inbox` en caso contrario.
- */
-export function archivedFromOf(
-  status: IdeaStatus,
-  statusHistory: readonly StatusChange[] | undefined,
-  opts: { hasReviews?: boolean } = {},
-): ArchivedFrom | undefined {
-  if (status !== "archived") return undefined;
-  if (statusHistory && statusHistory.length > 0) {
-    for (let i = statusHistory.length - 1; i >= 0; i -= 1) {
-      const s = statusHistory[i]!.status;
-      if (s === "inbox" || s === "active") return s;
-    }
-  }
-  return opts.hasReviews ? "active" : "inbox";
+/** Fallos (`again`) de una idea entre `reviews`. */
+export function failuresOf(reviews: readonly Pick<Review, "ideaId" | "grade">[], ideaId: string): number {
+  let count = 0;
+  for (const r of reviews) if (r.ideaId === ideaId && r.grade === "again") count += 1;
+  return count;
 }
 
 /**
@@ -414,102 +328,6 @@ export function matchesExpectedUpdatedAt(
     ? currentUpdatedAt === undefined
     : currentUpdatedAt !== undefined &&
         new Date(currentUpdatedAt).getTime() === new Date(expectedUpdatedAt).getTime();
-}
-
-/**
- * Valida tarjeta y forma de un repaso para una idea borrada usando el mapa de
- * tarjetas conservado al borrarla (vigentes y retiradas), con las mismas reglas
- * que `alignReview` sobre una idea viva y sin inferir ninguna forma.
- */
-export function alignDeletedIdeaReview<
-  T extends { ideaId: string; cardId?: string | undefined; form?: Form | undefined },
->(
-  deleted: DeletedIdeaRecord,
-  review: T,
-): { ok: true; review: Omit<T, "form"> & { form: Form } } | { ok: false; reason: string } {
-  if (review.cardId !== undefined) {
-    const activeForm = getOwn(deleted.cards, review.cardId);
-    if (activeForm !== undefined) return { ok: true, review: { ...review, form: activeForm } };
-    const retired = getOwn(deleted.retiredCards, review.cardId);
-    if (retired !== undefined) return { ok: true, review: { ...review, form: retired.form } };
-    return { ok: false, reason: `La tarjeta ${review.cardId} no es de la idea ${review.ideaId}` };
-  }
-  if (!review.form) {
-    return { ok: false, reason: "Indica la tarjeta (cardId) o la forma (form) con la que se preguntó" };
-  }
-  return { ok: true, review: { ...review, form: review.form } };
-}
-
-/**
- * Decide si una idea estaba activa en `atMs` usando su historial de situaciones
- * y el margen de reloj `clockSkewMs` (5 min en sincronización con reloj de
- * dispositivo, 0 en servidor local).
- *
- * Si el historial fue compactado más allá de 90 días o 64 cambios, cualquier
- * fecha anterior a la primera entrada retenida se comprueba ANTES de aplicar el
- * margen de reloj y falla cerrado indicando `reason: "history_compacted"`.
- * Dentro de la ventana retenida, un intervalo activo `[inicio, fin)` admite
- * `atMs` si `atMs >= inicio - clockSkewMs` y (`fin === Infinity` o `atMs < fin + clockSkewMs`),
- * descartando intervalos de duración nula (`fin <= inicio`).
- */
-export function statusDecisionAt(
-  status: IdeaStatus,
-  statusHistory: readonly StatusChange[] | undefined,
-  createdAt: string,
-  atMs: number,
-  clockSkewMs = 0,
-): StatusDecision {
-  const history =
-    statusHistory && statusHistory.length > 0 ? statusHistory : initialStatusHistory(status, createdAt);
-
-  const firstEntry = history[0]!;
-  const firstAtMs = new Date(firstEntry.at).getTime();
-  const createdAtMs = new Date(createdAt).getTime();
-  if (firstAtMs > createdAtMs && atMs < firstAtMs) {
-    return { active: false, reason: "history_compacted", retainedFrom: firstEntry.at };
-  }
-
-  for (let i = 0; i < history.length; i += 1) {
-    const entry = history[i]!;
-    if (entry.status !== "active") continue;
-    const startMs = new Date(entry.at).getTime();
-    const endMs = i + 1 < history.length ? new Date(history[i + 1]!.at).getTime() : Infinity;
-    if (endMs < Infinity && endMs <= startMs) continue;
-    if (atMs >= startMs - clockSkewMs && (endMs === Infinity || atMs < endMs + clockSkewMs)) {
-      return { active: true };
-    }
-  }
-
-  let effective: IdeaStatus | undefined;
-  for (let i = history.length - 1; i >= 0; i -= 1) {
-    if (new Date(history[i]!.at).getTime() <= atMs) {
-      effective = history[i]!.status;
-      break;
-    }
-  }
-  if (effective === "inbox" || effective === "archived") {
-    return { active: false, reason: "status", status: effective };
-  }
-  if (firstEntry.status === "inbox" || firstEntry.status === "archived") {
-    return { active: false, reason: "status", status: firstEntry.status };
-  }
-  return { active: false, reason: "status", status: status === "inbox" ? "inbox" : "archived" };
-}
-
-/**
- * Fallos (`again`) de una idea acumulados hasta `target` inclusive, siguiendo el
- * orden canónico `(reviewedAt, id)`. Garantiza que un reintento devuelva el
- * mismo feedback que correspondía al repaso original.
- */
-export function failuresUpTo(
-  history: readonly Pick<Review, "id" | "grade" | "reviewedAt">[],
-  target: Pick<Review, "id" | "reviewedAt">,
-): number {
-  let count = 0;
-  for (const r of history) {
-    if (r.grade === "again" && compareReviews(r, target) <= 0) count += 1;
-  }
-  return count;
 }
 
 /**
@@ -690,6 +508,7 @@ export function recalculatedFirstDue(
   if (candidate.getTime() >= prevMs) return undefined;
   return candidate.toISOString();
 }
+type Owned = () => Promise<boolean>;
 
 /**
  * Construye un `Store` sobre un documento que se carga y se guarda entero.
@@ -699,21 +518,22 @@ export function recalculatedFirstDue(
  */
 function documentStore(
   load: () => Promise<StoreData>,
-  save: (d: StoreData, ensureLockOwned?: () => Promise<boolean>) => Promise<void>,
+  save: (d: StoreData, owned: Owned) => Promise<void>,
   opts: StoreClockOptions = {},
-  withWriteLock?: <T>(fn: (ensureLockOwned: () => Promise<boolean>) => Promise<T>) => Promise<T>,
+  withWriteLock: <T>(fn: (owned: Owned) => Promise<T>) => Promise<T> = (fn) => fn(async () => true),
 ): Store {
   const now = opts.now ?? (() => new Date());
   let queue: Promise<unknown> = Promise.resolve();
   /** `fn` devuelve `[resultado, cambió]`; solo se guarda si cambió. */
   const runWrite = <T>(fn: (data: StoreData) => [T, boolean]): Promise<T> => {
-    const exec = async (ensureLockOwned?: () => Promise<boolean>) => {
-      const data = await load();
-      const [result, changed] = fn(data);
-      if (changed) await save(data, ensureLockOwned);
-      return result;
-    };
-    const next = queue.then(() => (withWriteLock ? withWriteLock(exec) : exec()));
+    const next = queue.then(() =>
+      withWriteLock(async (owned) => {
+        const data = await load();
+        const [result, changed] = fn(data);
+        if (changed) await save(data, owned);
+        return result;
+      }),
+    );
     queue = next.catch(() => undefined);
     return next;
   };
@@ -728,61 +548,34 @@ function documentStore(
   // Una idea sin estado o sin situación guardada (datos editados a mano) cuenta como nueva y activa.
   const stored = (data: StoreData, idea: Idea, includeRetired = false): StoredIdea => {
     const status = getOwn(data.status, idea.id) ?? "active";
-    const statusHistory = getOwn(data.statusHistory, idea.id);
+    const archived = status === "archived" ? getOwn(data.archived, idea.id) : undefined;
     const firstReviewFrom = getOwn(data.firstReviewFrom, idea.id);
     const retiredCards = includeRetired ? getOwn(data.retiredCards, idea.id) : undefined;
-    const archivedFrom =
-      status === "archived"
-        ? archivedFromOf(status, statusHistory, {
-            hasReviews: hasRecordedArchivedOrigin(statusHistory)
-              ? false
-              : data.reviews.some((r) => r.ideaId === idea.id),
-          })
-        : undefined;
     return {
       idea,
       state: getOwn(data.states, idea.id) ?? newSchedulingState(new Date(idea.createdAt)),
       status,
-      ...(archivedFrom !== undefined ? { archivedFrom } : {}),
-      ...(statusHistory && statusHistory.length > 0 ? { statusHistory } : {}),
+      ...(archived ? { archivedFrom: archived.from, archivedAt: archived.at } : {}),
       ...(firstReviewFrom !== undefined ? { firstReviewFrom } : {}),
       ...(retiredCards && Object.keys(retiredCards).length > 0 ? { retiredCards } : {}),
     };
   };
 
+  /** Cambia la situación de una idea; el origen y la fecha del archivado solo existen mientras está archivada. */
+  const changeStatus = (d: StoreData, id: string, from: IdeaStatus, to: IdeaStatus, atIso: string) => {
+    setOwn(d.status, id, to);
+    if (to === "archived" && from !== "archived") setOwn(d.archived, id, { from, at: new Date(atIso).toISOString() });
+    else if (to !== "archived") deleteOwn(d.archived, id);
+  };
+
   const removeIdeas = (d: StoreData, removedIds: Set<string>, atIso: string) => {
     if (removedIds.size === 0) return;
     const atDate = new Date(atIso);
-    const deletedAtMs = atDate.getTime();
-    const deletedAtIso = atDate.toISOString();
-    for (const idea of d.ideas) {
-      if (!removedIds.has(idea.id)) continue;
-      const currentStatus = getOwn(d.status, idea.id) ?? "active";
-      const currentHistory = getOwn(d.statusHistory, idea.id);
-      const statusHistory =
-        currentHistory && currentHistory.length > 0
-          ? currentHistory
-          : initialStatusHistory(currentStatus, idea.createdAt);
-      const firstReviewFrom = getOwn(d.firstReviewFrom, idea.id);
-      const cards: Record<string, Form> = {};
-      for (const card of idea.cards) setOwn(cards, card.id, card.form);
-      const existingRetired = getOwn(d.retiredCards, idea.id);
-      let retiredCards: Record<string, RetiredCard> | undefined;
-      if (existingRetired) {
-        for (const [cardId, entry] of Object.entries(existingRetired)) {
-          if (deletedAtMs - new Date(entry.retiredAt).getTime() > RETIRED_CARD_TTL_MS) continue;
-          if (!retiredCards) retiredCards = {};
-          setOwn(retiredCards, cardId, entry);
-        }
+    for (const id of removedIds) {
+      setOwn(d.deletedIdeas, id, atDate.toISOString());
+      for (const record of [d.states, d.status, d.archived, d.firstReviewFrom, d.retiredCards]) {
+        deleteOwn(record as Record<string, unknown>, id);
       }
-      setOwn(d.deletedIdeas, idea.id, {
-        deletedAt: deletedAtIso,
-        createdAt: idea.createdAt,
-        statusHistory,
-        ...(firstReviewFrom !== undefined ? { firstReviewFrom } : {}),
-        cards,
-        ...(retiredCards !== undefined ? { retiredCards } : {}),
-      });
     }
     d.ideas = d.ideas
       .filter((i) => !removedIds.has(i.id))
@@ -795,14 +588,42 @@ function documentStore(
             }
           : i,
       );
-    for (const id of removedIds) {
-      deleteOwn(d.states, id);
-      deleteOwn(d.status, id);
-      deleteOwn(d.statusHistory, id);
-      deleteOwn(d.firstReviewFrom, id);
-      deleteOwn(d.retiredCards, id);
-    }
   };
+
+  const setIdeaStatusChecked: Store["setIdeaStatusChecked"] = (ids, status, options) =>
+    runWrite((d) => {
+      const uniqueIds = [...new Set(ids)];
+      const expectedMap = options?.expectedUpdatedAt;
+      if (expectedMap !== undefined) {
+        for (const id of uniqueIds) {
+          if (!Object.hasOwn(expectedMap, id)) {
+            throw new RangeError(`Falta expectedUpdatedAt para la idea ${id}`);
+          }
+        }
+      }
+      const byId = new Map(d.ideas.map((i) => [i.id, i]));
+      const atIso = options?.at ?? now().toISOString();
+      const changed: string[] = [];
+      const stale: string[] = [];
+      for (const id of uniqueIds) {
+        const idea = byId.get(id);
+        if (!idea) continue;
+        const current = getOwn(d.status, id) ?? "active";
+        if (options?.onlyFrom && current !== options.onlyFrom) continue;
+        if (options?.expectedStatus !== undefined && current !== options.expectedStatus) {
+          stale.push(id);
+          continue;
+        }
+        if (expectedMap !== undefined && !matchesExpectedUpdatedAt(idea.updatedAt, expectedMap[id]!)) {
+          stale.push(id);
+          continue;
+        }
+        if (current === status) continue;
+        changeStatus(d, id, current, status, atIso);
+        changed.push(id);
+      }
+      return [{ changed, stale }, changed.length > 0];
+    });
 
   return {
     listNotebooks: () => read((d) => d.notebooks),
@@ -853,7 +674,6 @@ function documentStore(
         const settings = { ...defaultSettings(), ...d.settings };
         const added: StoredIdea[] = [];
         for (const item of items) {
-          const status = item.status ?? "active";
           let state: SchedulingState;
           let firstReviewFrom: string | undefined;
           if (item.deferFirstReview) {
@@ -866,8 +686,7 @@ function documentStore(
           }
           d.ideas.push(item.idea);
           setOwn(d.states, item.idea.id, state);
-          setOwn(d.status, item.idea.id, status);
-          setOwn(d.statusHistory, item.idea.id, initialStatusHistory(status, item.idea.createdAt));
+          setOwn(d.status, item.idea.id, item.status ?? "active");
           if (firstReviewFrom !== undefined) setOwn(d.firstReviewFrom, item.idea.id, firstReviewFrom);
           added.push(stored(d, item.idea));
         }
@@ -911,90 +730,17 @@ function documentStore(
         removeIdeas(d, new Set([id]), options?.at ?? now().toISOString());
         return [true, true];
       }),
-    setIdeaStatusChecked: (ids, status, options) =>
-      runWrite((d) => {
-        const uniqueIds = [...new Set(ids)];
-        const expectedMap = options?.expectedUpdatedAt;
-        if (expectedMap !== undefined) {
-          for (const id of uniqueIds) {
-            if (!Object.hasOwn(expectedMap, id)) {
-              throw new RangeError(`Falta expectedUpdatedAt para la idea ${id}`);
-            }
-          }
-        }
-        const byId = new Map(d.ideas.map((i) => [i.id, i]));
-        const atIso = options?.at ?? now().toISOString();
-        const changed: string[] = [];
-        const stale: string[] = [];
-        for (const id of uniqueIds) {
-          const idea = byId.get(id);
-          if (!idea) continue;
-          const current = getOwn(d.status, id) ?? "active";
-          if (options?.onlyFrom && current !== options.onlyFrom) continue;
-          if (options?.expectedStatus !== undefined && current !== options.expectedStatus) {
-            stale.push(id);
-            continue;
-          }
-          if (expectedMap !== undefined) {
-            if (!matchesExpectedUpdatedAt(idea.updatedAt, expectedMap[id]!)) {
-              stale.push(id);
-              continue;
-            }
-          }
-          if (current === status) continue;
-          const nextHistory = recordStatusChange(getOwn(d.statusHistory, id), status, atIso, {
-            status: current,
-            createdAt: idea.createdAt,
-          });
-          setOwn(d.status, id, status);
-          setOwn(d.statusHistory, id, nextHistory);
-          changed.push(id);
-        }
-        return [{ changed, stale }, changed.length > 0];
-      }),
-    setIdeaStatus: (ids, status, options) =>
-      runWrite((d) => {
-        const byId = new Map(d.ideas.map((i) => [i.id, i]));
-        const atIso = options?.at ?? now().toISOString();
-        const changedIds: string[] = [];
-        for (const id of new Set(ids)) {
-          const idea = byId.get(id);
-          if (!idea) continue;
-          const current = getOwn(d.status, id) ?? "active";
-          if (options?.onlyFrom && current !== options.onlyFrom) continue;
-          if (current === status) continue;
-          const nextHistory = recordStatusChange(getOwn(d.statusHistory, id), status, atIso, {
-            status: current,
-            createdAt: idea.createdAt,
-          });
-          setOwn(d.status, id, status);
-          setOwn(d.statusHistory, id, nextHistory);
-          changedIds.push(id);
-        }
-        return [changedIds, changedIds.length > 0];
-      }),
+    setIdeaStatusChecked,
+    setIdeaStatus: async (ids, status, options) => (await setIdeaStatusChecked(ids, status, options)).changed,
     restoreIdeas: (ids, options) =>
       runWrite((d) => {
-        const byId = new Map(d.ideas.map((i) => [i.id, i]));
+        const known = new Set(d.ideas.map((i) => i.id));
         const atIso = options?.at ?? now().toISOString();
         const restored: { id: string; status: ArchivedFrom }[] = [];
         for (const id of new Set(ids)) {
-          const idea = byId.get(id);
-          if (!idea) continue;
-          const current = getOwn(d.status, id) ?? "active";
-          if (current !== "archived") continue;
-          const history = getOwn(d.statusHistory, id);
-          const target = archivedFromOf(current, history, {
-            hasReviews: hasRecordedArchivedOrigin(history)
-              ? false
-              : d.reviews.some((r) => r.ideaId === id),
-          })!;
-          const nextHistory = recordStatusChange(history, target, atIso, {
-            status: current,
-            createdAt: idea.createdAt,
-          });
-          setOwn(d.status, id, target);
-          setOwn(d.statusHistory, id, nextHistory);
+          if (!known.has(id) || getOwn(d.status, id) !== "archived") continue;
+          const target = getOwn(d.archived, id)?.from ?? "inbox";
+          changeStatus(d, id, "archived", target, atIso);
           restored.push({ id, status: target });
         }
         return [restored, restored.length > 0];
@@ -1003,10 +749,8 @@ function documentStore(
       runWrite<ReviewOutcome>((d) => {
         const nowDate = now();
         const nowMs = nowDate.getTime();
-        const nowIso = nowDate.toISOString();
         const rememberRejection = options?.rememberRejection ?? true;
-        const isBridge = options?.bridge === true;
-        const normalizedAt = normalizeReviewedAt(review.reviewedAt);
+        const reviewedAt = normalizeReviewedAt(review.reviewedAt);
 
         let rejectionMutated = false;
         if (rememberRejection) {
@@ -1022,6 +766,7 @@ function documentStore(
           }
         }
 
+        // Lo idempotente es la escritura: un reintento no guarda nada y su feedback sale del estado actual.
         const existing = d.reviews.find((r) => r.id === review.id);
         if (existing) {
           if (!isSameReviewRetry(existing, review)) {
@@ -1036,31 +781,12 @@ function documentStore(
             ];
           }
           const idea = d.ideas.find((i) => i.id === existing.ideaId);
-          const storedFailures = getOwn(d.reviewFailures, existing.id);
-          const failures =
-            storedFailures ?? failuresUpTo(d.reviews.filter((r) => r.ideaId === existing.ideaId), existing);
-          const wasBridge = getOwn(d.reviewBridges, existing.id) === true;
-          if (!idea) {
-            return [
-              {
-                ok: true,
-                failures,
-                duplicate: true,
-                deleted: true,
-                ...(wasBridge ? { bridge: true } : {}),
-                review: existing,
-              },
-              rejectionMutated,
-            ];
-          }
-          const current = stored(d, idea, false);
           return [
             {
               ok: true,
-              state: current.state,
-              failures,
+              ...(idea ? { state: stored(d, idea).state } : {}),
+              failures: failuresOf(d.reviews, existing.ideaId),
               duplicate: true,
-              ...(wasBridge ? { bridge: true } : {}),
               review: existing,
             },
             rejectionMutated,
@@ -1068,103 +794,22 @@ function documentStore(
         }
 
         const failWith = (outcome: StoreReviewFailure): [ReviewOutcome, boolean] => {
-          if (rememberRejection) {
-            d.rejectedReviews.push({
-              id: review.id,
-              ideaId: review.ideaId,
-              reviewedAt: normalizedAt,
-              outcome,
-              rejectedAt: nowIso,
-            });
-            pruneRejectedReviews(d.rejectedReviews, nowMs);
-            return [outcome, true];
-          }
-          return [outcome, rejectionMutated];
+          if (!rememberRejection) return [outcome, rejectionMutated];
+          d.rejectedReviews.push({ id: review.id, ideaId: review.ideaId, reviewedAt, outcome, rejectedAt: nowDate.toISOString() });
+          pruneRejectedReviews(d.rejectedReviews, nowMs);
+          return [outcome, true];
         };
-
-        const at = new Date(review.reviewedAt);
-        const atMs = at.getTime();
         const idea = d.ideas.find((i) => i.id === review.ideaId);
-        if (!idea) {
-          const deleted = getOwn(d.deletedIdeas, review.ideaId);
-          if (!deleted || atMs >= new Date(deleted.deletedAt).getTime()) {
-            return failWith({ ok: false, reason: "not_found" });
-          }
-          if (atMs < new Date(deleted.createdAt).getTime()) {
-            return failWith({ ok: false, reason: "before_idea" });
-          }
-          const lastStatus = deleted.statusHistory[deleted.statusHistory.length - 1]?.status ?? "archived";
-          const decision = statusDecisionAt(lastStatus, deleted.statusHistory, deleted.createdAt, atMs, 0);
-          if (!decision.active) {
-            return failWith(
-              decision.reason === "history_compacted"
-                ? { ok: false, reason: "history_compacted", retainedFrom: decision.retainedFrom }
-                : { ok: false, reason: "not_active", status: decision.status },
-            );
-          }
-          if (deleted.firstReviewFrom && atMs < new Date(deleted.firstReviewFrom).getTime()) {
-            return failWith({ ok: false, reason: "too_early", firstReviewFrom: deleted.firstReviewFrom });
-          }
-          const alignedDeleted = alignDeletedIdeaReview(deleted, review);
-          if (!alignedDeleted.ok) {
-            return failWith({ ok: false, reason: "card_mismatch", message: alignedDeleted.reason });
-          }
-          const saved: Review = { ...alignedDeleted.review, reviewedAt: normalizedAt };
-          d.reviews.push(saved);
-          const history = d.reviews.filter((r) => r.ideaId === review.ideaId);
-          const failures = failuresUpTo(history, saved);
-          setOwn(d.reviewFailures, saved.id, failures);
-          if (isBridge) setOwn(d.reviewBridges, saved.id, true);
-          return [
-            {
-              ok: true,
-              failures,
-              duplicate: false,
-              deleted: true,
-              ...(isBridge ? { bridge: true } : {}),
-              review: saved,
-            },
-            true,
-          ];
-        }
+        if (!idea) return failWith({ ok: false, reason: "not_found" });
         const current = stored(d, idea, true);
-        if (atMs < new Date(current.idea.createdAt).getTime()) {
-          return failWith({ ok: false, reason: "before_idea" });
-        }
-        const decision = statusDecisionAt(current.status, current.statusHistory, current.idea.createdAt, atMs, 0);
-        if (!decision.active) {
-          return failWith(
-            decision.reason === "history_compacted"
-              ? { ok: false, reason: "history_compacted", retainedFrom: decision.retainedFrom }
-              : { ok: false, reason: "not_active", status: decision.status },
-          );
-        }
-        if (current.firstReviewFrom && atMs < new Date(current.firstReviewFrom).getTime()) {
-          return failWith({ ok: false, reason: "too_early", firstReviewFrom: current.firstReviewFrom });
-        }
-        const aligned = alignReview(current.idea, review, current.retiredCards);
-        if (!aligned.ok) {
-          return failWith({ ok: false, reason: "card_mismatch", message: aligned.reason });
-        }
-        const saved: Review = { ...aligned.review, reviewedAt: normalizedAt };
+        const admitted = admitReview(current, review);
+        if (!admitted.ok) return failWith(admitted);
+        const saved: Review = { ...admitted.review, reviewedAt };
         d.reviews.push(saved);
-        const history = d.reviews.filter((r) => r.ideaId === idea.id);
-        const state = stateAfterReview(scheduler, new Date(idea.createdAt), current.state, saved, () => history);
+        const history = () => d.reviews.filter((r) => r.ideaId === idea.id);
+        const state = stateAfterReview(scheduler, new Date(idea.createdAt), current.state, saved, history);
         setOwn(d.states, idea.id, state);
-        const failures = failuresUpTo(history, saved);
-        setOwn(d.reviewFailures, saved.id, failures);
-        if (isBridge) setOwn(d.reviewBridges, saved.id, true);
-        return [
-          {
-            ok: true,
-            state,
-            failures,
-            duplicate: false,
-            ...(isBridge ? { bridge: true } : {}),
-            review: saved,
-          },
-          true,
-        ];
+        return [{ ok: true, state, failures: failuresOf(d.reviews, idea.id), duplicate: false, review: saved }, true];
       }),
     listReviews: () => read((d) => [...d.reviews].sort(compareReviews)),
     getSettings: () => read((d) => ({ ...defaultSettings(), ...d.settings })),
@@ -1203,83 +848,59 @@ export function memoryStore(initial: StoreData = empty(), opts: StoreClockOption
   );
 }
 
-interface LockMetadata {
-  pid?: number;
-  token?: string;
-  host?: string;
-  createdAt?: number;
-}
-
-interface ValidLockMetadata {
-  pid: number;
-  token: string;
-  host: string;
-  createdAt?: number;
-}
-
-interface LockState {
-  ageMs: number;
-  ino: number;
-  dev: number;
-  meta?: LockMetadata;
-}
-
-type LockClassification =
-  | { kind: "live_local"; pid: number }
-  | { kind: "dead_local"; pid: number }
-  | { kind: "other_host"; host: string }
-  | { kind: "corrupt_abandoned" };
-
-type ReapOutcome = "reaped" | "busy" | "generations_exhausted";
+// Bloqueo entre procesos de una misma máquina para el archivo JSON. El bloqueo
+// `<archivo>.lock` se crea ya escrito (candidato + `link`) con PID, token y
+// fecha. Nunca se quita a un proceso vivo: solo se retira el de un PID muerto,
+// el de contenido no válido y el que lleva el PID de este proceso pero es
+// anterior a su arranque (un contenedor que reinicia con el mismo PID).
 
 const DEFAULT_LOCK_TIMEOUT_MS = 5_000;
 const DEFAULT_LOCK_RETRY_MS = 10;
-const MAX_REAP_GENERATIONS = 16;
-/** Margen sobre `Date.now() - os.uptime() * 1000` para absorber pequeños ajustes de reloj al arrancar. */
-const BOOT_TIME_SLACK_MS = 60_000;
-
-/** Tokens de bloqueos o testigos de limpieza actualmente tomados por este módulo. */
-const activeLocalLockTokens = new Set<string>();
-/** Momento en que arrancó este proceso: lo anterior con su mismo PID es de un proceso que ya no existe. */
+/** Momento en que arrancó este proceso: un bloqueo anterior con su mismo PID es de un proceso que ya no existe. */
 const PROCESS_START_MS = Date.now() - process.uptime() * 1000;
+/** Bloqueos que este módulo tiene o intenta tomar ahora (protegen la regla anterior si el reloj retrocede). */
+const ownTokens = new Set<string>();
 
-/** Arranque de la máquina, o `-Infinity` si no se puede saber (entonces esa regla no retira nada). */
-function machineBootTimeMs(): number {
-  try {
-    const bootMs = Date.now() - uptime() * 1000;
-    return Number.isFinite(bootMs) ? bootMs : Number.NEGATIVE_INFINITY;
-  } catch {
-    return Number.NEGATIVE_INFINITY;
-  }
-}
-
-function hasValidLockMeta(meta: LockMetadata | undefined): meta is ValidLockMetadata {
-  return (
-    meta !== undefined &&
-    typeof meta.host === "string" &&
-    meta.host.length > 0 &&
-    typeof meta.token === "string" &&
-    meta.token.length > 0 &&
-    typeof meta.pid === "number" &&
-    Number.isInteger(meta.pid) &&
-    meta.pid > 0
-  );
+/** Contenido leído de un archivo de bloqueo. */
+export interface LockFile {
+  raw: string;
+  /** Solo si el contenido es válido. */
+  meta?: { pid: number; token: string; createdAt: number };
 }
 
 function isProcessAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
     return true;
   } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    // EPERM indica que el proceso existe pero pertenece a otro usuario; ESRCH indica que murió.
-    return code === "EPERM";
+    // EPERM: el proceso existe pero es de otro usuario.
+    return (err as NodeJS.ErrnoException).code === "EPERM";
   }
 }
 
-function escapeRegExp(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+async function readLock(lockPath: string): Promise<LockFile | null> {
+  let raw: string;
+  try {
+    raw = await readFile(lockPath, "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw err;
+  }
+  try {
+    const { pid, token, createdAt } = JSON.parse(raw) as Record<string, unknown>;
+    if (Number.isInteger(pid) && (pid as number) > 0 && typeof token === "string" && token && Number.isFinite(createdAt)) {
+      return { raw, meta: { pid: pid as number, token, createdAt: createdAt as number } };
+    }
+  } catch {
+    // Contenido no válido: abandonado.
+  }
+  return { raw };
+}
+
+function isAbandoned({ meta }: LockFile): boolean {
+  if (!meta) return true;
+  if (meta.pid === process.pid) return meta.createdAt < PROCESS_START_MS && !ownTokens.has(meta.token);
+  return !isProcessAlive(meta.pid);
 }
 
 /**
@@ -1308,314 +929,89 @@ export async function linkLockFile(
   }
 }
 
-async function createFileAtomically(targetPath: string, candPath: string, payload: string): Promise<boolean> {
-  let fh;
+/**
+ * Retira un bloqueo abandonado sin quitárselo a quien lo haya tomado entre
+ * medias: lo aparta con `rename` y solo lo borra si es el que se vio; si es
+ * otro, lo devuelve a su sitio (si ya hay uno nuevo, el dueño del apartado lo
+ * notará al comprobar la propiedad antes de guardar). Exportada para pruebas.
+ */
+export async function reapLock(lockPath: string, seen: LockFile): Promise<void> {
+  const aside = `${lockPath}.${process.pid}.${randomUUID()}.reap`;
   try {
-    fh = await open(candPath, "wx");
-    await fh.writeFile(payload, "utf8");
-    await fh.close();
-    fh = undefined;
-    return await linkLockFile(candPath, targetPath);
-  } finally {
-    if (fh) await fh.close().catch(() => undefined);
-    await unlink(candPath).catch(() => undefined);
-  }
-}
-
-/** Sincroniza el directorio padre tras `rename` (mejor esfuerzo: nunca marca la escritura como fallida). */
-async function syncDirectoryBestEffort(dir: string): Promise<void> {
-  let dirFh;
-  try {
-    dirFh = await open(dir, "r");
-    await dirFh.sync();
-  } catch {
-    // Algunos sistemas de archivos o plataformas no permiten sincronizar directorios; el rename ya está confirmado.
-  } finally {
-    if (dirFh) await dirFh.close().catch(() => undefined);
-  }
-}
-
-async function readLockState(lockPath: string): Promise<LockState | null> {
-  try {
-    const [st, raw] = await Promise.all([stat(lockPath), readFile(lockPath, "utf8")]);
-    const nowMs = Date.now();
-    const mtimeAge = Math.max(0, nowMs - st.mtimeMs);
-    if (!raw.trim()) return { ageMs: mtimeAge, ino: st.ino, dev: st.dev };
-    try {
-      const parsed = JSON.parse(raw) as unknown;
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-        return { ageMs: mtimeAge, ino: st.ino, dev: st.dev };
-      }
-      const meta = parsed as LockMetadata;
-      const refMs = typeof meta.createdAt === "number" ? Math.max(st.mtimeMs, meta.createdAt) : st.mtimeMs;
-      return { ageMs: Math.max(0, nowMs - refMs), ino: st.ino, dev: st.dev, meta };
-    } catch {
-      return { ageMs: mtimeAge, ino: st.ino, dev: st.dev };
-    }
+    await rename(lockPath, aside);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return;
     throw err;
   }
+  const taken = await readLock(aside);
+  const same = seen.meta ? taken?.meta?.token === seen.meta.token : taken !== null && !taken.meta && taken.raw === seen.raw;
+  if (!same) await link(aside, lockPath).catch(() => undefined);
+  await unlink(aside).catch(() => undefined);
 }
 
-/**
- * Clasifica un bloqueo existente:
- * - Un bloqueo con contenido inválido o incompleto (p. ej. `{}` o vacío) se trata como abandonado.
- * - Un bloqueo de otra máquina NUNCA se roba automáticamente.
- * - Un bloqueo local creado antes del arranque de la máquina, o con el PID de este proceso
- *   pero creado antes de que este proceso arrancara (PID reutilizado), o con un PID muerto,
- *   está abandonado.
- * - Un bloqueo con el PID de este proceso creado después de su arranque es de otro hilo o de otra
- *   copia de este paquete en el mismo proceso: está vivo y se espera, como el de cualquier proceso.
- * - Un bloqueo de otro proceso local vivo creado en este arranque NUNCA se roba por antigüedad.
- */
-function classifyLock(state: LockState, currentHost: string, bootTimeMs: number): LockClassification {
-  const meta = state.meta;
-  if (!hasValidLockMeta(meta)) {
-    return { kind: "corrupt_abandoned" };
-  }
-  if (meta.host !== currentHost) {
-    return { kind: "other_host", host: meta.host };
-  }
-  if (
-    typeof meta.createdAt === "number" &&
-    Number.isFinite(meta.createdAt) &&
-    meta.createdAt < bootTimeMs - BOOT_TIME_SLACK_MS
-  ) {
-    return { kind: "dead_local", pid: meta.pid };
-  }
-  if (
-    meta.pid === process.pid &&
-    !activeLocalLockTokens.has(meta.token) &&
-    typeof meta.createdAt === "number" &&
-    Number.isFinite(meta.createdAt) &&
-    meta.createdAt < PROCESS_START_MS
-  ) {
-    return { kind: "dead_local", pid: meta.pid };
-  }
-  if (isProcessAlive(meta.pid)) {
-    return { kind: "live_local", pid: meta.pid };
-  }
-  return { kind: "dead_local", pid: meta.pid };
-}
-
-/**
- * Retira un bloqueo abandonado sin carreras entre 3 procesos: cada limpieza
- * usa generaciones numeradas por bloqueo objetivo (`<lock>.reap.<objetivo>.<gen>`),
- * nunca borra el testigo de otro limpiador vivo y solo avanza de generación si
- * comprueba que el limpiador anterior ya murió.
- */
-async function tryReapAbandonedLock(
-  lockPath: string,
-  observed: LockState,
-  currentHost: string,
-  bootTimeMs: number,
-): Promise<ReapOutcome> {
-  const observedMeta = hasValidLockMeta(observed.meta) ? observed.meta : undefined;
-  const token = observedMeta?.token;
-  const targetId =
-    token !== undefined && /^[a-zA-Z0-9_-]{1,80}$/.test(token)
-      ? token
-      : `corrupt-${Math.trunc(observed.dev)}-${Math.trunc(observed.ino)}`;
-
-  for (let gen = 0; gen < MAX_REAP_GENERATIONS; gen += 1) {
-    const reapPath = `${lockPath}.reap.${targetId}.${gen}`;
-    const reapToken = randomUUID();
-    const reapCand = `${lockPath}.${process.pid}.${reapToken}.cand`;
-    activeLocalLockTokens.add(reapToken);
-    let created = false;
-    try {
-      created = await createFileAtomically(
-        reapPath,
-        reapCand,
-        JSON.stringify({ pid: process.pid, token: reapToken, host: currentHost, createdAt: Date.now() }),
-      );
-      if (!created) {
-        activeLocalLockTokens.delete(reapToken);
-        const reapState = await readLockState(reapPath);
-        if (!reapState) return "busy";
-        const reapKind = classifyLock(reapState, currentHost, bootTimeMs);
-        if (reapKind.kind === "dead_local" || reapKind.kind === "corrupt_abandoned") {
-          // El limpiador de esta generación murió (o dejó basura): probamos la siguiente generación sin borrar su testigo.
-          continue;
-        }
-        // Hay otro limpiador vivo ocupándose del mismo bloqueo: esperamos.
-        return "busy";
-      }
-
-      const latest = await readLockState(lockPath);
-      if (!latest) return "reaped";
-      const sameLock =
-        observedMeta !== undefined
-          ? hasValidLockMeta(latest.meta) && latest.meta.token === token
-          : latest.ino === observed.ino && latest.dev === observed.dev && !hasValidLockMeta(latest.meta);
-      const latestKind = classifyLock(latest, currentHost, bootTimeMs);
-      if (sameLock && (latestKind.kind === "dead_local" || latestKind.kind === "corrupt_abandoned")) {
-        await unlink(lockPath).catch((err: NodeJS.ErrnoException) => {
-          if (err.code !== "ENOENT") throw err;
-        });
-        return "reaped";
-      }
-      return "busy";
-    } finally {
-      if (created) {
-        const own = await readLockState(reapPath).catch(() => null);
-        if (own?.meta?.token === reapToken) {
-          await unlink(reapPath).catch(() => undefined);
-        }
-      }
-      activeLocalLockTokens.delete(reapToken);
-    }
-  }
-  return "generations_exhausted";
-}
-
-/** Limpia temporales y testigos huérfanos dejados por procesos locales ya muertos. */
-async function cleanupOrphanArtifacts(dataPath: string, currentHost: string, bootTimeMs: number): Promise<void> {
+/** Borra los temporales (`.tmp`, `.cand`, `.reap`) que dejaron procesos ya muertos. */
+async function removeOrphans(dataPath: string): Promise<void> {
   const dir = dirname(dataPath);
-  const base = basename(dataPath);
-  const escaped = escapeRegExp(base);
-  const tmpPattern = new RegExp(`^${escaped}\\.(\\d+)\\.[a-zA-Z0-9-]+\\.tmp$`);
-  const candPattern = new RegExp(`^${escaped}\\.lock\\.(\\d+)\\.[a-zA-Z0-9-]+\\.cand$`);
-  const reapPrefix = `${base}.lock.reap.`;
-
-  let entries: string[];
-  try {
-    entries = await readdir(dir);
-  } catch {
-    return;
-  }
-  for (const name of entries) {
-    const tmpMatch = tmpPattern.exec(name);
-    if (tmpMatch) {
-      const pid = Number(tmpMatch[1]);
-      if (!isProcessAlive(pid)) await unlink(join(dir, name)).catch(() => undefined);
-      continue;
-    }
-    const candMatch = candPattern.exec(name);
-    if (candMatch) {
-      const pid = Number(candMatch[1]);
-      if (!isProcessAlive(pid)) await unlink(join(dir, name)).catch(() => undefined);
-      continue;
-    }
-    if (name.startsWith(reapPrefix)) {
-      const fullPath = join(dir, name);
-      const state = await readLockState(fullPath).catch(() => null);
-      if (!state) continue;
-      const kind = classifyLock(state, currentHost, bootTimeMs);
-      if (kind.kind === "dead_local" || kind.kind === "corrupt_abandoned") {
-        await unlink(fullPath).catch(() => undefined);
-      }
-    }
+  const prefix = `${basename(dataPath)}.`;
+  for (const name of await readdir(dir).catch(() => [] as string[])) {
+    const pid = name.startsWith(prefix) ? /\.(\d+)\.[\w-]+\.(?:tmp|cand|reap)$/.exec(name)?.[1] : undefined;
+    if (pid && !isProcessAlive(Number(pid))) await unlink(join(dir, name)).catch(() => undefined);
   }
 }
-
-const waitMs = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 async function withFileLock<T>(
   dataPath: string,
-  fn: (ensureLockOwned: () => Promise<boolean>) => Promise<T>,
-  opts: { lockTimeoutMs: number; lockRetryMs: number },
+  fn: (owned: Owned) => Promise<T>,
+  { lockTimeoutMs, lockRetryMs }: { lockTimeoutMs: number; lockRetryMs: number },
 ): Promise<T> {
   const lockPath = `${dataPath}.lock`;
-  const currentHost = hostname();
-  const bootTimeMs = machineBootTimeMs();
   const token = randomUUID();
-  const deadline = Date.now() + opts.lockTimeoutMs;
-  let attempt = 0;
-  let lastClass: LockClassification | undefined;
-
+  const cand = `${lockPath}.${process.pid}.${token}.cand`;
+  const deadline = Date.now() + lockTimeoutMs;
+  const owned: Owned = async () => (await readLock(lockPath))?.meta?.token === token;
   await mkdir(dirname(lockPath), { recursive: true });
-
-  let acquired = false;
-  while (true) {
-    const candPath = `${lockPath}.${process.pid}.${token}.cand`;
-    activeLocalLockTokens.add(token);
-    try {
-      acquired = await createFileAtomically(
-        lockPath,
-        candPath,
-        JSON.stringify({ pid: process.pid, token, host: currentHost, createdAt: Date.now() }),
-      );
-    } catch (err) {
-      activeLocalLockTokens.delete(token);
-      throw err;
-    }
-    if (acquired) break;
-    activeLocalLockTokens.delete(token);
-
-    const state = await readLockState(lockPath);
-    if (!state) continue;
-    const classification = classifyLock(state, currentHost, bootTimeMs);
-    lastClass = classification;
-
-    if (classification.kind === "dead_local" || classification.kind === "corrupt_abandoned") {
-      const reapOutcome = await tryReapAbandonedLock(lockPath, state, currentHost, bootTimeMs);
-      if (reapOutcome === "reaped") continue;
-      if (reapOutcome === "generations_exhausted") {
-        throw new Error(
-          `No se pudo retirar el bloqueo abandonado ${lockPath} tras agotar ${MAX_REAP_GENERATIONS} intentos de limpieza. Para desbloquearlo, para todos los servidores de Mnemia que usen ${dataPath} y borra ${lockPath} (y los archivos ${lockPath}.reap.*).`,
-        );
-      }
-    }
-
-    const remainingMs = deadline - Date.now();
-    if (remainingMs <= 0) {
-      if (lastClass?.kind === "other_host") {
-        throw new Error(
-          `No se pudo obtener el bloqueo ${lockPath} en ${opts.lockTimeoutMs} ms: figura en uso desde otra máquina (${lastClass.host}; esta es ${currentHost}). El almacenamiento en JSON solo admite acceso local en una misma máquina; si no hay otro equipo usándolo (p. ej. si cambió el nombre del equipo en la red), para todos los servidores de Mnemia que usen ${dataPath} y borra ${lockPath}.`,
-        );
-      }
-      if (lastClass?.kind === "live_local") {
-        throw new Error(
-          `No se pudo obtener el bloqueo ${lockPath} en ${opts.lockTimeoutMs} ms: el proceso local (PID ${lastClass.pid}${lastClass.pid === process.pid ? ", este mismo proceso: otro hilo u otra copia del almacén" : ""}) sigue activo y mantiene el archivo ocupado. Si confirmas que ya no hay ningún servidor de Mnemia escribiendo, para los servidores que usen ${dataPath} y borra ${lockPath}.`,
-        );
-      }
-      throw new Error(
-        `No se pudo obtener el bloqueo ${lockPath} en ${opts.lockTimeoutMs} ms: otro proceso mantiene el archivo ocupado. Si el bloqueo quedó colgado, para los servidores de Mnemia que usen ${dataPath} y borra ${lockPath}.`,
-      );
-    }
-    const base = Math.min(50, opts.lockRetryMs * (1 + Math.min(attempt, 4)));
-    const delay = Math.min(remainingMs, Math.max(1, Math.round(base * (0.5 + Math.random()))));
-    attempt += 1;
-    await waitMs(delay);
-  }
-
-  const ensureLockOwned = async (): Promise<boolean> => {
-    const state = await readLockState(lockPath);
-    return (
-      state?.meta?.token === token &&
-      state.meta.pid === process.pid &&
-      state.meta.host === currentHost
-    );
-  };
-
+  ownTokens.add(token);
   try {
-    await cleanupOrphanArtifacts(dataPath, currentHost, bootTimeMs);
-    return await fn(ensureLockOwned);
-  } finally {
-    try {
-      if (await ensureLockOwned()) await unlink(lockPath);
-    } catch {
-      // Si el bloqueo ya no existe o ya pertenece a otro proceso, no lo borramos.
-    } finally {
-      activeLocalLockTokens.delete(token);
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await writeFile(cand, JSON.stringify({ pid: process.pid, token, createdAt: Date.now() }), { flag: "wx" });
+        if (await linkLockFile(cand, lockPath)) break;
+      } finally {
+        await unlink(cand).catch(() => undefined);
+      }
+      const seen = await readLock(lockPath);
+      if (!seen) continue;
+      if (isAbandoned(seen)) {
+        await reapLock(lockPath, seen);
+        continue;
+      }
+      if (Date.now() >= deadline) {
+        throw new Error(
+          `No se pudo obtener el bloqueo ${lockPath} en ${lockTimeoutMs} ms: lo tiene el proceso con PID ${seen.meta!.pid}, que sigue vivo. Si no hay ningún servidor de Mnemia escribiendo (o ese PID es ya de otro programa), para los servidores de Mnemia que usen ${dataPath} y borra ${lockPath}.`,
+        );
+      }
+      const delay = Math.min(50, lockRetryMs * (1 + Math.min(attempt, 4))) * (0.5 + Math.random());
+      await new Promise((resolve) => setTimeout(resolve, Math.min(delay, deadline - Date.now())));
     }
+    try {
+      await removeOrphans(dataPath);
+      return await fn(owned);
+    } finally {
+      if (await owned().catch(() => false)) await unlink(lockPath).catch(() => undefined);
+    }
+  } finally {
+    ownTokens.delete(token);
   }
 }
 
 /**
- * Guarda todo en un JSON local con coordinación entre procesos en la misma máquina:
- * - Cada escritura toma un bloqueo exclusivo atómico (`<path>.lock` mediante enlace
- *   duro, que nunca se roba a otro proceso local vivo de este arranque ni a otra
- *   máquina, retira bloqueos de PIDs muertos, anteriores al arranque, con el propio
- *   PID no reconocido o con contenido inválido, y limpia temporales huérfanos), vuelve
- *   a leer el archivo dentro del bloqueo, escribe a un temporal único con `fsync`,
- *   verifica propiedad del bloqueo antes del `rename`, sustituye el destino y
- *   sincroniza el directorio padre como mejor esfuerzo.
- * - Cada lectura lee del disco directamente, para ver al instante lo que otro
- *   proceso haya escrito.
- * - Requiere un sistema de archivos local con enlaces duros (no admite NFS, SMB, exFAT ni FAT).
+ * Guarda todo en un JSON local. Varios procesos de la misma máquina (por
+ * ejemplo Claude Desktop y Claude Code con la ruta por defecto) pueden usarlo a
+ * la vez sin perder escrituras confirmadas: cada escritura toma el bloqueo,
+ * relee el archivo dentro de él, escribe a un temporal propio con `fsync`,
+ * comprueba que el bloqueo sigue siendo suyo y lo sustituye con `rename`. Cada
+ * lectura lee del disco. Requiere un sistema de archivos local con enlaces
+ * duros (no NFS, SMB, exFAT ni FAT).
  */
 export function jsonFileStore(path: string, opts: JsonFileStoreOptions = {}): Store {
   const lockOpts = {
@@ -1658,29 +1054,24 @@ export function jsonFileStore(path: string, opts: JsonFileStoreOptions = {}): St
       }
       return { ...empty(), ...saved, settings: { ...defaultSettings(), ...saved.settings } };
     },
-    async (data, ensureLockOwned) => {
-      await mkdir(dirname(path), { recursive: true });
+    async (data, owned) => {
       const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`;
-      let fh;
       try {
-        fh = await open(tmp, "wx");
-        await fh.writeFile(JSON.stringify(data, null, 2), "utf8");
-        await fh.sync();
-        await fh.close();
-        fh = undefined;
-        if (ensureLockOwned && !(await ensureLockOwned())) {
-          throw new Error(
-            `Se perdió el bloqueo ${path}.lock antes de confirmar el guardado: no se sobrescribió ${path}.`,
-          );
+        const fh = await open(tmp, "wx");
+        try {
+          await fh.writeFile(JSON.stringify(data, null, 2), "utf8");
+          await fh.sync();
+        } finally {
+          await fh.close();
+        }
+        if (!(await owned())) {
+          throw new Error(`Se perdió el bloqueo ${path}.lock antes de guardar: no se sobrescribió ${path}.`);
         }
         await rename(tmp, path);
       } catch (err) {
-        if (fh) await fh.close().catch(() => undefined);
         await unlink(tmp).catch(() => undefined);
         throw err;
       }
-      // El rename ya confirmó el archivo; sincronizar el directorio es mejor esfuerzo.
-      await syncDirectoryBestEffort(dirname(path));
     },
     opts,
     (fn) => withFileLock(path, fn, lockOpts),

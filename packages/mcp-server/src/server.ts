@@ -715,9 +715,11 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       title: "Registrar repaso",
       description:
         "Registra cómo le fue a la persona con una idea activa y la reprograma con FSRS. La calificación la decide la persona. " +
+        "Una idea en la bandeja, archivada o borrada no admite repasos. " +
         "Acepta un `reviewId` opcional para reintentos: debe ser un identificador único por repaso (por ejemplo un UUID), nunca un contador como r1 o r2. " +
-        "Repetir el mismo repaso (mismo `reviewId`, misma idea, misma tarjeta o forma y misma calificación) devuelve éxito con `duplicate: true`, el `reviewedAt` y el `feedback` originales sin volver a programar; " +
-        "si ya se usó para otro repaso distinto falla y hay que usar uno nuevo. Un fallo previo (por ejemplo, idea en bandeja, archivada o temprana) no queda bloqueado si después cambia la situación o llega la fecha. " +
+        "Repetir el mismo repaso (mismo `reviewId`, misma idea, misma tarjeta o forma y misma calificación) no guarda nada y devuelve `duplicate: true` con el `reviewedAt` original; " +
+        "el `feedback` de esa respuesta se calcula con el estado de la idea en ese momento y con el `bridge` que traiga la llamada. " +
+        "Si el `reviewId` ya se usó para otro repaso distinto falla y hay que usar uno nuevo. Un fallo previo (por ejemplo, idea en bandeja, archivada o temprana) no queda bloqueado si después cambia la situación o llega la fecha. " +
         "Si pasas `queue`, primero se reconcilia con las ideas que siguen activas (quitando las archivadas, borradas o devueltas a bandeja y avisando en `removedFromQueue`), su cabeza debe coincidir con `ideaId` y devuelve la cola actualizada y la siguiente idea. " +
         "Cuando respondes a la tarjeta puente ofrecida al final de una sesión ligera, pasa `bridge: true` (y `pace: \"deep\"` o sin `pace`, nunca `pace: \"light\"`, y sin `queue`): es un solo repaso, `repeatInSession` es siempre `false` y la sesión termina (`sessionFinished: true`), también con `again`. " +
         "Devuelve `feedback` para guiar lo que sigue: si `showExplanation` es true muestra la explicación; si `repeatInSession` " +
@@ -816,7 +818,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         reviewedAt: now().toISOString(),
         ...(confidence !== undefined ? { confidence } : {}),
       };
-      const outcome = await store.review(review, { rememberRejection: false, bridge: isBridge });
+      const outcome = await store.review(review, { rememberRejection: false });
       if (!outcome.ok) {
         if (
           activeQueue !== undefined &&
@@ -841,11 +843,6 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         if (outcome.reason === "before_idea") {
           return fail(`La fecha del repaso es anterior a la creación de la idea ${ideaId}.`);
         }
-        if (outcome.reason === "history_compacted") {
-          return fail(
-            `No se puede comprobar si la idea ${ideaId} estaba activa en esa fecha: el historial de situaciones conservado empieza en ${outcome.retainedFrom}.`,
-          );
-        }
         if (outcome.reason === "not_active") {
           return fail(
             outcome.status === "inbox"
@@ -864,10 +861,9 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         );
       }
       const effectiveGrade = outcome.review.grade;
-      const effectiveBridge = outcome.duplicate ? outcome.bridge === true : isBridge;
       let nextQueue: ReviewQueue | undefined;
       let feedback = lightFeedback(effectiveGrade, outcome.failures);
-      if (effectiveBridge) {
+      if (isBridge) {
         feedback = { ...feedback, repeatInSession: false };
       } else if (activeQueue !== undefined) {
         if (isRetryOfRemoved && queue !== undefined && currentIdeaId(queue) === ideaId) {
@@ -880,24 +876,22 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
           feedback = answered.feedback;
         }
       }
-      const explanation =
-        feedback.showExplanation && !outcome.deleted
-          ? ideasById !== undefined
-            ? ideasById.get(ideaId)?.idea.explanation
-            : (await store.getIdea(ideaId))?.idea.explanation
-          : undefined;
+      const explanation = feedback.showExplanation
+        ? ideasById !== undefined
+          ? ideasById.get(ideaId)?.idea.explanation
+          : (await store.getIdea(ideaId))?.idea.explanation
+        : undefined;
       return json({
         ideaId,
         reviewId: outcome.review.id,
         reviewedAt: outcome.review.reviewedAt,
         ...(outcome.duplicate ? { duplicate: true } : {}),
-        ...(outcome.deleted ? { deleted: true } : {}),
         ...(outcome.state ? { nextDue: outcome.state.due, phase: outcome.state.phase } : {}),
         feedback,
         ...(explanation ? { explanation } : {}),
         ...(feedback.repeatInSession ? { repeatGap: REPEAT_GAP } : {}),
         ...(removedFromQueue.length > 0 ? { removedFromQueue } : {}),
-        ...(effectiveBridge
+        ...(isBridge
           ? {
               ...(queue ? { queue } : {}),
               nextIdeaId: null,
