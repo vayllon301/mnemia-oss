@@ -67,6 +67,27 @@ describe("cola de sesión con reaprendizaje", () => {
     expect(withHistory.queue.pending).toEqual(["b", "a", "c"]);
   });
 
+  it("si quedan menos ideas que el hueco vuelve al final, y si no queda otra se repite enseguida", () => {
+    expect(answerCurrent(createQueue(["a", "b"]), "a", "again").queue.pending).toEqual(["b", "a"]);
+    const alone = answerCurrent(createQueue(["a"]), "a", "again").queue;
+    expect(alone.pending).toEqual(["a"]);
+    expect(isFinished(answerCurrent(alone, "a", "good").queue)).toBe(true);
+  });
+
+  it("cuenta bien los fallos de ideas cuyo id coincide con algo propio de los objetos", () => {
+    for (const id of ["constructor", "__proto__", "toString"]) {
+      let q = createQueue([id, "b"]);
+      expect(answerCurrent(q, id, "good").feedback.askWhy).toBe(false);
+      q = answerCurrent(q, id, "again").queue;
+      q = answerCurrent(q, "b", "good").queue;
+      // La cola se guarda y se retoma sin perder la cuenta.
+      q = JSON.parse(JSON.stringify(q));
+      const second = answerCurrent(q, id, "again");
+      expect(second.feedback.askWhy).toBe(true);
+      expect(Object.entries(second.queue.failures)).toEqual([[id, 2]]);
+    }
+  });
+
   it("rechaza responder una idea que no toca", () => {
     const q = createQueue(["a", "b"]);
     expect(currentIdeaId(q)).toBe("a");
@@ -108,6 +129,22 @@ describe("sesión corta", () => {
     expect(ids({ interleave: false, retrievability: scheduler.retrievability })).toEqual(["débil", "fuerte", "nueva"]);
     // Con retraso, lo que no cabe es lo que mejor se recuerda.
     expect(ids({ limit: 1, retrievability: scheduler.retrievability })).toEqual(["débil"]);
+    // Lo fallado hace menos de un día no pasa por bien recordado: va antes que lo asentado.
+    const yesterday = new Date("2026-12-06T14:00:00.000Z");
+    const failed = scheduler.review(newSchedulingState(yesterday), "again", yesterday);
+    expect(new Date(failed.due).getTime()).toBeLessThan(now.getTime());
+    const lastWeek = new Date("2026-12-01T09:00:00.000Z");
+    const settled = { ...scheduler.review(newSchedulingState(lastWeek), "easy", lastWeek), due: failed.due };
+    expect(scheduler.retrievability(failed, now)).toBeLessThan(scheduler.retrievability(settled, now));
+    expect(scheduler.retrievability(failed, now)).toBeLessThan(1);
+    expect(scheduler.retrievability(failed, yesterday)).toBe(1);
+    expect(scheduler.retrievability(newSchedulingState(now), now)).toBe(0);
+    const backlog = [{ idea: idea("asentada"), state: settled }, { idea: idea("fallada ayer"), state: failed }];
+    expect(buildSession(backlog, now, { limit: 1, retrievability: scheduler.retrievability })[0]?.idea.id).toBe("fallada ayer");
+    // Cada entrada cuenta, aunque dos sean el mismo objeto.
+    const twice = [items[0]!, items[0]!];
+    expect(buildSession(twice, now, { retrievability: scheduler.retrievability })).toHaveLength(2);
+    expect(buildSession(twice, now)).toHaveLength(2);
   });
 });
 
@@ -127,6 +164,9 @@ describe("racha tolerante", () => {
     expect(streak([...day(5), ...day(6), ...day(7)], now, { timeZone })).toMatchObject({ days: 3, todayDone: true });
     expect(streak([], now, { timeZone })).toEqual({ days: 0, todayDone: false, remainingToday: 5, freezes: 0 });
     expect(streak([...day(6, 2)], now, { timeZone, minReviews: 2 }).days).toBe(1);
+    // Un repaso fechado después de ahora no cuenta, aunque caiga en el día de hoy.
+    const soon = { reviewedAt: new Date(now.getTime() + 1000).toISOString() };
+    expect(streak([...day(7, 4), soon], now, { timeZone })).toMatchObject({ todayDone: false, remainingToday: 1 });
   });
 
   it("un día sin repasar rompe la racha si no hay protección", () => {
@@ -145,6 +185,13 @@ describe("racha tolerante", () => {
     // La protección cubre ayer, y hoy sigue pendiente.
     expect(streak(week, new Date("2026-12-01T09:00:00.000Z"), { timeZone })).toMatchObject({ days: 7, freezes: 0, todayDone: false });
     expect(streak(week, new Date("2026-11-30T09:00:00.000Z"), { timeZone })).toMatchObject({ days: 7, freezes: 1 });
+    // La protección se gana el mismo día en que se completa el séptimo, no a medianoche.
+    expect(streak(week, new Date("2026-11-29T12:00:00.000Z"), { timeZone })).toEqual({
+      days: 7,
+      todayDone: true,
+      remainingToday: 0,
+      freezes: 1,
+    });
   });
 
   it("el día lo decide la zona horaria de la persona, también con cambio de hora", () => {
@@ -155,6 +202,18 @@ describe("racha tolerante", () => {
     // El 25 de octubre de 2026 Madrid tiene 25 horas: los días siguen siendo consecutivos.
     const october = [24, 25, 26].flatMap((d) => day(d, 5, 10));
     expect(streak(october, new Date("2026-10-27T09:00:00.000Z"), { timeZone }).days).toBe(3);
+    // Ese día de 25 horas va de las 22:00 UTC del 24 a las 23:00 UTC del 25: sus dos extremos son el mismo día.
+    const longDay = [
+      ...Array.from({ length: 3 }, () => ({ reviewedAt: "2026-10-24T22:30:00.000Z" })),
+      ...Array.from({ length: 2 }, () => ({ reviewedAt: "2026-10-25T22:30:00.000Z" })),
+    ];
+    expect(streak(longDay, new Date("2026-10-25T22:45:00.000Z"), { timeZone })).toMatchObject({ days: 1, todayDone: true });
+    expect(streak(longDay, new Date("2026-10-25T22:45:00.000Z"), { timeZone: "UTC" }).todayDone).toBe(false);
+    // El 29 de marzo empieza el horario de verano: a las 22:10 UTC en Madrid ya es día 30 (con UTC+1 fijo sería 29).
+    const spring = Array.from({ length: 5 }, () => ({ reviewedAt: "2026-03-29T22:10:00.000Z" }));
+    expect(streak(spring, new Date("2026-03-30T10:00:00.000Z"), { timeZone }).todayDone).toBe(true);
+    expect(streak(spring, new Date("2026-03-30T10:00:00.000Z"), { timeZone: "Etc/GMT-1" }).todayDone).toBe(false);
+    expect(() => streak([], now, { timeZone: "Marte/Olimpo" })).toThrow(RangeError);
     // Un repaso con fecha futura no cuenta.
     expect(streak([...day(6), ...day(8)], now, { timeZone }).days).toBe(1);
   });

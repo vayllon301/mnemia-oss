@@ -70,13 +70,12 @@ export function buildSession(
 ): ScheduledIdea[] {
   const t = now.getTime();
   const dueAt = (i: ScheduledIdea) => new Date(i.state.due).getTime();
-  const key = new Map(
-    items
-      .filter((i) => i.state.phase !== "new" && dueAt(i) <= t)
-      .map((i) => [i, retrievability ? retrievability(i.state, now) : dueAt(i)] as const),
-  );
   // A igual probabilidad de recuerdo, lo más atrasado primero.
-  const due = [...key.keys()].sort((a, b) => key.get(a)! - key.get(b)! || dueAt(a) - dueAt(b));
+  const due = items
+    .filter((i) => i.state.phase !== "new" && dueAt(i) <= t)
+    .map((item) => ({ item, key: retrievability ? retrievability(item.state, now) : dueAt(item) }))
+    .sort((a, b) => a.key - b.key || dueAt(a.item) - dueAt(b.item))
+    .map(({ item }) => item);
   const fresh = items.filter((i) => i.state.phase === "new" && dueAt(i) <= t).slice(0, newLimit);
   const pickedDue = due.slice(0, limit);
   const pickedFresh = fresh.slice(0, limit - pickedDue.length);

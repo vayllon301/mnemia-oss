@@ -100,10 +100,16 @@ export function createScheduler(options: SchedulerOptions = {}) {
     review(state: SchedulingState, grade: Grade, now: Date = new Date()): SchedulingState {
       return fromFsrs(engine.next(toFsrs(state, now), now, gradeToRating[grade]).card);
     },
-    /** Probabilidad estimada de recordar la idea ahora mismo (0–1). */
+    /**
+     * Probabilidad estimada de recordar la idea ahora mismo (0–1): la curva de
+     * olvido de FSRS con el tiempo exacto desde el último repaso. La función
+     * equivalente de ts-fsrs cuenta días enteros, así que da 1 a todo lo
+     * repasado en las últimas 24 horas, también a lo recién fallado.
+     */
     retrievability(state: SchedulingState, now: Date = new Date()): number {
-      if (state.phase === "new") return 0;
-      return engine.get_retrievability(toFsrs(state, now), now, false);
+      if (state.phase === "new" || !state.lastReview) return 0;
+      const days = Math.max(0, now.getTime() - new Date(state.lastReview).getTime()) / 86_400_000;
+      return engine.forgetting_curve(days, state.stability);
     },
     /** Próxima fecha para cada respuesta posible, para mostrarla en los botones. */
     preview(state: SchedulingState, now: Date = new Date()): Record<Grade, string> {
