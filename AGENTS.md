@@ -16,8 +16,12 @@ cada una, y el planificador decide cuándo repasarlas.
 
 - FSRS sin modificar, retención objetivo 0,90. La capa de aprendizaje solo
   entrega una nota por repaso; nunca toca intervalos.
-- Nivel Ligero por defecto: revelar y marcar Fallé / Dudé / La sabía
-  (Again / Hard / Good). Sesiones de 15 tarjetas.
+- Se programa por idea, no por tarjeta: cada repaso pregunta la idea en una
+  forma (recordar, explicar, aplicar, conectar, contar).
+- Dos ritmos de sesión sobre el mismo estado FSRS. Ligero: respuesta mental y
+  dos botones, *otra vez* (`again`) y *bien* (`good`), con acceso a *difícil*
+  y *fácil*; tope corto. Profundo: formas progresivas, respuesta activa y
+  confianza previa.
 - Respuesta correcta siempre visible; explicación tras fallo o duda.
 - Lo fallado vuelve en la misma sesión con al menos 3 tarjetas por medio.
 - Temas intercalados; tarjetas del mismo concepto separadas.
