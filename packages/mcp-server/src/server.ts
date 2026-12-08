@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { Form, Grade, Idea, LinkType, Pace, SourceProvider, type Notebook, type Review } from "@mnemia/format";
-import { buildSession, calibration, createScheduler, newSchedulingState, pickCard } from "@mnemia/scheduler";
+import { alignReview, Form, Grade, Idea, LinkType, Pace, SourceProvider, type Notebook, type Review } from "@mnemia/format";
+import { buildSession, calibration, newSchedulingState, pickCard } from "@mnemia/scheduler";
 import type { Store } from "./store.js";
 
 export const SERVER_NAME = "mnemia";
@@ -39,7 +39,6 @@ const CardInput = z.object({
 
 export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {}) {
   const now = opts.now ?? (() => new Date());
-  const scheduler = createScheduler();
   const server = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION });
 
   server.registerPrompt(
@@ -166,13 +165,14 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     },
     async ({ ideaId, cards }) => {
       const added = cards.map((c) => ({ ...c, id: randomUUID(), media: [] }));
-      const idea = await store.updateIdea(ideaId, (i) => ({
-        ...i,
-        cards: [...i.cards, ...added],
-        updatedAt: now().toISOString(),
-      }));
-      if (!idea) return fail(`No existe la idea ${ideaId}.`);
-      return json({ ideaId, added: added.length, ids: added.map((c) => c.id), cards: idea.cards.length });
+      const total = await store.updateIdeas([ideaId], (found) => {
+        const idea = found.get(ideaId);
+        if (!idea) return { save: [], result: undefined };
+        const updated = { ...idea, cards: [...idea.cards, ...added], updatedAt: now().toISOString() };
+        return { save: [updated], result: updated.cards.length };
+      });
+      if (total === undefined) return fail(`No existe la idea ${ideaId}.`);
+      return json({ ideaId, added: added.length, ids: added.map((c) => c.id), cards: total });
     },
   );
 
@@ -190,23 +190,25 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     async ({ links }) => {
       if (links.some((l) => l.from === l.to)) return fail("Una idea no se puede enlazar consigo misma.");
       const ids = [...new Set(links.flatMap((l) => [l.from, l.to]))];
-      const found = await Promise.all(ids.map((id) => store.getIdea(id)));
-      const missing = ids.filter((_, i) => !found[i]);
-      if (missing.length > 0) return fail(`No existen estas ideas: ${missing.join(", ")}.`);
-      let created = 0;
-      for (const { from, to, type } of links) {
-        // Contraste y relacionada valen en los dos sentidos: no se repiten si ya están al revés.
-        const reverse = type !== "prerequisite" && (await store.getIdea(to))?.idea.links.some((l) => l.type === type && l.ideaId === from);
-        if (reverse) continue;
-        let added = false;
-        await store.updateIdea(from, (i) => {
-          if (i.links.some((l) => l.type === type && l.ideaId === to)) return i;
-          added = true;
-          return { ...i, links: [...i.links, { type, ideaId: to }], updatedAt: now().toISOString() };
-        });
-        if (added) created += 1;
-      }
-      return json({ linked: created, alreadyLinked: links.length - created });
+      // Todo en una sola operación del almacén: dos llamadas a la vez no duplican un enlace.
+      const outcome = await store.updateIdeas<{ missing: string[] } | { linked: number }>(ids, (found) => {
+        const missing = ids.filter((id) => !found.has(id));
+        if (missing.length > 0) return { save: [], result: { missing } };
+        const changed = new Map<string, Idea>();
+        const current = (id: string) => changed.get(id) ?? found.get(id)!;
+        const has = (id: string, type: LinkType, to: string) => current(id).links.some((l) => l.type === type && l.ideaId === to);
+        let linked = 0;
+        for (const { from, to, type } of links) {
+          // Contraste y relacionada valen en los dos sentidos: no se repiten si ya están al revés.
+          if (has(from, type, to) || (type !== "prerequisite" && has(to, type, from))) continue;
+          const idea = current(from);
+          changed.set(from, { ...idea, links: [...idea.links, { type, ideaId: to }], updatedAt: now().toISOString() });
+          linked += 1;
+        }
+        return { save: [...changed.values()], result: { linked } };
+      });
+      if ("missing" in outcome) return fail(`No existen estas ideas: ${outcome.missing.join(", ")}.`);
+      return json({ linked: outcome.linked, alreadyLinked: links.length - outcome.linked });
     },
   );
 
@@ -217,7 +219,8 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       description:
         "Devuelve las ideas que tocan ahora, intercaladas por tema, cada una con la tarjeta con la que preguntar. " +
         "Muestra solo la pregunta, deja que la persona responda (y si quieres, que diga su confianza de 0 a 1) antes " +
-        "de enseñar la respuesta, y luego llama a record_review. Ritmo `light`: recordar, respuesta mental y pocos " +
+        "de enseñar la respuesta, y luego llama a record_review con el ideaId, el card.id y el pace de la sesión. " +
+        "Ritmo `light`: recordar, respuesta mental y pocos " +
         "minutos. Ritmo `deep`: cambia la forma de preguntar y pide una respuesta escrita; puedes crear tú una " +
         "pregunta nueva sobre la idea y comparar la respuesta con su rúbrica.",
       inputSchema: {
@@ -236,7 +239,8 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
             title: idea.title,
             rubric: idea.rubric,
             explanation: idea.explanation,
-            card: { id: card.id, form: card.form, prompt: card.prompt, answer: card.answer },
+            card: { id: card.id, form: card.form, prompt: card.prompt, answer: card.answer, media: card.media },
+            pace,
             isNew: state.phase === "new",
           };
         }),
@@ -253,8 +257,8 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       inputSchema: {
         ideaId: z.string(),
         cardId: z.string().optional().describe("Tarjeta con la que se preguntó; omítelo si creaste tú la pregunta"),
-        form: Form.optional().describe("Forma en la que se preguntó, si no se usó una tarjeta guardada"),
-        pace: Pace.optional(),
+        form: Form.optional().describe("Forma en la que se preguntó; obligatoria si no se usó una tarjeta guardada"),
+        pace: Pace.optional().describe("Ritmo de la sesión en la que se preguntó"),
         grade: Grade.describe("again: no la sabía; hard: con esfuerzo; good: bien; easy: sin pensar"),
         confidence: z.number().min(0).max(1).optional().describe("Confianza declarada antes de ver la respuesta"),
       },
@@ -262,21 +266,18 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     async ({ ideaId, cardId, form, pace, grade, confidence }) => {
       const current = await store.getIdea(ideaId);
       if (!current) return fail(`No existe la idea ${ideaId}.`);
-      const card = cardId ? current.idea.cards.find((c) => c.id === cardId) : undefined;
-      if (cardId && !card) return fail(`La tarjeta ${cardId} no es de la idea ${ideaId}.`);
-      const usedForm = card?.form ?? form;
-      const at = now();
+      const aligned = alignReview(current.idea, { ...(cardId ? { cardId } : {}), ...(form ? { form } : {}) });
+      if (!aligned.ok) return fail(`${aligned.reason}.`);
       const review: Review = {
         id: randomUUID(),
         ideaId,
-        ...(cardId ? { cardId } : {}),
-        ...(usedForm ? { form: usedForm } : {}),
+        ...aligned.review,
         ...(pace ? { pace } : {}),
         grade,
-        reviewedAt: at.toISOString(),
+        reviewedAt: now().toISOString(),
         ...(confidence !== undefined ? { confidence } : {}),
       };
-      const state = await store.review(review, (s) => scheduler.review(s, grade, at));
+      const state = await store.review(review);
       if (!state) return fail(`No existe la idea ${ideaId}.`);
       return json({ ideaId, nextDue: state.due, phase: state.phase });
     },

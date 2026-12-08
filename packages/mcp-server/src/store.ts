@@ -1,7 +1,13 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { Idea, Notebook, Review } from "@mnemia/format";
-import { newSchedulingState, type ScheduledIdea, type SchedulingState } from "@mnemia/scheduler";
+import {
+  createScheduler,
+  newSchedulingState,
+  stateAfterReview,
+  type ScheduledIdea,
+  type SchedulingState,
+} from "@mnemia/scheduler";
 
 /**
  * Almacenamiento del servidor MCP. Las operaciones son pequeñas a propósito
@@ -18,17 +24,17 @@ export interface Store {
   getIdea(id: string): Promise<ScheduledIdea | undefined>;
   addIdeas(items: ScheduledIdea[]): Promise<void>;
   /**
-   * Cambia el contenido de una idea de forma atómica y devuelve cómo queda, o
-   * `undefined` si no existe. No toca su progreso.
+   * Lee varias ideas y guarda las que `change` devuelva en `save`, todo de
+   * forma atómica. En el mapa faltan las que no existen. Solo se guardan
+   * ideas del mapa, sin cambiar de id ni de cuaderno; no toca su progreso.
    */
-  updateIdea(id: string, change: (idea: Idea) => Idea): Promise<Idea | undefined>;
+  updateIdeas<T>(ids: string[], change: (ideas: Map<string, Idea>) => { save: Idea[]; result: T }): Promise<T>;
   /**
-   * Guarda un repaso de forma atómica y devuelve el estado en que queda la
-   * idea, o `undefined` si no existe. `next` calcula el estado a partir del
-   * actual; un almacén puede no llamarlo si el repaso no es el más reciente y
-   * tiene que recalcular el historial.
+   * Guarda un repaso de forma atómica y devuelve el progreso en que queda la
+   * idea (con `stateAfterReview`, para que no dependa del orden de llegada),
+   * o `undefined` si la idea no existe.
    */
-  review(review: Review, next: (current: SchedulingState) => SchedulingState): Promise<SchedulingState | undefined>;
+  review(review: Review): Promise<SchedulingState | undefined>;
   listReviews(): Promise<Review[]>;
 }
 
@@ -61,6 +67,8 @@ function documentStore(load: () => Promise<StoreData>, save: (d: StoreData) => P
     return next;
   };
 
+  const scheduler = createScheduler();
+
   // Una idea sin estado guardado (datos editados a mano) cuenta como nueva.
   const scheduled = (data: StoreData, idea: Idea): ScheduledIdea => ({
     idea,
@@ -88,23 +96,26 @@ function documentStore(load: () => Promise<StoreData>, save: (d: StoreData) => P
           d.states[idea.id] = state;
         }
       }, true),
-    updateIdea: (id, change) =>
+    updateIdeas: (ids, change) =>
       run((d) => {
-        const index = d.ideas.findIndex((i) => i.id === id);
-        if (index < 0) return undefined;
-        const current = d.ideas[index]!;
-        // La idea no cambia de id ni de cuaderno al editarla.
-        const updated = { ...change(current), id: current.id, notebookId: current.notebookId };
-        d.ideas[index] = updated;
-        return updated;
+        const found = new Map(d.ideas.filter((i) => ids.includes(i.id)).map((i) => [i.id, i]));
+        const { save, result } = change(new Map(found));
+        for (const idea of save) {
+          const index = found.has(idea.id) ? d.ideas.findIndex((i) => i.id === idea.id) : -1;
+          if (index < 0) continue;
+          d.ideas[index] = { ...idea, notebookId: d.ideas[index]!.notebookId };
+        }
+        return result;
       }, true),
-    review: (review, next) =>
+    review: (review) =>
       run((d) => {
         const idea = d.ideas.find((i) => i.id === review.ideaId);
         if (!idea) return undefined;
-        const state = next(scheduled(d, idea).state);
-        d.states[idea.id] = state;
         d.reviews.push(review);
+        const state = stateAfterReview(scheduler, new Date(idea.createdAt), scheduled(d, idea).state, review, () =>
+          d.reviews.filter((r) => r.ideaId === idea.id),
+        );
+        d.states[idea.id] = state;
         return state;
       }, true),
     listReviews: () => run((d) => d.reviews, false),

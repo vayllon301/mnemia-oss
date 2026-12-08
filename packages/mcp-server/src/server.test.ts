@@ -69,7 +69,8 @@ describe("servidor MCP", () => {
     const first = session[0];
     expect(first).toMatchObject({ title: mitocondria.title, isNew: true, card: { form: "recall", answer: "ATP" } });
 
-    const graded = (await tool("record_review", { ideaId: first.ideaId, cardId: first.card.id, grade: "good", confidence: 0.8 })).data;
+    expect(first).toMatchObject({ pace: "light", card: { media: [] } });
+    const graded = (await tool("record_review", { ideaId: first.ideaId, cardId: first.card.id, pace: first.pace, grade: "good", confidence: 0.8 })).data;
     expect(graded.phase).not.toBe("new");
 
     // Tras el repaso la idea ya no es nueva, se pregunte con la tarjeta que se pregunte.
@@ -124,7 +125,34 @@ describe("servidor MCP", () => {
   it("falla con cuadernos, ideas o tarjetas que no existen", async () => {
     const { tool, ids } = await seeded();
     expect((await tool("add_ideas", { notebookId: "x", ideas: [mitocondria] })).isError).toBe(true);
-    expect((await tool("record_review", { ideaId: "x", grade: "good" })).isError).toBe(true);
+    expect((await tool("record_review", { ideaId: "x", form: "recall", grade: "good" })).isError).toBe(true);
     expect((await tool("record_review", { ideaId: ids[0], cardId: "de-otra", grade: "good" })).isError).toBe(true);
+    // Sin tarjeta guardada hay que decir en qué forma se preguntó.
+    expect((await tool("record_review", { ideaId: ids[0], grade: "good" })).isError).toBe(true);
+    expect((await tool("get_stats")).data.reviews).toBe(0);
+  });
+
+  it("dos enlaces a la vez en sentidos opuestos no duplican un contraste", async () => {
+    const { tool, ids } = await seeded();
+    const [a, b] = ids;
+    const results = await Promise.all([
+      tool("link_ideas", { links: [{ from: a, to: b, type: "contrast" }] }),
+      tool("link_ideas", { links: [{ from: b, to: a, type: "contrast" }] }),
+    ]);
+    expect(results.map((r) => r.data.linked).sort()).toEqual([0, 1]);
+    const ideas = (await tool("list_ideas")).data as { links: unknown[] }[];
+    expect(ideas.flatMap((i) => i.links)).toHaveLength(1);
+  });
+
+  it("guarda el repaso aunque el reloj retroceda respecto al anterior", async () => {
+    const { tool, ids } = await seeded();
+    clock = new Date("2026-12-08T00:02:00.000Z");
+    await tool("record_review", { ideaId: ids[0], form: "recall", grade: "good" });
+    clock = new Date("2026-12-07T23:58:00.000Z");
+    const second = await tool("record_review", { ideaId: ids[0], form: "recall", grade: "good" });
+    expect(second.isError).toBe(false);
+    expect((await tool("get_stats")).data.reviews).toBe(2);
+    const idea = (await tool("list_ideas")).data.find((i: { id: string }) => i.id === ids[0]);
+    expect(idea.phase).not.toBe("new");
   });
 });

@@ -48,8 +48,9 @@ export function interleaveByTopic<T extends { idea: Idea }>(items: T[]): T[] {
 }
 
 /**
- * Construye la sesión de repaso de hoy: primero lo vencido (lo más atrasado
- * primero), luego algunas ideas nuevas, todo intercalado por temas.
+ * Construye la sesión de repaso de hoy. Entran primero las ideas vencidas (lo
+ * más atrasado primero) y luego algunas nuevas, hasta `limit`; las elegidas se
+ * intercalan por temas, así que una nueva puede salir antes que una vencida.
  */
 export function buildSession(
   items: ScheduledIdea[],

@@ -1,0 +1,38 @@
+import type { Review } from "@mnemia/format";
+import { newSchedulingState, type Scheduler, type SchedulingState } from "./fsrs.js";
+
+type Reviewed = Pick<Review, "id" | "grade" | "reviewedAt">;
+
+/**
+ * Progreso de una idea tras repetir todos sus repasos por orden de fecha (y
+ * de id si empatan), desde que se creó.
+ */
+export function replayReviews(scheduler: Scheduler, createdAt: Date, reviews: Reviewed[]): SchedulingState {
+  const ordered = reviews
+    .map((r) => ({ grade: r.grade, id: r.id ?? "", at: new Date(r.reviewedAt).getTime() }))
+    .sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  let state = newSchedulingState(createdAt);
+  for (const r of ordered) state = scheduler.review(state, r.grade, new Date(r.at));
+  return state;
+}
+
+/**
+ * Progreso de una idea tras guardar `review`. Si es posterior al último
+ * repaso aplicado, basta avanzar con FSRS. Si no (llegó tarde, empata en
+ * fecha o el reloj retrocedió), se repite todo el historial, para que el
+ * resultado no dependa del orden de llegada. `history` devuelve todos los
+ * repasos de la idea, incluido `review`.
+ */
+export function stateAfterReview(
+  scheduler: Scheduler,
+  createdAt: Date,
+  current: SchedulingState,
+  review: Reviewed,
+  history: () => Reviewed[],
+): SchedulingState {
+  const at = new Date(review.reviewedAt);
+  const last = current.lastReview ? new Date(current.lastReview).getTime() : -Infinity;
+  return at.getTime() > last
+    ? scheduler.review(current, review.grade, at)
+    : replayReviews(scheduler, createdAt, history());
+}

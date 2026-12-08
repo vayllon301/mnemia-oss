@@ -74,7 +74,10 @@ export type LinkType = z.infer<typeof LinkType>;
 export const Link = z.object({ type: LinkType, ideaId: Id });
 export type Link = z.infer<typeof Link>;
 
-/** Contenido de una idea: lo que se comparte en una colección. */
+/**
+ * Contenido de una idea: lo que se comparte en una colección. No lleva el
+ * origen, que puede incluir fragmentos de conversaciones privadas.
+ */
 export const IdeaContent = z.object({
   id: Id,
   /** La idea dicha en una frase. Sirve para listarla y enlazarla. */
@@ -88,14 +91,13 @@ export const IdeaContent = z.object({
   links: z.array(Link).default([]),
   /** Tarjetas guardadas. Siempre hay al menos una, para poder preguntar sin IA. */
   cards: z.array(Card).min(1),
-  source: Source.optional(),
   createdAt: z.iso.datetime(),
   updatedAt: z.iso.datetime().optional(),
 });
 export type IdeaContent = z.infer<typeof IdeaContent>;
 
 /** Una idea dentro del cuaderno de una persona. Es lo que se programa para repasar. */
-export const Idea = IdeaContent.extend({ notebookId: Id });
+export const Idea = IdeaContent.extend({ notebookId: Id, source: Source.optional() });
 export type Idea = z.infer<typeof Idea>;
 export type IdeaInput = z.input<typeof Idea>;
 
@@ -129,8 +131,8 @@ export const Review = z.object({
   ideaId: Id,
   /** Tarjeta guardada con la que se preguntó. Falta si la pregunta se creó en el momento. */
   cardId: Id.optional(),
-  /** Forma en la que se preguntó. */
-  form: Form.optional(),
+  /** Forma en la que se preguntó. Si se usó una tarjeta guardada, es la suya. */
+  form: Form,
   pace: Pace.optional(),
   grade: Grade,
   reviewedAt: z.iso.datetime(),
@@ -139,6 +141,24 @@ export const Review = z.object({
   durationMs: z.number().int().nonnegative().optional(),
 });
 export type Review = z.infer<typeof Review>;
+
+/**
+ * Comprueba que un repaso encaja con su idea y fija la forma. Con `cardId`,
+ * la tarjeta debe ser de la idea y la forma es la suya; sin `cardId` (la
+ * pregunta se creó en el momento) hay que indicar la forma.
+ */
+export function alignReview<T extends { cardId?: string | undefined; form?: Form | undefined }>(
+  idea: IdeaContent,
+  review: T,
+): { ok: true; review: T & { form: Form } } | { ok: false; reason: string } {
+  if (review.cardId !== undefined) {
+    const card = idea.cards.find((c) => c.id === review.cardId);
+    if (!card) return { ok: false, reason: `La tarjeta ${review.cardId} no es de la idea ${idea.id}` };
+    return { ok: true, review: { ...review, form: card.form } };
+  }
+  if (!review.form) return { ok: false, reason: "Indica la tarjeta (cardId) o la forma (form) con la que se preguntó" };
+  return { ok: true, review: { ...review, form: review.form } };
+}
 
 /** Datos de una colección: un conjunto de ideas publicado, con autor y versión. */
 export const Collection = z.object({
@@ -189,7 +209,8 @@ export function parseCollectionFile(data: unknown): CollectionFile {
 }
 
 /**
- * Crea el archivo de una colección a partir de ideas. Quita los enlaces a
+ * Crea el archivo de una colección a partir de ideas (valen las de un
+ * cuaderno: el cuaderno y el origen no pasan al archivo). Quita los enlaces a
  * ideas que quedan fuera, para que el archivo se entienda solo.
  */
 export function createCollectionFile(collection: Collection, ideas: IdeaContent[]): CollectionFile {

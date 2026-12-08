@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 import type { Idea } from "@mnemia/format";
-import { buildSession, calibration, createScheduler, newSchedulingState, pickCard } from "./index.js";
+import {
+  buildSession,
+  calibration,
+  createScheduler,
+  newSchedulingState,
+  pickCard,
+  replayReviews,
+  stateAfterReview,
+} from "./index.js";
 
 const now = new Date("2026-12-07T09:00:00.000Z");
 const idea = (id: string, topic: string, forms: Idea["cards"][number]["form"][] = ["recall"]): Idea => ({
@@ -55,10 +63,34 @@ describe("planificador", () => {
     expect(pickCard(idea("y", "t", ["explain"]), at(5), "light").form).toBe("explain");
   });
 
+  it("el progreso no depende del orden en que llegan los repasos", () => {
+    const reviews = [
+      { id: "a", grade: "good" as const, reviewedAt: "2026-12-10T09:00:00Z" },
+      { id: "b", grade: "again" as const, reviewedAt: "2026-12-10T09:00:00.500Z" },
+      { id: "c", grade: "hard" as const, reviewedAt: "2026-12-10T09:00:00.500Z" },
+      { id: "d", grade: "good" as const, reviewedAt: "2026-12-09T23:58:00.000Z" },
+    ];
+    const arrive = (order: number[]) => {
+      const seen: typeof reviews = [];
+      let state = newSchedulingState(now);
+      for (const i of order) {
+        seen.push(reviews[i]!);
+        state = stateAfterReview(scheduler, now, state, reviews[i]!, () => seen);
+      }
+      return state;
+    };
+    const expected = replayReviews(scheduler, now, reviews);
+    expect(expected).toMatchObject({ reps: 4, lastReview: "2026-12-10T09:00:00.500Z" });
+    // "d" es anterior a los demás: llega tarde, como tras corregirse un reloj adelantado.
+    for (const order of [[3, 0, 1, 2], [0, 1, 2, 3], [2, 1, 0, 3], [1, 3, 2, 0]]) {
+      expect(arrive(order)).toEqual(expected);
+    }
+  });
+
   it("calcula la calibración", () => {
     const r = calibration([
-      { ideaId: "i", grade: "again", reviewedAt: now.toISOString(), confidence: 1 },
-      { ideaId: "i", grade: "good", reviewedAt: now.toISOString(), confidence: 1 },
+      { ideaId: "i", form: "recall", grade: "again", reviewedAt: now.toISOString(), confidence: 1 },
+      { ideaId: "i", form: "recall", grade: "good", reviewedAt: now.toISOString(), confidence: 1 },
     ]);
     expect(r?.overconfidence).toBeCloseTo(0.5);
   });

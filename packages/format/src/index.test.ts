@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Idea, createCollectionFile, parseCollectionFile, type IdeaContent } from "./index.js";
+import { Idea, alignReview, createCollectionFile, parseCollectionFile, type IdeaContent } from "./index.js";
 
 const now = "2026-12-07T09:00:00.000Z";
 const idea = (id: string, extra: Partial<IdeaContent> = {}): IdeaContent => ({
@@ -50,6 +50,27 @@ describe("formato", () => {
       idea("b"),
     ]);
     expect(file.ideas[0]?.links).toEqual([{ type: "related", ideaId: "b" }]);
+  });
+
+  it("la colección no lleva el cuaderno ni el origen de las ideas", () => {
+    const private_ = Idea.parse({
+      ...idea("a"),
+      notebookId: "n1",
+      source: { provider: "claude", conversationId: "conv", excerpt: "frase privada" },
+    });
+    const file = createCollectionFile(collection, [private_]);
+    expect(JSON.stringify(file)).not.toMatch(/notebookId|source|privada|conv/);
+    // Un archivo ajeno que los traiga se lee igual, sin conservarlos.
+    const parsed = parseCollectionFile({ ...file, ideas: [private_] });
+    expect(parsed).toEqual(file);
+  });
+
+  it("un repaso lleva la forma de su tarjeta, o la que se indique si no hay tarjeta", () => {
+    const i = idea("a", { cards: [{ id: "c1", form: "explain", prompt: "¿?", media: [] }] });
+    expect(alignReview(i, { cardId: "c1", form: "tell" as const })).toEqual({ ok: true, review: { cardId: "c1", form: "explain" } });
+    expect(alignReview(i, { form: "apply" as const })).toEqual({ ok: true, review: { form: "apply" } });
+    expect(alignReview(i, { cardId: "de-otra" }).ok).toBe(false);
+    expect(alignReview(i, {}).ok).toBe(false);
   });
 
   it("rechaza colecciones con ids repetidos o enlaces rotos", () => {
