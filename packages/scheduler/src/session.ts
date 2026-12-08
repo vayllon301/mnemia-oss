@@ -1,10 +1,12 @@
-import { Form, type Card, type Idea, type Pace } from "@mnemia/format";
+import { Form, type Card, type Idea, type IdeaStatus, type Pace } from "@mnemia/format";
 import type { SchedulingState } from "./fsrs.js";
 
 /** Una idea con el progreso de una persona. */
 export interface ScheduledIdea {
   idea: Idea;
   state: SchedulingState;
+  /** Situación de la idea; si se omite en llamadas puras al planificador, se asume activa. */
+  status?: IdeaStatus;
 }
 
 /** Ideas de una sesión corta: el tope por defecto, unos cinco minutos en ritmo ligero. */
@@ -70,13 +72,14 @@ export function buildSession(
 ): ScheduledIdea[] {
   const t = now.getTime();
   const dueAt = (i: ScheduledIdea) => new Date(i.state.due).getTime();
+  const active = items.filter((i) => !i.status || i.status === "active");
   // A igual probabilidad de recuerdo, lo más atrasado primero.
-  const due = items
+  const due = active
     .filter((i) => i.state.phase !== "new" && dueAt(i) <= t)
     .map((item) => ({ item, key: retrievability ? retrievability(item.state, now) : dueAt(item) }))
     .sort((a, b) => a.key - b.key || dueAt(a.item) - dueAt(b.item))
     .map(({ item }) => item);
-  const fresh = items.filter((i) => i.state.phase === "new" && dueAt(i) <= t).slice(0, newLimit);
+  const fresh = active.filter((i) => i.state.phase === "new" && dueAt(i) <= t).slice(0, newLimit);
   const pickedDue = due.slice(0, limit);
   const pickedFresh = fresh.slice(0, limit - pickedDue.length);
   return interleave ? [...interleaveByTopic(pickedDue), ...interleaveByTopic(pickedFresh)] : [...pickedDue, ...pickedFresh];
@@ -103,4 +106,47 @@ export function pickCard(idea: Idea, state: SchedulingState, pace: Pace = "light
     (pace === "light" || !settled) && recall.length > 0 ? recall : [...idea.cards].sort((a, b) => ladder(a) - ladder(b));
   // El formato garantiza al menos una tarjeta por idea.
   return candidates[state.reps % candidates.length]!;
+}
+
+export interface BridgeSelection {
+  item: ScheduledIdea;
+  card: Card;
+}
+
+/**
+ * Tarjeta puente al final de una sesión ligera (ADR 0003): una única tarjeta
+ * profunda (`explain`, `apply`, `connect` o `tell`), saltable en un toque,
+ * para una idea de la sesión ya asentada en `recall` (`phase === "review"`).
+ *
+ * Solo se propone en ritmo ligero y si la sesión tiene al menos una idea
+ * activa, asentada, con tarjeta de recordar (ya preguntada en la sesión) y
+ * alguna tarjeta profunda. Entre las candidatas elige la de mayor estabilidad
+ * (la más asentada, para subir el esfuerzo donde hay base) y rota por sus
+ * tarjetas profundas en el orden de la escalera de formas. Es una hipótesis de
+ * partida sin datos de uso detrás.
+ */
+export function pickBridge(sessionItems: ScheduledIdea[], pace: Pace = "light"): BridgeSelection | undefined {
+  if (pace !== "light" || sessionItems.length === 0) return undefined;
+  const ladder = (c: Card) => Form.options.indexOf(c.form);
+  let best: { item: ScheduledIdea; deepCards: Card[] } | undefined;
+  for (const item of sessionItems) {
+    if (item.status && item.status !== "active") continue;
+    if (item.state.phase !== "review") continue;
+    if (!item.idea.cards.some((c) => c.form === "recall")) continue;
+    const deepCards = item.idea.cards.filter((c) => c.form !== "recall").sort((a, b) => ladder(a) - ladder(b));
+    if (deepCards.length === 0) continue;
+    if (
+      !best ||
+      item.state.stability > best.item.state.stability ||
+      (item.state.stability === best.item.state.stability && item.state.reps > best.item.state.reps)
+    ) {
+      best = { item, deepCards };
+    }
+  }
+  if (!best) return undefined;
+  return {
+    item: best.item,
+    // En `review`, `reps` es al menos 1: empezar en 0 hace que la primera puente sea la forma más cercana (`explain`).
+    card: best.deepCards[Math.max(0, best.item.state.reps - 1) % best.deepCards.length]!,
+  };
 }

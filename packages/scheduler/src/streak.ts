@@ -1,4 +1,5 @@
 import type { Review } from "@mnemia/format";
+import { calendarDay, formatCalendarDay } from "./time.js";
 
 export interface StreakOptions {
   /**
@@ -26,13 +27,37 @@ export interface Streak {
   freezes: number;
 }
 
-/** Número de día del calendario (días desde 1970) en el que cae un instante en una zona horaria. */
-function calendarDay(timeZone: string): (date: Date) => number {
-  const format = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" });
-  return (date) => {
-    const part = (type: string) => Number(format.formatToParts(date).find((p) => p.type === type)!.value);
-    return Date.UTC(part("year"), part("month") - 1, part("day")) / 86_400_000;
-  };
+export interface DayReviews {
+  /** Fecha del calendario de la persona (`YYYY-MM-DD`). */
+  date: string;
+  reviews: number;
+}
+
+/**
+ * Repasos hechos en cada uno de los últimos `days` días del calendario de la
+ * persona (por defecto 90), de más antiguo a hoy, incluyendo los días con cero.
+ * Los repasos fechados después de `now` no cuentan.
+ */
+export function reviewsByDay(
+  reviews: Pick<Review, "reviewedAt">[],
+  now: Date,
+  { timeZone, days = 90 }: { timeZone: string; days?: number },
+): DayReviews[] {
+  const dayOf = calendarDay(timeZone);
+  const perDay = new Map<number, number>();
+  const nowMs = now.getTime();
+  for (const r of reviews) {
+    const at = new Date(r.reviewedAt);
+    if (at.getTime() > nowMs) continue;
+    const day = dayOf(at);
+    perDay.set(day, (perDay.get(day) ?? 0) + 1);
+  }
+  const today = dayOf(now);
+  const out: DayReviews[] = [];
+  for (let d = today - (days - 1); d <= today; d += 1) {
+    out.push({ date: formatCalendarDay(d), reviews: perDay.get(d) ?? 0 });
+  }
+  return out;
 }
 
 /**
@@ -46,8 +71,6 @@ export function streak(
   now: Date,
   { timeZone, minReviews = 5, daysPerFreeze = 7, maxFreezes = 2 }: StreakOptions,
 ): Streak {
-  // Sin zona, Intl usaría en silencio la del equipo que calcula.
-  if (!timeZone) throw new TypeError("Falta la zona horaria de la persona (timeZone).");
   const dayOf = calendarDay(timeZone);
   const perDay = new Map<number, number>();
   for (const r of reviews) {

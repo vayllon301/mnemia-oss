@@ -170,6 +170,14 @@ export type Grade = z.infer<typeof Grade>;
 export const Pace = z.enum(["light", "deep"]);
 export type Pace = z.infer<typeof Pace>;
 
+/**
+ * Situación de una idea para una persona: en la bandeja (pendiente de aceptar
+ * o archivar), activa (entra en sesiones) o archivada (conserva su historial
+ * pero no se repasa). Es progreso, no contenido: una colección no la lleva.
+ */
+export const IdeaStatus = z.enum(["inbox", "active", "archived"]);
+export type IdeaStatus = z.infer<typeof IdeaStatus>;
+
 /** Una respuesta de la persona sobre una idea en un momento dado. */
 export const Review = z.object({
   /** Id único del repaso: evita contar dos veces el mismo al sincronizar. */

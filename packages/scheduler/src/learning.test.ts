@@ -7,10 +7,17 @@ import {
   createQueue,
   createScheduler,
   currentIdeaId,
+  estimateLightMinutes,
+  firstReviewAt,
   isFinished,
+  isValidTimeZone,
   lightFeedback,
   newSchedulingState,
+  pickBridge,
   remaining,
+  retention,
+  reviewsByDay,
+  startOfNextCalendarDay,
   streak,
 } from "./index.js";
 
@@ -229,5 +236,129 @@ describe("racha tolerante", () => {
     }
     // Un repaso con fecha futura no cuenta.
     expect(streak([...day(6), ...day(8)], now, { timeZone }).days).toBe(1);
+  });
+});
+
+describe("zonas horarias y primer repaso al día siguiente", () => {
+  it("valida zonas horarias IANA y rechaza desplazamientos fijos", () => {
+    expect(["Europe/Madrid", "America/Mexico_City", "UTC", "Etc/GMT-1", "Asia/Kolkata"].every(isValidTimeZone)).toBe(true);
+    expect(["", "   ", " Europe/Madrid", "+02:00", "-05:00", "Marte/Olimpo", "UTC+2"].some(isValidTimeZone)).toBe(false);
+  });
+
+  it("calcula el inicio del día siguiente en zonas distintas de UTC y con cambios de hora", () => {
+    // 15:00 UTC del 7 dic son las 16:00 en Madrid → siguiente día: 8 dic 00:00 CET = 7 dic 23:00 UTC.
+    expect(startOfNextCalendarDay(new Date("2026-12-07T15:00:00.000Z"), "Europe/Madrid").toISOString()).toBe(
+      "2026-12-07T23:00:00.000Z",
+    );
+    // 23:30 UTC del 7 dic es ya el 8 dic en Madrid → siguiente día: 9 dic 00:00 CET = 8 dic 23:00 UTC.
+    expect(startOfNextCalendarDay(new Date("2026-12-07T23:30:00.000Z"), "Europe/Madrid").toISOString()).toBe(
+      "2026-12-08T23:00:00.000Z",
+    );
+    // En Ciudad de México (UTC-6), 22:00 UTC del 7 dic son las 16:00 → siguiente día: 8 dic 06:00 UTC.
+    expect(startOfNextCalendarDay(new Date("2026-12-07T22:00:00.000Z"), "America/Mexico_City").toISOString()).toBe(
+      "2026-12-08T06:00:00.000Z",
+    );
+    // Cambio de hora de primavera en Madrid (29 mar 2026, 23 h): 30 mar 00:00 CEST = 29 mar 22:00 UTC.
+    expect(startOfNextCalendarDay(new Date("2026-03-29T10:00:00.000Z"), "Europe/Madrid").toISOString()).toBe(
+      "2026-03-29T22:00:00.000Z",
+    );
+    // Cambio de hora de otoño en Madrid (25 oct 2026, 25 h): 26 oct 00:00 CET = 25 oct 23:00 UTC.
+    expect(startOfNextCalendarDay(new Date("2026-10-25T10:00:00.000Z"), "Europe/Madrid").toISOString()).toBe(
+      "2026-10-25T23:00:00.000Z",
+    );
+    // La Habana adelanta el reloj justo a medianoche (8 mar 2026 00:00 → 01:00 = 05:00 UTC).
+    expect(startOfNextCalendarDay(new Date("2026-03-07T20:00:00.000Z"), "America/Havana").toISOString()).toBe(
+      "2026-03-08T05:00:00.000Z",
+    );
+    // Sin zona horaria configurada, espera 24 horas completas desde la creación.
+    expect(firstReviewAt(new Date("2026-12-07T15:00:00.000Z"), null).toISOString()).toBe("2026-12-08T15:00:00.000Z");
+    expect(firstReviewAt(new Date("2026-12-07T15:00:00.000Z"), "Europe/Madrid").toISOString()).toBe(
+      "2026-12-07T23:00:00.000Z",
+    );
+  });
+});
+
+describe("situación de idea, puente, retención y actividad diaria", () => {
+  const multi = (id: string, forms: Idea["cards"][number]["form"][]): Idea => ({
+    ...idea(id),
+    cards: forms.map((form, i) => ({ id: `${id}-${i}`, form, prompt: `${id} ${form}`, media: [] })),
+  });
+
+  it("buildSession solo incluye ideas activas", () => {
+    const items = [
+      { idea: idea("bandeja"), state: newSchedulingState(now), status: "inbox" as const },
+      { idea: idea("archivada"), state: newSchedulingState(now), status: "archived" as const },
+      { idea: idea("activa"), state: newSchedulingState(now), status: "active" as const },
+    ];
+    expect(buildSession(items, now).map((i) => i.idea.id)).toEqual(["activa"]);
+  });
+
+  it("pickBridge propone una sola tarjeta profunda en ligero para la idea más asentada en recordar", () => {
+    const settled = (stability: number, reps: number) => ({
+      ...newSchedulingState(now),
+      phase: "review" as const,
+      stability,
+      reps,
+    });
+    const session = [
+      { idea: multi("nueva", ["recall", "explain"]), state: newSchedulingState(now), status: "active" as const },
+      { idea: multi("solo-recordar", ["recall"]), state: settled(50, 5), status: "active" as const },
+      { idea: multi("sin-recordar", ["explain", "apply"]), state: settled(80, 5), status: "active" as const },
+      { idea: multi("media", ["recall", "explain"]), state: settled(10, 2), status: "active" as const },
+      { idea: multi("fuerte", ["apply", "recall", "explain"]), state: settled(30, 1), status: "active" as const },
+    ];
+    // En profundo o en sesión vacía no hay tarjeta puente.
+    expect(pickBridge(session, "deep")).toBeUndefined();
+    expect(pickBridge([], "light")).toBeUndefined();
+    // Elige la más estable con tarjeta de recordar + profunda y rota según reps en la escalera.
+    const picked = pickBridge(session, "light");
+    expect(picked?.item.idea.id).toBe("fuerte");
+    // Escalera profunda de "fuerte": [explain, apply]; con reps = 1 empieza por explain, con reps = 2 pasa a apply.
+    expect(picked?.card.form).toBe("explain");
+    const next = pickBridge([{ idea: multi("fuerte", ["apply", "recall", "explain"]), state: settled(30, 2) }], "light");
+    expect(next?.card.form).toBe("apply");
+  });
+
+  it("calcula la retención real de ideas asentadas y no esconde los fallos al pasar a reaprendizaje", () => {
+    expect(retention([], now)).toBeNull();
+    const t = (iso: string) => iso;
+    // Idea que aún solo está aprendiéndose: sin datos de retención.
+    expect(retention([{ id: "1", ideaId: "a", grade: "good", reviewedAt: t("2026-12-06T09:00:00.000Z") }], now)).toBeNull();
+    // Idea "constructor" y "__proto__" asentadas: easy pasa a review, luego un fallo y un acierto en últimos 30 días.
+    const reviews = [
+      // Fuera de la ventana de 30 días: asienta la idea.
+      { id: "r1", ideaId: "constructor", grade: "easy" as const, reviewedAt: t("2026-10-15T09:00:00.000Z") },
+      // En últimos 30 días, en fase review → fallo (0/1), pasa a relearning.
+      { id: "r2", ideaId: "constructor", grade: "again" as const, reviewedAt: t("2026-11-20T09:00:00.000Z") },
+      // Reaprendizaje: NO cuenta en retención, devuelve a review.
+      { id: "r3", ideaId: "constructor", grade: "good" as const, reviewedAt: t("2026-11-20T09:15:00.000Z") },
+      // Otra vez en review → acierto (1/2).
+      { id: "r4", ideaId: "constructor", grade: "good" as const, reviewedAt: t("2026-12-05T09:00:00.000Z") },
+      // En otra idea con id "__proto__": easy asienta, luego acierto en review (2/3).
+      { id: "r5", ideaId: "__proto__", grade: "easy" as const, reviewedAt: t("2026-11-10T09:00:00.000Z") },
+      { id: "r6", ideaId: "__proto__", grade: "hard" as const, reviewedAt: t("2026-12-01T09:00:00.000Z") },
+      // Repaso futuro: ignorado.
+      { id: "r7", ideaId: "__proto__", grade: "again" as const, reviewedAt: t("2026-12-09T09:00:00.000Z") },
+    ];
+    expect(retention(reviews, now)).toBeCloseTo(2 / 3);
+  });
+
+  it("calcula los repasos por día en el calendario de la persona y estima los minutos", () => {
+    // 23:30 UTC del 6 dic ya es 7 dic en Madrid.
+    const byDay = reviewsByDay(
+      [
+        { reviewedAt: "2026-12-06T23:30:00.000Z" },
+        { reviewedAt: "2026-12-07T08:00:00.000Z" },
+        { reviewedAt: "2026-12-07T10:00:00.000Z" }, // futuro respecto a now (09:00Z)
+      ],
+      now,
+      { timeZone: "Europe/Madrid", days: 90 },
+    );
+    expect(byDay).toHaveLength(90);
+    expect(byDay.at(-1)).toEqual({ date: "2026-12-07", reviews: 2 });
+    expect(byDay.at(-2)).toEqual({ date: "2026-12-06", reviews: 0 });
+    expect(estimateLightMinutes(0)).toBe(0);
+    expect(estimateLightMinutes(1)).toBe(1);
+    expect(estimateLightMinutes(15)).toBe(5);
   });
 });

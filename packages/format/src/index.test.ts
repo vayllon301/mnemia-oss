@@ -3,6 +3,7 @@ import {
   Card,
   Collection,
   Idea,
+  IdeaStatus,
   Notebook,
   Review,
   Topic,
@@ -130,5 +131,12 @@ describe("formato", () => {
     expect(() =>
       parseCollectionFile({ ...file, ideas: [idea("a", { links: [{ type: "related", ideaId: "x" }] })] }),
     ).toThrow();
+  });
+
+  it("valida la situación de la idea y no la incluye en colecciones", () => {
+    expect(["inbox", "active", "archived"].every((s) => IdeaStatus.safeParse(s).success)).toBe(true);
+    expect(IdeaStatus.safeParse("deleted").success).toBe(false);
+    const file = createCollectionFile(collection, [idea("a")]);
+    expect("status" in file.ideas[0]!).toBe(false);
   });
 });
