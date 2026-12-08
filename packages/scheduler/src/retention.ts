@@ -1,4 +1,4 @@
-import type { Review } from "@mnemia/format";
+import { compareCodePoints, type Review } from "@mnemia/format";
 import { createScheduler, newSchedulingState, type Scheduler } from "./fsrs.js";
 
 export interface RetentionOptions {
@@ -67,7 +67,7 @@ export function retention(
     if (!hasInWindow) continue;
     const ordered = list
       .map((r) => ({ id: r.id, grade: r.grade, at: new Date(r.reviewedAt).getTime() }))
-      .sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+      .sort((a, b) => a.at - b.at || compareCodePoints(a.id, b.id));
     let state = newSchedulingState(new Date(0));
     for (const r of ordered) {
       if (r.at > nowMs) continue;

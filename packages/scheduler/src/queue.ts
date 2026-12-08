@@ -1,4 +1,4 @@
-import type { Grade } from "@mnemia/format";
+import type { Grade, IdeaStatus } from "@mnemia/format";
 import { lightFeedback, type LightFeedback } from "./light.js";
 
 /**
@@ -50,6 +50,56 @@ export interface QueueAnswer {
   feedback: LightFeedback;
 }
 
+export type QueueRemovalReason = "archived" | "inbox" | "deleted";
+
+export interface RemovedQueueIdea {
+  ideaId: string;
+  reason: QueueRemovalReason;
+}
+
+export interface ReconciledQueue {
+  queue: ReviewQueue;
+  removed: RemovedQueueIdea[];
+}
+
+function cloneFailures(failures: Readonly<Record<string, number>>): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const [k, v] of Object.entries(failures)) {
+    Object.defineProperty(out, k, { value: v, enumerable: true, writable: true, configurable: true });
+  }
+  return out;
+}
+
+/**
+ * Reconcilia una cola de sesión con la situación actual de sus ideas: quita de
+ * `pending` las que ya no estén activas (archivadas, devueltas a la bandeja o
+ * borradas) y devuelve cuáles salieron y por qué, sin mutar la cola recibida.
+ */
+export function reconcileQueue(
+  queue: ReviewQueue,
+  statusOf: (ideaId: string) => IdeaStatus | "deleted",
+): ReconciledQueue {
+  const pending: string[] = [];
+  const removed: RemovedQueueIdea[] = [];
+  for (const ideaId of queue.pending) {
+    const status = statusOf(ideaId);
+    if (status === "active") {
+      pending.push(ideaId);
+    } else {
+      removed.push({ ideaId, reason: status });
+    }
+  }
+  return {
+    queue: {
+      pending,
+      failures: cloneFailures(queue.failures),
+      completed: [...queue.completed],
+      answered: queue.answered,
+    },
+    removed,
+  };
+}
+
 /**
  * Registra la respuesta a la idea actual y devuelve la cola siguiente (la que
  * se pasa no cambia). `historicFailures` son los fallos de la idea en todo su
@@ -71,15 +121,20 @@ export function answerCurrent(
   const before = Object.hasOwn(queue.failures, ideaId) ? queue.failures[ideaId]! : 0;
   const sessionFailures = grade === "again" ? before + 1 : before;
   // Siempre una copia: la cola devuelta no comparte nada con la que se pasó.
-  const failures = Object.entries(queue.failures);
+  const failures = cloneFailures(queue.failures);
   if (grade === "again") {
-    failures.push([ideaId, sessionFailures]);
+    Object.defineProperty(failures, ideaId, {
+      value: sessionFailures,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
     rest.splice(Math.min(gap, rest.length), 0, ideaId);
   } else {
     completed.push(ideaId);
   }
   return {
-    queue: { pending: rest, failures: Object.fromEntries(failures), completed, answered: queue.answered + 1 },
+    queue: { pending: rest, failures, completed, answered: queue.answered + 1 },
     feedback: lightFeedback(grade, Math.max(sessionFailures, historicFailures)),
   };
 }

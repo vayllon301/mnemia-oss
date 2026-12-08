@@ -102,6 +102,26 @@ describe("planificador", () => {
     for (const order of [[3, 0, 1, 2], [0, 1, 2, 3], [2, 1, 0, 3], [1, 3, 2, 0]]) {
       expect(arrive(order)).toEqual(expected);
     }
+
+    // Empate en la misma fecha con ids fuera del plano básico (`💡` y `Ｚ`): desempata por punto de código (`Ｚ` antes que `💡`).
+    const sameTs = "2026-12-10T09:00:00.000Z";
+    const expectedTie = scheduler.review(
+      scheduler.review(newSchedulingState(now), "again", new Date(sameTs)),
+      "easy",
+      new Date(sameTs),
+    );
+    const wrongUtf16Order = scheduler.review(
+      scheduler.review(newSchedulingState(now), "easy", new Date(sameTs)),
+      "again",
+      new Date(sameTs),
+    );
+    expect(expectedTie).not.toEqual(wrongUtf16Order);
+    expect(
+      replayReviews(scheduler, now, [
+        { id: "💡", grade: "easy", reviewedAt: sameTs },
+        { id: "Ｚ", grade: "again", reviewedAt: sameTs },
+      ]),
+    ).toEqual(expectedTie);
   });
 
   it("calcula la calibración", () => {

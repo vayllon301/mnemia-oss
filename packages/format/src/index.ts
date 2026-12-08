@@ -18,6 +18,9 @@ import { z } from "zod";
 /** Versión del formato. Súbela solo con cambios incompatibles. */
 export const FORMAT_VERSION = 2 as const;
 
+/** Máximo de tarjetas guardadas por idea (mismo límite al crear, importar y editar). */
+export const MAX_CARDS_PER_IDEA = 50;
+
 export const Id = z.string().min(1);
 
 /**
@@ -30,6 +33,15 @@ export const Timestamp = z.iso
 
 /** Texto obligatorio: no vale vacío ni solo espacios. */
 const Text = z.string().trim().min(1);
+
+/** Texto opcional que nunca se guarda vacío: cadena vacía o solo espacios equivale a omitirlo. */
+const OptionalNonEmptyText = z
+  .string()
+  .transform((s) => {
+    const trimmed = s.trim();
+    return trimmed.length > 0 ? trimmed : undefined;
+  })
+  .optional();
 
 /** De qué IA (o de dónde) salió la idea. */
 export const SourceProvider = z.enum(["claude", "chatgpt", "gemini", "manual", "import"]);
@@ -104,17 +116,21 @@ const ideaContent = {
   title: Text,
   /** Puntos clave que debe tener una respuesta correcta. */
   rubric: z.array(Text).min(1),
-  /** El porqué de la idea, para mostrarlo tras responder. */
-  explanation: z.string().optional(),
+  /** El porqué de la idea, para mostrarlo tras responder. Si llega vacío se quita. */
+  explanation: OptionalNonEmptyText,
   /** Temas de los que trata; sirven para intercalar y para buscar ideas cercanas. */
   topics: z.array(Topic).default([]),
   links: z.array(Link).default([]),
-  /** Tarjetas guardadas, con id único dentro de la idea. Siempre hay al menos una, para poder preguntar sin IA. */
-  cards: z.array(Card).min(1),
+  /** Tarjetas guardadas, con id único dentro de la idea (entre 1 y `MAX_CARDS_PER_IDEA`). Siempre hay al menos una, para poder preguntar sin IA. */
+  cards: z.array(Card).min(1).max(MAX_CARDS_PER_IDEA),
 };
 
-/** Reglas que valen para cualquier idea: tarjetas con id único y enlaces sin repetir ni a sí misma. */
-function checkIdea(idea: { id: string; cards: { id: string }[]; links: Link[] }, ctx: z.RefinementCtx): void {
+/** Reglas que valen para cualquier idea: tarjetas con id único, enlaces sin repetir ni a sí misma y sin explicación vacía. */
+function checkIdea(
+  idea: { id: string; explanation?: string | undefined; cards: { id: string }[]; links: Link[] },
+  ctx: z.RefinementCtx,
+): void {
+  if (idea.explanation === undefined) delete idea.explanation;
   const cards = new Set<string>();
   idea.cards.forEach((card, i) => {
     if (cards.has(card.id)) ctx.addIssue({ code: "custom", message: `Id de tarjeta repetido: ${card.id}`, path: ["cards", i, "id"] });
@@ -177,6 +193,35 @@ export type Pace = z.infer<typeof Pace>;
  */
 export const IdeaStatus = z.enum(["inbox", "active", "archived"]);
 export type IdeaStatus = z.infer<typeof IdeaStatus>;
+
+/** Situación desde la que se archivó una idea: adónde vuelve al recuperarla. */
+export const ArchivedFrom = z.enum(["inbox", "active"]);
+export type ArchivedFrom = z.infer<typeof ArchivedFrom>;
+
+/**
+ * Compara dos cadenas por orden de punto de código Unicode (idéntico al orden
+ * binario UTF-8 de SQLite). Evita la diferencia de `<` / `>` en JavaScript
+ * (UTF-16) cuando hay caracteres fuera del plano básico (p. ej. `💡` frente a `Ｚ`).
+ */
+export function compareCodePoints(a: string, b: string): number {
+  if (a === b) return 0;
+  let i = 0;
+  while (i < a.length && i < b.length) {
+    const ca = a.codePointAt(i)!;
+    const cb = b.codePointAt(i)!;
+    if (ca !== cb) return ca - cb;
+    i += ca > 0xffff ? 2 : 1;
+  }
+  return a.length - b.length;
+}
+
+/** Orden canónico de repasos en todos los almacenes y en la reproducción del historial: `(reviewedAt, id)` por puntos de código. */
+export function compareReviews(
+  a: Pick<Review, "id" | "reviewedAt">,
+  b: Pick<Review, "id" | "reviewedAt">,
+): number {
+  return new Date(a.reviewedAt).getTime() - new Date(b.reviewedAt).getTime() || compareCodePoints(a.id, b.id);
+}
 
 /** Una respuesta de la persona sobre una idea en un momento dado. */
 export const Review = z.object({

@@ -9,6 +9,7 @@ import {
   Idea,
   IdeaStatus,
   LinkType,
+  MAX_CARDS_PER_IDEA,
   Pace,
   SourceProvider,
   Topic,
@@ -26,8 +27,10 @@ import {
   lightFeedback,
   planSession,
   recalledIdeaIds,
+  reconcileQueue,
   retention,
   streak,
+  type RemovedQueueIdea,
   type ReviewQueue,
 } from "@mnemia/scheduler";
 import type { Store, StoredIdea, StoreReviewInput } from "./store.js";
@@ -214,7 +217,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       return json(
         ideas
           .filter((item) => (!topic || item.idea.topics.includes(topic)) && (!status || item.status === status))
-          .map(({ idea, state, status: ideaStatus }) => ({
+          .map(({ idea, state, status: ideaStatus, archivedFrom }) => ({
             id: idea.id,
             notebookId: idea.notebookId,
             title: idea.title,
@@ -222,6 +225,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
             forms: idea.cards.map((c) => c.form),
             links: idea.links,
             status: ideaStatus,
+            ...(archivedFrom !== undefined ? { archivedFrom } : {}),
             phase: state.phase,
             due: state.due,
           })),
@@ -245,7 +249,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
               explanation: z.string().optional(),
               topics: z.array(Topic).default([]),
               excerpt: z.string().max(4000).optional(),
-              cards: z.array(CardInput).min(1).max(20),
+              cards: z.array(CardInput).min(1).max(MAX_CARDS_PER_IDEA),
             }),
           )
           .min(1)
@@ -276,7 +280,15 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         status: "inbox" as const,
         deferFirstReview: true,
       }));
-      const saved = await store.addIdeas(created);
+      let saved: StoredIdea[];
+      try {
+        saved = await store.addIdeas(created);
+      } catch (err) {
+        if (err instanceof Error && err.message === `No existe el cuaderno ${notebookId}`) {
+          return unknownNotebook(notebookId);
+        }
+        throw err;
+      }
       return json({
         added: saved.length,
         ids: saved.map((c) => c.idea.id),
@@ -338,7 +350,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       },
     },
     async ({ ideaIds }) => {
-      const accepted = await store.setIdeaStatus(ideaIds, "active", { onlyFrom: "inbox" });
+      const accepted = await store.setIdeaStatus(ideaIds, "active", { onlyFrom: "inbox", at: now().toISOString() });
       return json({ accepted });
     },
   );
@@ -369,7 +381,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     {
       title: "Restaurar ideas archivadas",
       description:
-        "Restaura ideas archivadas para que vuelvan a estar activas y entren en futuras sesiones de repaso. Llama solo después de que la persona lo haya pedido o confirmado.",
+        "Restaura ideas archivadas devolviendo cada una a la situación desde la que se archivó (`active` si ya se había aceptado, `inbox` si se archivó desde la bandeja). Devuelve `restored` y `status` indicando adónde volvió cada idea. Llama solo después de que la persona lo haya pedido o confirmado.",
       inputSchema: { ideaIds: z.array(Id).min(1).max(100) },
       annotations: {
         title: "Restaurar ideas archivadas",
@@ -380,8 +392,17 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       },
     },
     async ({ ideaIds }) => {
-      const restored = await store.setIdeaStatus(ideaIds, "active", { onlyFrom: "archived" });
-      return json({ restored });
+      const entries = await store.restoreIdeas(ideaIds, { at: now().toISOString() });
+      const status: Record<string, "active" | "inbox"> = {};
+      for (const entry of entries) {
+        Object.defineProperty(status, entry.id, {
+          value: entry.status,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      }
+      return json({ restored: entries.map((e) => e.id), status });
     },
   );
 
@@ -435,8 +456,8 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     {
       title: "Añadir tarjetas a una idea",
       description:
-        "Añade a una idea que ya existe más formas de preguntar por ella. No cambia su progreso: se sigue programando la idea.",
-      inputSchema: { ideaId: z.string(), cards: z.array(CardInput).min(1).max(20) },
+        `Añade a una idea que ya existe más formas de preguntar por ella (máximo ${MAX_CARDS_PER_IDEA} tarjetas en total por idea). No cambia su progreso: se sigue programando la idea.`,
+      inputSchema: { ideaId: z.string(), cards: z.array(CardInput).min(1).max(MAX_CARDS_PER_IDEA) },
       annotations: {
         title: "Añadir tarjetas a una idea",
         readOnlyHint: false,
@@ -447,14 +468,24 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     },
     async ({ ideaId, cards }) => {
       const added = cards.map((c) => Card.parse({ ...c, id: randomUUID() }));
-      const total = await store.updateIdeas([ideaId], (found) => {
+      const outcome = await store.updateIdeas<
+        { status: "missing" } | { status: "too_many"; current: number } | { status: "ok"; total: number }
+      >([ideaId], (found) => {
         const idea = found.get(ideaId);
-        if (!idea) return { save: new Map(), result: undefined };
+        if (!idea) return { save: new Map(), result: { status: "missing" } };
+        if (idea.cards.length + added.length > MAX_CARDS_PER_IDEA) {
+          return { save: new Map(), result: { status: "too_many", current: idea.cards.length } };
+        }
         const updated = { ...idea, cards: [...idea.cards, ...added], updatedAt: now().toISOString() };
-        return { save: new Map([[ideaId, updated]]), result: updated.cards.length };
+        return { save: new Map([[ideaId, updated]]), result: { status: "ok", total: updated.cards.length } };
       });
-      if (total === undefined) return fail(`No existe la idea ${ideaId}.`);
-      return json({ ideaId, added: added.length, ids: added.map((c) => c.id), cards: total });
+      if (outcome.status === "missing") return fail(`No existe la idea ${ideaId}.`);
+      if (outcome.status === "too_many") {
+        return fail(
+          `La idea ${ideaId} ya tiene ${outcome.current} tarjetas y el máximo es ${MAX_CARDS_PER_IDEA} (no caben ${added.length} más).`,
+        );
+      }
+      return json({ ideaId, added: added.length, ids: added.map((c) => c.id), cards: outcome.total });
     },
   );
 
@@ -529,10 +560,12 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         "Devuelve las ideas activas que tocan ahora, ordenadas por probabilidad de recuerdo e intercaladas por tema, " +
         "cada una con su tarjeta, la cola inicial de la sesión (`queue`) y (en ritmo `light`) una tarjeta puente opcional (`bridge`) " +
         "reservada fuera de `items` y de `queue` solo para ideas asentadas en recordar que vencieron después del último repaso de la cuenta " +
-        "(si la persona la acepta, llama a record_review con `pace: \"deep\"` sin `queue`; si repasa otras ideas y la salta, " +
+        "(si la persona la acepta, llama a record_review con `pace: \"deep\"`, `bridge: true` y sin `queue`: es un único repaso y la sesión " +
+        "termina tras guardarlo, también con `again`; si repasa otras ideas y la salta, " +
         "sigue vencida, ya no vuelve a reservarse como puente y pasará a `items` en forma `recall` cuando le toque por probabilidad de recuerdo). " +
         "Muestra solo la pregunta, deja que la persona responda (y si quieres, que diga su confianza de 0 a 1) antes " +
         "de enseñar la respuesta, y luego llama a record_review con ideaId, card.id, pace y la cola (`queue`). " +
+        "La cola se reconcilia con las ideas que siguen activas en cada paso: si alguna se archivó o borró a mitad de sesión, sale sola y la respuesta indica cuál y por qué. " +
         "Sigue el `feedback` de record_review (repetir lo fallado, mostrar la explicación o preguntar el porqué). " +
         "Ritmo `light`: recordar, respuesta mental y pocos minutos (tope: el menor entre `limit` y `sessionSize` de los ajustes). " +
         "Ritmo `deep`: cambia la forma de preguntar y pide una respuesta escrita (50 ideas por defecto, 100 como máximo); " +
@@ -597,9 +630,10 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       description:
         "Registra cómo le fue a la persona con una idea activa y la reprograma con FSRS. La calificación la decide la persona. " +
         "Acepta un `reviewId` opcional para reintentos: debe ser un identificador único por repaso (por ejemplo un UUID), nunca un contador como r1 o r2. " +
-        "Repetir el mismo repaso (mismo `reviewId`, misma idea, misma tarjeta o forma y misma calificación) devuelve éxito con `duplicate: true` y el `reviewedAt` original sin volver a programar; " +
-        "si ese `reviewId` ya se usó para otro repaso distinto, falla y hay que usar uno nuevo. " +
-        "Si pasas `queue`, su cabeza debe coincidir con `ideaId` (si no coincide se rechaza sin guardar) y devuelve la cola actualizada y la siguiente idea. " +
+        "Repetir el mismo repaso (mismo `reviewId`, misma idea, misma tarjeta o forma y misma calificación) devuelve éxito con `duplicate: true`, el `reviewedAt` y el `feedback` originales sin volver a programar; " +
+        "si ese `reviewId` fue rechazado antes con el mismo contenido devuelve el mismo error, y si ya se usó para otro repaso distinto falla y hay que usar uno nuevo. " +
+        "Si pasas `queue`, primero se reconcilia con las ideas que siguen activas (quitando las archivadas, borradas o devueltas a bandeja y avisando en `removedFromQueue`), su cabeza debe coincidir con `ideaId` y devuelve la cola actualizada y la siguiente idea. " +
+        "Cuando respondes a la tarjeta puente ofrecida al final de una sesión ligera, pasa `bridge: true` (y `pace: \"deep\"`, sin `queue`): es un solo repaso, `repeatInSession` es siempre `false` y la sesión termina (`sessionFinished: true`), también con `again`. " +
         "Devuelve `feedback` para guiar lo que sigue: si `showExplanation` es true muestra la explicación; si `repeatInSession` " +
         "es true vuelve a preguntar la idea más tarde en esta sesión (con unas 3 ideas por medio) hasta acertarla; si `askWhy` " +
         "es true pide a la persona que explique el porqué.",
@@ -612,6 +646,10 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         grade: Grade.describe("again: no la sabía; hard: con esfuerzo; good: bien; easy: sin pensar"),
         confidence: z.number().min(0).max(1).optional().describe("Confianza declarada antes de ver la respuesta, de 0 a 1"),
         queue: QueueInput.optional().describe("Cola de la sesión devuelta por get_review_session o por el repaso anterior"),
+        bridge: z
+          .boolean()
+          .optional()
+          .describe("Marca este repaso como respuesta a la tarjeta puente de una sesión ligera (único repaso; termina la sesión también con again)"),
       },
       annotations: {
         title: "Registrar repaso",
@@ -621,27 +659,97 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         openWorldHint: false,
       },
     },
-    async ({ reviewId, ideaId, cardId, form, pace, grade, confidence, queue }) => {
-      if (queue !== undefined && currentIdeaId(queue) !== ideaId) {
-        const expected = currentIdeaId(queue);
+    async ({ reviewId, ideaId, cardId, form, pace, grade, confidence, queue, bridge }) => {
+      const isBridge = bridge === true;
+      if (isBridge && queue !== undefined && !isFinished(queue)) {
         return fail(
-          expected === undefined
-            ? `La cola de sesión ya está terminada y no corresponde a la idea ${ideaId}.`
-            : `La idea ${ideaId} no es la actual en la cola de sesión (toca ${expected}).`,
+          "La tarjeta puente va al final de la sesión y fuera de la cola: omite `queue` o termina antes las ideas pendientes.",
         );
       }
+
+      let activeQueue: ReviewQueue | undefined = isBridge ? undefined : queue;
+      let removedFromQueue: RemovedQueueIdea[] = [];
+      let statusById: Map<string, IdeaStatus | "deleted"> | undefined;
+      let isRetryOfRemoved = false;
+
+      if (activeQueue !== undefined) {
+        const uniquePending = [...new Set(activeQueue.pending)];
+        const entries = await Promise.all(
+          uniquePending.map(async (id): Promise<[string, IdeaStatus | "deleted"]> => {
+            const found = await store.getIdea(id);
+            return [id, found ? found.status : "deleted"];
+          }),
+        );
+        statusById = new Map(entries);
+        const reconciled = reconcileQueue(activeQueue, (id) => statusById!.get(id) ?? "deleted");
+        activeQueue = reconciled.queue;
+        removedFromQueue = reconciled.removed;
+
+        const targetWasRemoved = removedFromQueue.some((r) => r.ideaId === ideaId);
+        if (targetWasRemoved) {
+          if (reviewId !== undefined) {
+            const existingReviews = await store.listReviews();
+            isRetryOfRemoved = existingReviews.some((r) => r.id === reviewId);
+          }
+          if (!isRetryOfRemoved) {
+            return json({
+              ideaId,
+              recorded: false,
+              removedFromQueue,
+              queue: activeQueue,
+              nextIdeaId: currentIdeaId(activeQueue) ?? null,
+              sessionFinished: isFinished(activeQueue),
+            });
+          }
+        } else if (currentIdeaId(activeQueue) !== ideaId) {
+          const expected = currentIdeaId(activeQueue);
+          const removedNote =
+            removedFromQueue.length > 0
+              ? ` (salieron de la cola por no estar activas: ${removedFromQueue.map((r) => `${r.ideaId} [${r.reason}]`).join(", ")})`
+              : "";
+          return fail(
+            expected === undefined
+              ? `La cola de sesión ya está terminada y no corresponde a la idea ${ideaId}${removedNote}.`
+              : `La idea ${ideaId} no es la actual en la cola de sesión (toca ${expected})${removedNote}.`,
+          );
+        }
+      }
+
+      const effectivePace = pace ?? (isBridge ? "deep" : undefined);
       const review: StoreReviewInput = {
         id: reviewId ?? randomUUID(),
         ideaId,
         ...(cardId !== undefined ? { cardId } : {}),
         ...(form !== undefined ? { form } : {}),
-        ...(pace ? { pace } : {}),
+        ...(effectivePace ? { pace: effectivePace } : {}),
         grade,
         reviewedAt: now().toISOString(),
         ...(confidence !== undefined ? { confidence } : {}),
       };
-      const outcome = await store.review(review);
+      const outcome = await store.review(review, {
+        rememberRejection: reviewId !== undefined,
+        matchReviewedAt: false,
+      });
       if (!outcome.ok) {
+        if (
+          activeQueue !== undefined &&
+          (outcome.reason === "not_found" || outcome.reason === "not_active") &&
+          currentIdeaId(activeQueue) === ideaId
+        ) {
+          const latest = await store.getIdea(ideaId);
+          if (!latest || latest.status !== "active") {
+            const reason = !latest ? "deleted" : latest.status;
+            const lateReconcile = reconcileQueue(activeQueue, (id) => (id === ideaId ? reason : "active"));
+            return json({
+              ideaId,
+              recorded: false,
+              removedFromQueue: [...removedFromQueue, ...lateReconcile.removed],
+              queue: lateReconcile.queue,
+              nextIdeaId: currentIdeaId(lateReconcile.queue) ?? null,
+              sessionFinished: isFinished(lateReconcile.queue),
+            });
+          }
+        }
         if (outcome.reason === "not_found") return fail(`No existe la idea ${ideaId}.`);
         if (outcome.reason === "not_active") {
           return fail(
@@ -663,10 +771,18 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       const effectiveGrade = outcome.review.grade;
       let nextQueue: ReviewQueue | undefined;
       let feedback = lightFeedback(effectiveGrade, outcome.failures);
-      if (queue) {
-        const answered = answerCurrent(queue, ideaId, effectiveGrade, { gap: REPEAT_GAP }, outcome.failures);
-        nextQueue = answered.queue;
-        feedback = answered.feedback;
+      if (isBridge) {
+        feedback = { ...feedback, repeatInSession: false };
+      } else if (activeQueue !== undefined) {
+        if (isRetryOfRemoved && queue !== undefined && currentIdeaId(queue) === ideaId) {
+          const answered = answerCurrent(queue, ideaId, effectiveGrade, { gap: REPEAT_GAP }, outcome.failures);
+          nextQueue = reconcileQueue(answered.queue, (id) => statusById?.get(id) ?? "active").queue;
+          feedback = answered.feedback;
+        } else {
+          const answered = answerCurrent(activeQueue, ideaId, effectiveGrade, { gap: REPEAT_GAP }, outcome.failures);
+          nextQueue = answered.queue;
+          feedback = answered.feedback;
+        }
       }
       const explanation =
         feedback.showExplanation && !outcome.deleted ? (await store.getIdea(ideaId))?.idea.explanation : undefined;
@@ -680,13 +796,20 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         feedback,
         ...(explanation ? { explanation } : {}),
         ...(feedback.repeatInSession ? { repeatGap: REPEAT_GAP } : {}),
-        ...(nextQueue
+        ...(removedFromQueue.length > 0 ? { removedFromQueue } : {}),
+        ...(isBridge
           ? {
-              queue: nextQueue,
-              nextIdeaId: currentIdeaId(nextQueue) ?? null,
-              sessionFinished: isFinished(nextQueue),
+              ...(queue ? { queue } : {}),
+              nextIdeaId: null,
+              sessionFinished: true,
             }
-          : {}),
+          : nextQueue
+            ? {
+                queue: nextQueue,
+                nextIdeaId: currentIdeaId(nextQueue) ?? null,
+                sessionFinished: isFinished(nextQueue),
+              }
+            : {}),
       });
     },
   );

@@ -20,6 +20,7 @@ import {
   pickBridge,
   planSession,
   recalledIdeaIds,
+  reconcileQueue,
   remaining,
   retention,
   reviewsByDay,
@@ -115,6 +116,27 @@ describe("cola de sesión con reaprendizaje", () => {
     expect(currentIdeaId(q)).toBe("a");
     expect(() => answerCurrent(q, "b", "good")).toThrow(/no es la que toca/);
     expect(currentIdeaId(createQueue([]))).toBeUndefined();
+  });
+
+  it("reconcileQueue quita de pending las ideas archivadas, en bandeja o borradas sin mutar la cola", () => {
+    const q = answerCurrent(createQueue(["a", "b", "c", "d", "e"]), "a", "again").queue;
+    // q.pending = ["b", "c", "d", "a", "e"]
+    const statuses: Record<string, "active" | "archived" | "inbox" | "deleted"> = {
+      b: "deleted",
+      c: "active",
+      d: "inbox",
+      a: "archived",
+      e: "active",
+    };
+    const { queue: next, removed } = reconcileQueue(q, (id) => statuses[id] ?? "deleted");
+    expect(next.pending).toEqual(["c", "e"]);
+    expect(removed).toEqual([
+      { ideaId: "b", reason: "deleted" },
+      { ideaId: "d", reason: "inbox" },
+      { ideaId: "a", reason: "archived" },
+    ]);
+    // No muta la cola original.
+    expect(q.pending).toEqual(["b", "c", "d", "a", "e"]);
   });
 });
 

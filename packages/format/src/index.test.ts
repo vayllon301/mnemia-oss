@@ -4,10 +4,13 @@ import {
   Collection,
   Idea,
   IdeaStatus,
+  MAX_CARDS_PER_IDEA,
   Notebook,
   Review,
   Topic,
   alignReview,
+  compareCodePoints,
+  compareReviews,
   createCollectionFile,
   parseCollectionFile,
   type IdeaContent,
@@ -172,5 +175,50 @@ describe("formato", () => {
     expect(IdeaStatus.safeParse("deleted").success).toBe(false);
     const file = createCollectionFile(collection, [idea("a")]);
     expect("status" in file.ideas[0]!).toBe(false);
+  });
+
+  it("fija un único límite de 50 tarjetas por idea y nunca guarda explicación vacía", () => {
+    expect(MAX_CARDS_PER_IDEA).toBe(50);
+    const mkCards = (n: number) =>
+      Array.from({ length: n }, (_, i) => ({ id: `c-${i}`, form: "recall" as const, prompt: `¿${i}?` }));
+    const base = { id: "i1", notebookId: "n1", title: "t", rubric: ["x"], createdAt: now };
+
+    expect(Idea.safeParse({ ...base, cards: mkCards(50) }).success).toBe(true);
+    expect(Idea.safeParse({ ...base, cards: mkCards(51) }).success).toBe(false);
+    expect(() =>
+      parseCollectionFile({
+        format: "mnemia.collection",
+        version: 2,
+        collection,
+        ideas: [{ id: "a", title: "t", rubric: ["x"], cards: mkCards(51) }],
+      }),
+    ).toThrow();
+
+    const emptyExpl = Idea.parse({ ...base, cards: mkCards(1), explanation: "" });
+    expect("explanation" in emptyExpl).toBe(false);
+    const blankExpl = Idea.parse({ ...base, cards: mkCards(1), explanation: "   \n\t " });
+    expect("explanation" in blankExpl).toBe(false);
+    const trimmedExpl = Idea.parse({ ...base, cards: mkCards(1), explanation: "  porque sí  " });
+    expect(trimmedExpl.explanation).toBe("porque sí");
+    const colEmpty = parseCollectionFile({
+      format: "mnemia.collection",
+      version: 2,
+      collection,
+      ideas: [{ id: "a", title: "t", rubric: ["x"], explanation: "", cards: mkCards(1) }],
+    });
+    expect("explanation" in colEmpty.ideas[0]!).toBe(false);
+  });
+
+  it("desempata ids de repasos por orden de punto de código Unicode (fuera del plano básico)", () => {
+    // En UTF-16 `"💡" < "Ｚ"` (0xD83D < 0xFF3A), pero por punto de código / UTF-8 `Ｚ` (U+FF3A) va antes que `💡` (U+1F4A1).
+    expect("💡" < "Ｚ").toBe(true);
+    expect(compareCodePoints("Ｚ", "💡")).toBeLessThan(0);
+    expect(compareCodePoints("💡", "Ｚ")).toBeGreaterThan(0);
+    const reviews = [
+      { id: "💡", reviewedAt: now },
+      { id: "Ｚ", reviewedAt: now },
+      { id: "a", reviewedAt: now },
+    ];
+    expect([...reviews].sort(compareReviews).map((r) => r.id)).toEqual(["a", "Ｚ", "💡"]);
   });
 });
