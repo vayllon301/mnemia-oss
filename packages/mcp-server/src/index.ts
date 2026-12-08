@@ -7,6 +7,7 @@ export {
 } from "./server.js";
 export {
   activeRetiredForm,
+  alignDeletedIdeaReview,
   applySettingsPatch,
   archivedFromOf,
   DEFAULT_SESSION_SIZE,
@@ -17,6 +18,8 @@ export {
   isSameReviewRetry,
   isSameSyncReview,
   jsonFileStore,
+  linkLockFile,
+  matchesExpectedUpdatedAt,
   matchesRejectionKey,
   MAX_REJECTED_REVIEWS,
   MAX_STATUS_HISTORY,
@@ -37,6 +40,8 @@ export {
   type DeletedIdeaRecord,
   type JsonFileStoreOptions,
   type ReviewOutcome,
+  type SetIdeaStatusCheckedOptions,
+  type SetIdeaStatusResult,
   type Settings,
   type StatusChange,
   type StatusDecision,

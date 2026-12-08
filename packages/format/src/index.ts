@@ -52,11 +52,27 @@ export function isWellFormedUnicode(value: string): boolean {
   return true;
 }
 
+/**
+ * Comprueba que una cadena no contiene caracteres de control ASCII
+ * (U+0000–U+001F ni U+007F), que rompen nombres de ruta o se truncan en NUL
+ * al cruzar fronteras C (p. ej. SQLite en Node 22.13).
+ */
+export function hasControlChars(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
 export const Id = z
   .string()
   .min(1)
   .max(MAX_ID_LENGTH)
-  .refine(isWellFormedUnicode, "El identificador debe ser texto Unicode válido (sin sustitutos sueltos)");
+  .refine(
+    (value) => isWellFormedUnicode(value) && !hasControlChars(value),
+    "El identificador debe ser texto Unicode válido sin sustitutos sueltos ni caracteres de control",
+  );
 
 /**
  * Fecha y hora en UTC. No admite más precisión que milisegundos: es lo que se

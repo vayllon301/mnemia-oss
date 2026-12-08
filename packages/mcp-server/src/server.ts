@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import {
+  ArchivedFrom,
   Card,
   Form,
   Grade,
@@ -12,6 +13,7 @@ import {
   MAX_CARDS_PER_IDEA,
   Pace,
   SourceProvider,
+  Timestamp,
   Topic,
   Notebook,
 } from "@mnemia/format";
@@ -111,6 +113,49 @@ const QueueInput = z.object({
   completed: z.array(Id).default([]),
   answered: z.number().int().nonnegative().default(0),
 });
+
+// Mapa seguro frente a claves como "__proto__" o "constructor": id de idea → updatedAt visto (o null si no tenía).
+const ExpectedUpdatedAtMap = z
+  .unknown()
+  .superRefine((val, ctx) => {
+    if (typeof val !== "object" || val === null || Array.isArray(val)) {
+      ctx.addIssue({ code: "custom", message: "Se esperaba un objeto de id de idea a updatedAt o null" });
+      return;
+    }
+    for (const [k, v] of Object.entries(val)) {
+      const parsedKey = Id.safeParse(k);
+      if (!parsedKey.success) {
+        for (const issue of parsedKey.error.issues) {
+          ctx.addIssue({ ...issue, path: [k, ...issue.path] });
+        }
+      }
+      const parsedVal = Timestamp.nullable().safeParse(v);
+      if (!parsedVal.success) {
+        for (const issue of parsedVal.error.issues) {
+          ctx.addIssue({ ...issue, path: [k, ...issue.path] });
+        }
+      }
+    }
+  })
+  .transform((val) => {
+    const out: Record<string, string | null> = {};
+    for (const [k, v] of Object.entries(val as Record<string, string | null>)) {
+      Object.defineProperty(out, k, { value: v, enumerable: true, writable: true, configurable: true });
+    }
+    return out;
+  });
+
+function missingExpectedVersions(
+  ideaIds: readonly string[],
+  expectedUpdatedAt: Readonly<Record<string, string | null>> | undefined,
+): string[] {
+  if (expectedUpdatedAt === undefined) return [];
+  const missing: string[] = [];
+  for (const id of new Set(ideaIds)) {
+    if (!Object.hasOwn(expectedUpdatedAt, id)) missing.push(id);
+  }
+  return missing;
+}
 
 const TimeZoneInput = z.string().refine(isValidTimeZone, "Zona horaria IANA no válida");
 
@@ -309,7 +354,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     {
       title: "Ver bandeja",
       description:
-        "Muestra las ideas que esperan en la bandeja por orden de llegada, con su rúbrica y tarjetas, para que la persona decida cuáles aceptar (accept_ideas) y cuáles archivar (archive_ideas).",
+        "Muestra las ideas que esperan en la bandeja por orden de llegada, con su rúbrica, tarjetas y versión (`updatedAt`, o `null` si aún no se ha editado), para que la persona decida cuáles aceptar (accept_ideas) y cuáles archivar (archive_ideas). Pasa esas versiones en `expectedUpdatedAt` al aceptar o archivar para no activar ni archivar una propuesta modificada en otra sesión sin verla.",
       inputSchema: { notebookId: Id.optional() },
       annotations: {
         title: "Ver bandeja",
@@ -334,6 +379,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
           topics: idea.topics,
           cards: idea.cards,
           createdAt: idea.createdAt,
+          updatedAt: idea.updatedAt ?? null,
           firstReviewFrom: firstReviewFrom ?? state.due,
         })),
       });
@@ -345,8 +391,13 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     {
       title: "Aceptar ideas de la bandeja",
       description:
-        "Acepta ideas de la bandeja para que pasen a activas y entren en futuras sesiones de repaso. Llama solo después de que la persona las haya visto y aprobado.",
-      inputSchema: { ideaIds: z.array(Id).min(1).max(100) },
+        "Acepta ideas de la bandeja para que pasen a activas y entren en futuras sesiones de repaso. Llama solo después de que la persona las haya visto y aprobado. Pasa `expectedUpdatedAt` con el mapa de cada id de `ideaIds` al `updatedAt` visto en `list_inbox` (`null` si no tenía): si alguna cambió en otra sesión, no se acepta y vuelve en `stale` para volver a mostrarla antes de aceptar.",
+      inputSchema: {
+        ideaIds: z.array(Id).min(1).max(100),
+        expectedUpdatedAt: ExpectedUpdatedAtMap.optional().describe(
+          "Mapa opcional `id -> updatedAt | null` con la versión vista en list_inbox (si se pasa, debe cubrir todos los ideaIds)",
+        ),
+      },
       annotations: {
         title: "Aceptar ideas de la bandeja",
         readOnlyHint: false,
@@ -355,9 +406,17 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         openWorldHint: false,
       },
     },
-    async ({ ideaIds }) => {
-      const accepted = await store.setIdeaStatus(ideaIds, "active", { onlyFrom: "inbox", at: now().toISOString() });
-      return json({ accepted });
+    async ({ ideaIds, expectedUpdatedAt }) => {
+      const missing = missingExpectedVersions(ideaIds, expectedUpdatedAt);
+      if (missing.length > 0) {
+        return fail(`Falta expectedUpdatedAt para estas ideas: ${missing.join(", ")}.`);
+      }
+      const { changed, stale } = await store.setIdeaStatusChecked(ideaIds, "active", {
+        onlyFrom: "inbox",
+        at: now().toISOString(),
+        ...(expectedUpdatedAt !== undefined ? { expectedUpdatedAt } : {}),
+      });
+      return json({ accepted: changed, stale });
     },
   );
 
@@ -366,8 +425,16 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     {
       title: "Archivar ideas",
       description:
-        "Archiva ideas (desde la bandeja o activas) para que no entren en sesiones. Conservan su historial si ya tenían repasos. Llama solo después de que la persona lo haya pedido o confirmado.",
-      inputSchema: { ideaIds: z.array(Id).min(1).max(100) },
+        "Archiva ideas (desde la bandeja o activas) para que no entren en sesiones. Conservan su historial si ya tenían repasos. Llama solo después de que la persona lo haya pedido o confirmado. Al archivar propuestas vistas en `list_inbox`, pasa `expectedUpdatedAt` (con el `updatedAt` visto, o `null` si no tenía) y `expectedStatus: \"inbox\"`: si alguna cambió de contenido o ya salió de la bandeja en otra sesión, no se archiva y vuelve en `stale`.",
+      inputSchema: {
+        ideaIds: z.array(Id).min(1).max(100),
+        expectedUpdatedAt: ExpectedUpdatedAtMap.optional().describe(
+          "Mapa opcional `id -> updatedAt | null` con la versión vista (si se pasa, debe cubrir todos los ideaIds)",
+        ),
+        expectedStatus: ArchivedFrom.optional().describe(
+          'Situación esperada antes de archivar ("inbox" o "active"); si alguna idea ya está en otra situación, sale en `stale` sin archivarse',
+        ),
+      },
       annotations: {
         title: "Archivar ideas",
         readOnlyHint: false,
@@ -376,9 +443,17 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         openWorldHint: false,
       },
     },
-    async ({ ideaIds }) => {
-      const archived = await store.setIdeaStatus(ideaIds, "archived", { at: now().toISOString() });
-      return json({ archived });
+    async ({ ideaIds, expectedUpdatedAt, expectedStatus }) => {
+      const missing = missingExpectedVersions(ideaIds, expectedUpdatedAt);
+      if (missing.length > 0) {
+        return fail(`Falta expectedUpdatedAt para estas ideas: ${missing.join(", ")}.`);
+      }
+      const { changed, stale } = await store.setIdeaStatusChecked(ideaIds, "archived", {
+        at: now().toISOString(),
+        ...(expectedStatus !== undefined ? { expectedStatus } : {}),
+        ...(expectedUpdatedAt !== undefined ? { expectedUpdatedAt } : {}),
+      });
+      return json({ archived: changed, stale });
     },
   );
 
@@ -741,7 +816,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         reviewedAt: now().toISOString(),
         ...(confidence !== undefined ? { confidence } : {}),
       };
-      const outcome = await store.review(review, { rememberRejection: false });
+      const outcome = await store.review(review, { rememberRejection: false, bridge: isBridge });
       if (!outcome.ok) {
         if (
           activeQueue !== undefined &&
@@ -789,9 +864,10 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         );
       }
       const effectiveGrade = outcome.review.grade;
+      const effectiveBridge = outcome.duplicate ? outcome.bridge === true : isBridge;
       let nextQueue: ReviewQueue | undefined;
       let feedback = lightFeedback(effectiveGrade, outcome.failures);
-      if (isBridge) {
+      if (effectiveBridge) {
         feedback = { ...feedback, repeatInSession: false };
       } else if (activeQueue !== undefined) {
         if (isRetryOfRemoved && queue !== undefined && currentIdeaId(queue) === ideaId) {
@@ -821,7 +897,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         ...(explanation ? { explanation } : {}),
         ...(feedback.repeatInSession ? { repeatGap: REPEAT_GAP } : {}),
         ...(removedFromQueue.length > 0 ? { removedFromQueue } : {}),
-        ...(isBridge
+        ...(effectiveBridge
           ? {
               ...(queue ? { queue } : {}),
               nextIdeaId: null,

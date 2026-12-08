@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { link, mkdir, open, readdir, readFile, rename, stat, unlink } from "node:fs/promises";
-import { hostname } from "node:os";
+import { hostname, uptime } from "node:os";
 import { basename, dirname, join } from "node:path";
 import {
   alignReview,
@@ -96,7 +96,15 @@ export type StoreReviewFailure =
   | { ok: false; reason: "card_mismatch"; message: string };
 
 export type ReviewOutcome =
-  | { ok: true; state?: SchedulingState; failures: number; duplicate: boolean; deleted?: boolean; review: Review }
+  | {
+      ok: true;
+      state?: SchedulingState;
+      failures: number;
+      duplicate: boolean;
+      deleted?: boolean;
+      bridge?: boolean;
+      review: Review;
+    }
   | StoreReviewFailure
   | { ok: false; reason: "duplicate_conflict"; existingIdeaId: string; existingReviewedAt: string };
 
@@ -108,6 +116,8 @@ export interface StoreReviewOptions {
    * ni guarda rechazos recordados. Por defecto `true`.
    */
   rememberRejection?: boolean;
+  /** Marca si este repaso correspondió a la tarjeta puente de una sesión ligera. */
+  bridge?: boolean;
 }
 
 /** Rechazo recordado en el almacén autoalojado/memoria, indexado por `(id, ideaId, reviewedAt)` en orden de inserción. */
@@ -125,6 +135,32 @@ export interface DeletedIdeaRecord {
   createdAt: string;
   statusHistory: StatusChange[];
   firstReviewFrom?: string;
+  /** Tarjetas vigentes de la idea al borrarse (`cardId -> form`). */
+  cards: Record<string, Form>;
+  /** Tarjetas retiradas todavía vigentes al borrarse (`cardId -> { form, retiredAt }`). */
+  retiredCards?: Record<string, RetiredCard>;
+}
+
+export interface SetIdeaStatusCheckedOptions {
+  onlyFrom?: IdeaStatus;
+  /**
+   * Situación esperada de cada idea antes del cambio (por ejemplo `"inbox"` al
+   * archivar propuestas vistas en la bandeja). Si una idea existente no está en
+   * esa situación, no se modifica y sale en `stale`.
+   */
+  expectedStatus?: IdeaStatus;
+  at?: string;
+  /**
+   * Mapa de versión esperada (`id -> updatedAt | null`). Si se pasa, debe
+   * incluir una entrada para cada id de `ids`; las ideas cuya `updatedAt` no
+   * coincida no se modifican y salen en `stale`.
+   */
+  expectedUpdatedAt?: Readonly<Record<string, string | null>>;
+}
+
+export interface SetIdeaStatusResult {
+  changed: string[];
+  stale: string[];
 }
 
 export type StatusDecision =
@@ -191,6 +227,12 @@ export interface Store {
    */
   setIdeaStatus(ids: string[], status: IdeaStatus, options?: { onlyFrom?: IdeaStatus; at?: string }): Promise<string[]>;
   /**
+   * Igual que `setIdeaStatus`, pero admite `expectedUpdatedAt` (con una entrada
+   * obligatoria por cada id indicado) y devuelve tanto los ids cambiados como
+   * los que no coincidieron (`stale`) sin tocar estos últimos.
+   */
+  setIdeaStatusChecked(ids: string[], status: IdeaStatus, options?: SetIdeaStatusCheckedOptions): Promise<SetIdeaStatusResult>;
+  /**
    * Recupera ideas archivadas devolviendo cada una a la situación desde la que
    * se archivó (`active` si ya se había aceptado, `inbox` si nunca se aceptó).
    * Ignora las que no existen o no están archivadas.
@@ -210,7 +252,7 @@ export interface Store {
 }
 
 /** Versión del archivo de datos autoalojado. Súbela cuando cambie su forma. */
-export const STORE_VERSION = 7;
+export const STORE_VERSION = 8;
 
 /** Forma del archivo JSON de la versión autoalojada. */
 export interface StoreData {
@@ -227,12 +269,14 @@ export interface StoreData {
   firstReviewFrom: Record<string, string>;
   /** Tarjetas retiradas de cada idea con su forma original y fecha de retirada, por id de idea. */
   retiredCards: Record<string, Record<string, RetiredCard>>;
-  /** Ideas borradas (`id -> registro de borrado`): no se reutilizan y conservan metadatos para validar repasos anteriores al borrado. */
+  /** Ideas borradas (`id -> registro de borrado`): no se reutilizan y conservan metadatos y tarjetas para validar repasos anteriores al borrado. */
   deletedIdeas: Record<string, DeletedIdeaRecord>;
   /** Rechazos recordados indexados por `(id, ideaId, reviewedAt)` en orden de inserción (90 días, tope `MAX_REJECTED_REVIEWS`). */
   rejectedReviews: StoredRejection[];
   /** Fallos acumulados (`again`) al confirmarse cada repaso, para que un reintento conserve su feedback original aunque luego entre un repaso anterior. */
   reviewFailures: Record<string, number>;
+  /** Repasos confirmados como tarjeta puente (`reviewId -> true`), para que un reintento conserve `repeatInSession: false`. */
+  reviewBridges: Record<string, true>;
   reviews: Review[];
   settings: Settings;
 }
@@ -251,6 +295,7 @@ const empty = (): StoreData => ({
   deletedIdeas: {},
   rejectedReviews: [],
   reviewFailures: {},
+  reviewBridges: {},
   reviews: [],
   settings: defaultSettings(),
 });
@@ -358,15 +403,54 @@ export function nextUpdatedAt(item: { createdAt: string; updatedAt?: string | un
 }
 
 /**
+ * Comprueba si el `updatedAt` actual de una idea coincide con el valor esperado
+ * (`null` exige que la idea todavía no tenga `updatedAt`).
+ */
+export function matchesExpectedUpdatedAt(
+  currentUpdatedAt: string | undefined,
+  expectedUpdatedAt: string | null,
+): boolean {
+  return expectedUpdatedAt === null
+    ? currentUpdatedAt === undefined
+    : currentUpdatedAt !== undefined &&
+        new Date(currentUpdatedAt).getTime() === new Date(expectedUpdatedAt).getTime();
+}
+
+/**
+ * Valida tarjeta y forma de un repaso para una idea borrada usando el mapa de
+ * tarjetas conservado al borrarla (vigentes y retiradas), con las mismas reglas
+ * que `alignReview` sobre una idea viva y sin inferir ninguna forma.
+ */
+export function alignDeletedIdeaReview<
+  T extends { ideaId: string; cardId?: string | undefined; form?: Form | undefined },
+>(
+  deleted: DeletedIdeaRecord,
+  review: T,
+): { ok: true; review: Omit<T, "form"> & { form: Form } } | { ok: false; reason: string } {
+  if (review.cardId !== undefined) {
+    const activeForm = getOwn(deleted.cards, review.cardId);
+    if (activeForm !== undefined) return { ok: true, review: { ...review, form: activeForm } };
+    const retired = getOwn(deleted.retiredCards, review.cardId);
+    if (retired !== undefined) return { ok: true, review: { ...review, form: retired.form } };
+    return { ok: false, reason: `La tarjeta ${review.cardId} no es de la idea ${review.ideaId}` };
+  }
+  if (!review.form) {
+    return { ok: false, reason: "Indica la tarjeta (cardId) o la forma (form) con la que se preguntó" };
+  }
+  return { ok: true, review: { ...review, form: review.form } };
+}
+
+/**
  * Decide si una idea estaba activa en `atMs` usando su historial de situaciones
  * y el margen de reloj `clockSkewMs` (5 min en sincronización con reloj de
  * dispositivo, 0 en servidor local).
  *
- * Un intervalo activo `[inicio, fin)` admite `atMs` si
- * `atMs >= inicio - clockSkewMs` y (`fin === Infinity` o `atMs < fin + clockSkewMs`),
- * descartando intervalos de duración nula (`fin <= inicio`). Si el historial fue
- * compactado más allá de 90 días o 64 cambios, una fecha anterior a la primera
- * entrada retenida falla cerrado indicando `reason: "history_compacted"`.
+ * Si el historial fue compactado más allá de 90 días o 64 cambios, cualquier
+ * fecha anterior a la primera entrada retenida se comprueba ANTES de aplicar el
+ * margen de reloj y falla cerrado indicando `reason: "history_compacted"`.
+ * Dentro de la ventana retenida, un intervalo activo `[inicio, fin)` admite
+ * `atMs` si `atMs >= inicio - clockSkewMs` y (`fin === Infinity` o `atMs < fin + clockSkewMs`),
+ * descartando intervalos de duración nula (`fin <= inicio`).
  */
 export function statusDecisionAt(
   status: IdeaStatus,
@@ -378,6 +462,13 @@ export function statusDecisionAt(
   const history =
     statusHistory && statusHistory.length > 0 ? statusHistory : initialStatusHistory(status, createdAt);
 
+  const firstEntry = history[0]!;
+  const firstAtMs = new Date(firstEntry.at).getTime();
+  const createdAtMs = new Date(createdAt).getTime();
+  if (firstAtMs > createdAtMs && atMs < firstAtMs) {
+    return { active: false, reason: "history_compacted", retainedFrom: firstEntry.at };
+  }
+
   for (let i = 0; i < history.length; i += 1) {
     const entry = history[i]!;
     if (entry.status !== "active") continue;
@@ -387,13 +478,6 @@ export function statusDecisionAt(
     if (atMs >= startMs - clockSkewMs && (endMs === Infinity || atMs < endMs + clockSkewMs)) {
       return { active: true };
     }
-  }
-
-  const firstEntry = history[0]!;
-  const firstAtMs = new Date(firstEntry.at).getTime();
-  const createdAtMs = new Date(createdAt).getTime();
-  if (atMs < firstAtMs && firstAtMs > createdAtMs) {
-    return { active: false, reason: "history_compacted", retainedFrom: firstEntry.at };
   }
 
   let effective: IdeaStatus | undefined;
@@ -669,6 +753,7 @@ function documentStore(
   const removeIdeas = (d: StoreData, removedIds: Set<string>, atIso: string) => {
     if (removedIds.size === 0) return;
     const atDate = new Date(atIso);
+    const deletedAtMs = atDate.getTime();
     const deletedAtIso = atDate.toISOString();
     for (const idea of d.ideas) {
       if (!removedIds.has(idea.id)) continue;
@@ -679,11 +764,24 @@ function documentStore(
           ? currentHistory
           : initialStatusHistory(currentStatus, idea.createdAt);
       const firstReviewFrom = getOwn(d.firstReviewFrom, idea.id);
+      const cards: Record<string, Form> = {};
+      for (const card of idea.cards) setOwn(cards, card.id, card.form);
+      const existingRetired = getOwn(d.retiredCards, idea.id);
+      let retiredCards: Record<string, RetiredCard> | undefined;
+      if (existingRetired) {
+        for (const [cardId, entry] of Object.entries(existingRetired)) {
+          if (deletedAtMs - new Date(entry.retiredAt).getTime() > RETIRED_CARD_TTL_MS) continue;
+          if (!retiredCards) retiredCards = {};
+          setOwn(retiredCards, cardId, entry);
+        }
+      }
       setOwn(d.deletedIdeas, idea.id, {
         deletedAt: deletedAtIso,
         createdAt: idea.createdAt,
         statusHistory,
         ...(firstReviewFrom !== undefined ? { firstReviewFrom } : {}),
+        cards,
+        ...(retiredCards !== undefined ? { retiredCards } : {}),
       });
     }
     d.ideas = d.ideas
@@ -813,6 +911,47 @@ function documentStore(
         removeIdeas(d, new Set([id]), options?.at ?? now().toISOString());
         return [true, true];
       }),
+    setIdeaStatusChecked: (ids, status, options) =>
+      runWrite((d) => {
+        const uniqueIds = [...new Set(ids)];
+        const expectedMap = options?.expectedUpdatedAt;
+        if (expectedMap !== undefined) {
+          for (const id of uniqueIds) {
+            if (!Object.hasOwn(expectedMap, id)) {
+              throw new RangeError(`Falta expectedUpdatedAt para la idea ${id}`);
+            }
+          }
+        }
+        const byId = new Map(d.ideas.map((i) => [i.id, i]));
+        const atIso = options?.at ?? now().toISOString();
+        const changed: string[] = [];
+        const stale: string[] = [];
+        for (const id of uniqueIds) {
+          const idea = byId.get(id);
+          if (!idea) continue;
+          const current = getOwn(d.status, id) ?? "active";
+          if (options?.onlyFrom && current !== options.onlyFrom) continue;
+          if (options?.expectedStatus !== undefined && current !== options.expectedStatus) {
+            stale.push(id);
+            continue;
+          }
+          if (expectedMap !== undefined) {
+            if (!matchesExpectedUpdatedAt(idea.updatedAt, expectedMap[id]!)) {
+              stale.push(id);
+              continue;
+            }
+          }
+          if (current === status) continue;
+          const nextHistory = recordStatusChange(getOwn(d.statusHistory, id), status, atIso, {
+            status: current,
+            createdAt: idea.createdAt,
+          });
+          setOwn(d.status, id, status);
+          setOwn(d.statusHistory, id, nextHistory);
+          changed.push(id);
+        }
+        return [{ changed, stale }, changed.length > 0];
+      }),
     setIdeaStatus: (ids, status, options) =>
       runWrite((d) => {
         const byId = new Map(d.ideas.map((i) => [i.id, i]));
@@ -866,6 +1005,7 @@ function documentStore(
         const nowMs = nowDate.getTime();
         const nowIso = nowDate.toISOString();
         const rememberRejection = options?.rememberRejection ?? true;
+        const isBridge = options?.bridge === true;
         const normalizedAt = normalizeReviewedAt(review.reviewedAt);
 
         let rejectionMutated = false;
@@ -899,12 +1039,30 @@ function documentStore(
           const storedFailures = getOwn(d.reviewFailures, existing.id);
           const failures =
             storedFailures ?? failuresUpTo(d.reviews.filter((r) => r.ideaId === existing.ideaId), existing);
+          const wasBridge = getOwn(d.reviewBridges, existing.id) === true;
           if (!idea) {
-            return [{ ok: true, failures, duplicate: true, deleted: true, review: existing }, rejectionMutated];
+            return [
+              {
+                ok: true,
+                failures,
+                duplicate: true,
+                deleted: true,
+                ...(wasBridge ? { bridge: true } : {}),
+                review: existing,
+              },
+              rejectionMutated,
+            ];
           }
           const current = stored(d, idea, false);
           return [
-            { ok: true, state: current.state, failures, duplicate: true, review: existing },
+            {
+              ok: true,
+              state: current.state,
+              failures,
+              duplicate: true,
+              ...(wasBridge ? { bridge: true } : {}),
+              review: existing,
+            },
             rejectionMutated,
           ];
         }
@@ -947,25 +1105,27 @@ function documentStore(
           if (deleted.firstReviewFrom && atMs < new Date(deleted.firstReviewFrom).getTime()) {
             return failWith({ ok: false, reason: "too_early", firstReviewFrom: deleted.firstReviewFrom });
           }
-          if (review.cardId === undefined && !review.form) {
-            return failWith({
-              ok: false,
-              reason: "card_mismatch",
-              message: "Indica la tarjeta (cardId) o la forma (form) con la que se preguntó",
-            });
+          const alignedDeleted = alignDeletedIdeaReview(deleted, review);
+          if (!alignedDeleted.ok) {
+            return failWith({ ok: false, reason: "card_mismatch", message: alignedDeleted.reason });
           }
-          const inferredForm =
-            review.form ??
-            (review.cardId !== undefined
-              ? d.reviews.find((r) => r.ideaId === review.ideaId && r.cardId === review.cardId)?.form
-              : undefined) ??
-            "recall";
-          const saved: Review = { ...review, form: inferredForm, reviewedAt: normalizedAt };
+          const saved: Review = { ...alignedDeleted.review, reviewedAt: normalizedAt };
           d.reviews.push(saved);
           const history = d.reviews.filter((r) => r.ideaId === review.ideaId);
           const failures = failuresUpTo(history, saved);
           setOwn(d.reviewFailures, saved.id, failures);
-          return [{ ok: true, failures, duplicate: false, deleted: true, review: saved }, true];
+          if (isBridge) setOwn(d.reviewBridges, saved.id, true);
+          return [
+            {
+              ok: true,
+              failures,
+              duplicate: false,
+              deleted: true,
+              ...(isBridge ? { bridge: true } : {}),
+              review: saved,
+            },
+            true,
+          ];
         }
         const current = stored(d, idea, true);
         if (atMs < new Date(current.idea.createdAt).getTime()) {
@@ -993,7 +1153,18 @@ function documentStore(
         setOwn(d.states, idea.id, state);
         const failures = failuresUpTo(history, saved);
         setOwn(d.reviewFailures, saved.id, failures);
-        return [{ ok: true, state, failures, duplicate: false, review: saved }, true];
+        if (isBridge) setOwn(d.reviewBridges, saved.id, true);
+        return [
+          {
+            ok: true,
+            state,
+            failures,
+            duplicate: false,
+            ...(isBridge ? { bridge: true } : {}),
+            review: saved,
+          },
+          true,
+        ];
       }),
     listReviews: () => read((d) => [...d.reviews].sort(compareReviews)),
     getSettings: () => read((d) => ({ ...defaultSettings(), ...d.settings })),
@@ -1039,6 +1210,13 @@ interface LockMetadata {
   createdAt?: number;
 }
 
+interface ValidLockMetadata {
+  pid: number;
+  token: string;
+  host: string;
+  createdAt?: number;
+}
+
 interface LockState {
   ageMs: number;
   ino: number;
@@ -1050,13 +1228,31 @@ type LockClassification =
   | { kind: "live_local"; pid: number }
   | { kind: "dead_local"; pid: number }
   | { kind: "other_host"; host: string }
-  | { kind: "corrupt_recent" }
   | { kind: "corrupt_abandoned" };
+
+type ReapOutcome = "reaped" | "busy" | "generations_exhausted";
 
 const DEFAULT_LOCK_TIMEOUT_MS = 5_000;
 const DEFAULT_LOCK_RETRY_MS = 10;
-const CORRUPT_LOCK_GRACE_MS = 2_000;
 const MAX_REAP_GENERATIONS = 16;
+/** Margen sobre `Date.now() - os.uptime() * 1000` para absorber pequeños ajustes de reloj al arrancar. */
+const BOOT_TIME_SLACK_MS = 60_000;
+
+/** Tokens de bloqueos o testigos de limpieza actualmente tomados por este proceso. */
+const activeLocalLockTokens = new Set<string>();
+
+function hasValidLockMeta(meta: LockMetadata | undefined): meta is ValidLockMetadata {
+  return (
+    meta !== undefined &&
+    typeof meta.host === "string" &&
+    meta.host.length > 0 &&
+    typeof meta.token === "string" &&
+    meta.token.length > 0 &&
+    typeof meta.pid === "number" &&
+    Number.isInteger(meta.pid) &&
+    meta.pid > 0
+  );
+}
 
 function isProcessAlive(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) return false;
@@ -1074,22 +1270,56 @@ function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+/**
+ * Enlaza un candidato ya escrito al destino de bloqueo de forma atómica.
+ * Convierte errores de sistemas de archivos sin enlaces duros (exFAT, FAT) en
+ * un mensaje claro en español.
+ */
+export async function linkLockFile(
+  candPath: string,
+  targetPath: string,
+  linkImpl: (existingPath: string, newPath: string) => Promise<void> = link,
+): Promise<boolean> {
+  try {
+    await linkImpl(candPath, targetPath);
+    return true;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "EEXIST") return false;
+    if (code === "EPERM" || code === "ENOTSUP" || code === "EOPNOTSUPP" || code === "ENOSYS") {
+      throw new Error(
+        `El sistema de archivos de ${dirname(targetPath)} no admite enlaces duros (por ejemplo exFAT o FAT), necesarios para el bloqueo seguro ${targetPath}. Mueve el archivo de datos a un sistema de archivos local compatible (APFS, ext4, NTFS, etc.).`,
+        { cause: err },
+      );
+    }
+    throw err;
+  }
+}
+
 async function createFileAtomically(targetPath: string, candPath: string, payload: string): Promise<boolean> {
   let fh;
   try {
     fh = await open(candPath, "wx");
     await fh.writeFile(payload, "utf8");
-    await fh.sync();
     await fh.close();
     fh = undefined;
-    await link(candPath, targetPath);
-    return true;
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "EEXIST") return false;
-    throw err;
+    return await linkLockFile(candPath, targetPath);
   } finally {
     if (fh) await fh.close().catch(() => undefined);
     await unlink(candPath).catch(() => undefined);
+  }
+}
+
+/** Sincroniza el directorio padre tras `rename` (mejor esfuerzo: nunca marca la escritura como fallida). */
+async function syncDirectoryBestEffort(dir: string): Promise<void> {
+  let dirFh;
+  try {
+    dirFh = await open(dir, "r");
+    await dirFh.sync();
+  } catch {
+    // Algunos sistemas de archivos o plataformas no permiten sincronizar directorios; el rename ya está confirmado.
+  } finally {
+    if (dirFh) await dirFh.close().catch(() => undefined);
   }
 }
 
@@ -1118,18 +1348,34 @@ async function readLockState(lockPath: string): Promise<LockState | null> {
 
 /**
  * Clasifica un bloqueo existente:
- * - Un proceso local vivo NUNCA se considera abandonado, tenga la edad que tenga.
- * - Un bloqueo de otra máquina NUNCA se roba (no se puede comprobar si su PID sigue vivo).
- * - Solo se limpia un bloqueo cuyo PID local está muerto o un bloqueo corrupto tras la ventana de gracia.
+ * - Un bloqueo con contenido inválido o incompleto (p. ej. `{}` o vacío) se trata como abandonado.
+ * - Un bloqueo de otra máquina NUNCA se roba automáticamente.
+ * - Un bloqueo local creado antes del arranque de la máquina, o con el PID de este proceso
+ *   cuyo token no ha tomado este proceso (PID reutilizado), o con un PID muerto, está abandonado.
+ * - Un bloqueo de otro proceso local vivo creado en este arranque NUNCA se roba por antigüedad.
  */
-function classifyLock(state: LockState, currentHost: string, corruptGraceMs: number): LockClassification {
+function classifyLock(state: LockState, currentHost: string, bootTimeMs: number): LockClassification {
   const meta = state.meta;
-  if (meta && typeof meta.host === "string" && meta.host.length > 0 && typeof meta.pid === "number" && Number.isInteger(meta.pid) && meta.pid > 0) {
-    if (meta.host !== currentHost) return { kind: "other_host", host: meta.host };
-    if (isProcessAlive(meta.pid)) return { kind: "live_local", pid: meta.pid };
+  if (!hasValidLockMeta(meta)) {
+    return { kind: "corrupt_abandoned" };
+  }
+  if (meta.host !== currentHost) {
+    return { kind: "other_host", host: meta.host };
+  }
+  if (
+    typeof meta.createdAt === "number" &&
+    Number.isFinite(meta.createdAt) &&
+    meta.createdAt < bootTimeMs - BOOT_TIME_SLACK_MS
+  ) {
     return { kind: "dead_local", pid: meta.pid };
   }
-  return state.ageMs > corruptGraceMs ? { kind: "corrupt_abandoned" } : { kind: "corrupt_recent" };
+  if (meta.pid === process.pid && !activeLocalLockTokens.has(meta.token)) {
+    return { kind: "dead_local", pid: meta.pid };
+  }
+  if (isProcessAlive(meta.pid)) {
+    return { kind: "live_local", pid: meta.pid };
+  }
+  return { kind: "dead_local", pid: meta.pid };
 }
 
 /**
@@ -1142,11 +1388,12 @@ async function tryReapAbandonedLock(
   lockPath: string,
   observed: LockState,
   currentHost: string,
-  corruptGraceMs: number,
-): Promise<boolean> {
-  const token = observed.meta?.token;
+  bootTimeMs: number,
+): Promise<ReapOutcome> {
+  const observedMeta = hasValidLockMeta(observed.meta) ? observed.meta : undefined;
+  const token = observedMeta?.token;
   const targetId =
-    typeof token === "string" && /^[a-zA-Z0-9_-]{1,80}$/.test(token)
+    token !== undefined && /^[a-zA-Z0-9_-]{1,80}$/.test(token)
       ? token
       : `corrupt-${Math.trunc(observed.dev)}-${Math.trunc(observed.ino)}`;
 
@@ -1154,50 +1401,56 @@ async function tryReapAbandonedLock(
     const reapPath = `${lockPath}.reap.${targetId}.${gen}`;
     const reapToken = randomUUID();
     const reapCand = `${lockPath}.${process.pid}.${reapToken}.cand`;
-    const created = await createFileAtomically(
-      reapPath,
-      reapCand,
-      JSON.stringify({ pid: process.pid, token: reapToken, host: currentHost, createdAt: Date.now() }),
-    );
-    if (!created) {
-      const reapState = await readLockState(reapPath);
-      if (!reapState) return false;
-      const reapKind = classifyLock(reapState, currentHost, corruptGraceMs);
-      if (reapKind.kind === "dead_local" || reapKind.kind === "corrupt_abandoned") {
-        // El limpiador de esta generación murió (o dejó basura vieja): probamos la siguiente generación sin borrar su testigo.
-        continue;
-      }
-      // Hay otro limpiador vivo ocupándose del mismo bloqueo: esperamos.
-      return false;
-    }
-
+    activeLocalLockTokens.add(reapToken);
+    let created = false;
     try {
+      created = await createFileAtomically(
+        reapPath,
+        reapCand,
+        JSON.stringify({ pid: process.pid, token: reapToken, host: currentHost, createdAt: Date.now() }),
+      );
+      if (!created) {
+        activeLocalLockTokens.delete(reapToken);
+        const reapState = await readLockState(reapPath);
+        if (!reapState) return "busy";
+        const reapKind = classifyLock(reapState, currentHost, bootTimeMs);
+        if (reapKind.kind === "dead_local" || reapKind.kind === "corrupt_abandoned") {
+          // El limpiador de esta generación murió (o dejó basura): probamos la siguiente generación sin borrar su testigo.
+          continue;
+        }
+        // Hay otro limpiador vivo ocupándose del mismo bloqueo: esperamos.
+        return "busy";
+      }
+
       const latest = await readLockState(lockPath);
-      if (!latest) return true;
+      if (!latest) return "reaped";
       const sameLock =
-        token !== undefined
-          ? latest.meta?.token === token
-          : latest.ino === observed.ino && latest.dev === observed.dev && latest.meta === undefined;
-      const latestKind = classifyLock(latest, currentHost, corruptGraceMs);
+        observedMeta !== undefined
+          ? hasValidLockMeta(latest.meta) && latest.meta.token === token
+          : latest.ino === observed.ino && latest.dev === observed.dev && !hasValidLockMeta(latest.meta);
+      const latestKind = classifyLock(latest, currentHost, bootTimeMs);
       if (sameLock && (latestKind.kind === "dead_local" || latestKind.kind === "corrupt_abandoned")) {
         await unlink(lockPath).catch((err: NodeJS.ErrnoException) => {
           if (err.code !== "ENOENT") throw err;
         });
-        return true;
+        return "reaped";
       }
-      return false;
+      return "busy";
     } finally {
-      const own = await readLockState(reapPath).catch(() => null);
-      if (own?.meta?.token === reapToken) {
-        await unlink(reapPath).catch(() => undefined);
+      if (created) {
+        const own = await readLockState(reapPath).catch(() => null);
+        if (own?.meta?.token === reapToken) {
+          await unlink(reapPath).catch(() => undefined);
+        }
       }
+      activeLocalLockTokens.delete(reapToken);
     }
   }
-  return false;
+  return "generations_exhausted";
 }
 
 /** Limpia temporales y testigos huérfanos dejados por procesos locales ya muertos. */
-async function cleanupOrphanArtifacts(dataPath: string, currentHost: string, corruptGraceMs: number): Promise<void> {
+async function cleanupOrphanArtifacts(dataPath: string, currentHost: string, bootTimeMs: number): Promise<void> {
   const dir = dirname(dataPath);
   const base = basename(dataPath);
   const escaped = escapeRegExp(base);
@@ -1228,7 +1481,7 @@ async function cleanupOrphanArtifacts(dataPath: string, currentHost: string, cor
       const fullPath = join(dir, name);
       const state = await readLockState(fullPath).catch(() => null);
       if (!state) continue;
-      const kind = classifyLock(state, currentHost, corruptGraceMs);
+      const kind = classifyLock(state, currentHost, bootTimeMs);
       if (kind.kind === "dead_local" || kind.kind === "corrupt_abandoned") {
         await unlink(fullPath).catch(() => undefined);
       }
@@ -1241,10 +1494,11 @@ const waitMs = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve
 async function withFileLock<T>(
   dataPath: string,
   fn: (ensureLockOwned: () => Promise<boolean>) => Promise<T>,
-  opts: { lockTimeoutMs: number; corruptGraceMs: number; lockRetryMs: number },
+  opts: { lockTimeoutMs: number; lockRetryMs: number },
 ): Promise<T> {
   const lockPath = `${dataPath}.lock`;
   const currentHost = hostname();
+  const bootTimeMs = Date.now() - uptime() * 1000;
   const token = randomUUID();
   const deadline = Date.now() + opts.lockTimeoutMs;
   let attempt = 0;
@@ -1252,39 +1506,52 @@ async function withFileLock<T>(
 
   await mkdir(dirname(lockPath), { recursive: true });
 
+  let acquired = false;
   while (true) {
     const candPath = `${lockPath}.${process.pid}.${token}.cand`;
-    const acquired = await createFileAtomically(
-      lockPath,
-      candPath,
-      JSON.stringify({ pid: process.pid, token, host: currentHost, createdAt: Date.now() }),
-    );
+    activeLocalLockTokens.add(token);
+    try {
+      acquired = await createFileAtomically(
+        lockPath,
+        candPath,
+        JSON.stringify({ pid: process.pid, token, host: currentHost, createdAt: Date.now() }),
+      );
+    } catch (err) {
+      activeLocalLockTokens.delete(token);
+      throw err;
+    }
     if (acquired) break;
+    activeLocalLockTokens.delete(token);
 
     const state = await readLockState(lockPath);
     if (!state) continue;
-    const classification = classifyLock(state, currentHost, opts.corruptGraceMs);
+    const classification = classifyLock(state, currentHost, bootTimeMs);
     lastClass = classification;
 
     if (classification.kind === "dead_local" || classification.kind === "corrupt_abandoned") {
-      const reaped = await tryReapAbandonedLock(lockPath, state, currentHost, opts.corruptGraceMs);
-      if (reaped) continue;
+      const reapOutcome = await tryReapAbandonedLock(lockPath, state, currentHost, bootTimeMs);
+      if (reapOutcome === "reaped") continue;
+      if (reapOutcome === "generations_exhausted") {
+        throw new Error(
+          `No se pudo retirar el bloqueo abandonado ${lockPath} tras agotar ${MAX_REAP_GENERATIONS} intentos de limpieza. Para desbloquearlo, para todos los servidores de Mnemia que usen ${dataPath} y borra ${lockPath} (y los archivos ${lockPath}.reap.*).`,
+        );
+      }
     }
 
     const remainingMs = deadline - Date.now();
     if (remainingMs <= 0) {
       if (lastClass?.kind === "other_host") {
         throw new Error(
-          `No se pudo obtener el bloqueo ${lockPath} en ${opts.lockTimeoutMs} ms: el archivo está en uso desde otra máquina (${lastClass.host}). El almacenamiento local en JSON solo admite acceso desde una misma máquina.`,
+          `No se pudo obtener el bloqueo ${lockPath} en ${opts.lockTimeoutMs} ms: figura en uso desde otra máquina (${lastClass.host}; esta es ${currentHost}). El almacenamiento en JSON solo admite acceso local en una misma máquina; si no hay otro equipo usándolo (p. ej. si cambió el nombre del equipo en la red), para todos los servidores de Mnemia que usen ${dataPath} y borra ${lockPath}.`,
         );
       }
       if (lastClass?.kind === "live_local") {
         throw new Error(
-          `No se pudo obtener el bloqueo ${lockPath} en ${opts.lockTimeoutMs} ms: el proceso local (PID ${lastClass.pid}) sigue activo y mantiene el archivo ocupado.`,
+          `No se pudo obtener el bloqueo ${lockPath} en ${opts.lockTimeoutMs} ms: el proceso local (PID ${lastClass.pid}) sigue activo y mantiene el archivo ocupado. Si confirmas que ya no hay ningún servidor de Mnemia escribiendo, para los servidores que usen ${dataPath} y borra ${lockPath}.`,
         );
       }
       throw new Error(
-        `No se pudo obtener el bloqueo ${lockPath} en ${opts.lockTimeoutMs} ms: otro proceso mantiene el archivo ocupado.`,
+        `No se pudo obtener el bloqueo ${lockPath} en ${opts.lockTimeoutMs} ms: otro proceso mantiene el archivo ocupado. Si el bloqueo quedó colgado, para los servidores de Mnemia que usen ${dataPath} y borra ${lockPath}.`,
       );
     }
     const base = Math.min(50, opts.lockRetryMs * (1 + Math.min(attempt, 4)));
@@ -1303,33 +1570,35 @@ async function withFileLock<T>(
   };
 
   try {
-    await cleanupOrphanArtifacts(dataPath, currentHost, opts.corruptGraceMs);
+    await cleanupOrphanArtifacts(dataPath, currentHost, bootTimeMs);
     return await fn(ensureLockOwned);
   } finally {
     try {
       if (await ensureLockOwned()) await unlink(lockPath);
     } catch {
       // Si el bloqueo ya no existe o ya pertenece a otro proceso, no lo borramos.
+    } finally {
+      activeLocalLockTokens.delete(token);
     }
   }
 }
 
 /**
  * Guarda todo en un JSON local con coordinación entre procesos en la misma máquina:
- * - Cada escritura toma un bloqueo exclusivo atómico (`<path>.lock`, que nunca
- *   se roba a un proceso local vivo ni a otra máquina, con limpieza segura de
- *   bloqueos abandonados por procesos muertos y de temporales huérfanos), vuelve
- *   a leer el archivo dentro del bloqueo, escribe a un temporal único con
- *   `fsync`, verifica que sigue siendo dueño del bloqueo antes del `rename` y
- *   sustituye el destino de forma atómica.
+ * - Cada escritura toma un bloqueo exclusivo atómico (`<path>.lock` mediante enlace
+ *   duro, que nunca se roba a otro proceso local vivo de este arranque ni a otra
+ *   máquina, retira bloqueos de PIDs muertos, anteriores al arranque, con el propio
+ *   PID no reconocido o con contenido inválido, y limpia temporales huérfanos), vuelve
+ *   a leer el archivo dentro del bloqueo, escribe a un temporal único con `fsync`,
+ *   verifica propiedad del bloqueo antes del `rename`, sustituye el destino y
+ *   sincroniza el directorio padre como mejor esfuerzo.
  * - Cada lectura lee del disco directamente, para ver al instante lo que otro
  *   proceso haya escrito.
- * - No admite sistemas de archivos compartidos en red (NFS, SMB, etc.).
+ * - Requiere un sistema de archivos local con enlaces duros (no admite NFS, SMB, exFAT ni FAT).
  */
 export function jsonFileStore(path: string, opts: JsonFileStoreOptions = {}): Store {
   const lockOpts = {
     lockTimeoutMs: opts.lockTimeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS,
-    corruptGraceMs: Math.min(opts.lockStaleMs ?? CORRUPT_LOCK_GRACE_MS, CORRUPT_LOCK_GRACE_MS),
     lockRetryMs: opts.lockRetryMs ?? DEFAULT_LOCK_RETRY_MS,
   };
   return documentStore(
@@ -1389,6 +1658,8 @@ export function jsonFileStore(path: string, opts: JsonFileStoreOptions = {}): St
         await unlink(tmp).catch(() => undefined);
         throw err;
       }
+      // El rename ya confirmó el archivo; sincronizar el directorio es mejor esfuerzo.
+      await syncDirectoryBestEffort(dirname(path));
     },
     opts,
     (fn) => withFileLock(path, fn, lockOpts),

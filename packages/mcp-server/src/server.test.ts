@@ -5,11 +5,12 @@ import { createScheduler, newSchedulingState, replayReviews } from "@mnemia/sche
 import { createMnemiaServer, SERVER_VERSION } from "./server.js";
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
-import { hostname, tmpdir } from "node:os";
+import { hostname, tmpdir, uptime } from "node:os";
 import { join } from "node:path";
 import { MAX_CARDS_PER_IDEA, MAX_ID_LENGTH } from "@mnemia/format";
 import {
   jsonFileStore,
+  linkLockFile,
   MAX_REJECTED_REVIEWS,
   MAX_STATUS_HISTORY,
   memoryStore,
@@ -125,8 +126,14 @@ describe("servidor MCP", () => {
     expect(inbox.ideas.map((i: { id: string }) => i.id)).toEqual(added.ids);
 
     // Aceptamos una el mismo día que se creó y archivamos la otra.
-    expect((await tool("accept_ideas", { ideaIds: [added.ids[0]] })).data).toEqual({ accepted: [added.ids[0]] });
-    expect((await tool("archive_ideas", { ideaIds: [added.ids[1]] })).data).toEqual({ archived: [added.ids[1]] });
+    expect((await tool("accept_ideas", { ideaIds: [added.ids[0]] })).data).toEqual({
+      accepted: [added.ids[0]],
+      stale: [],
+    });
+    expect((await tool("archive_ideas", { ideaIds: [added.ids[1]] })).data).toEqual({
+      archived: [added.ids[1]],
+      stale: [],
+    });
     // El mismo día (22:59 UTC = 23:59 Madrid), la aceptada todavía no entra en sesión ni admite record_review.
     clock = new Date("2026-12-07T22:59:00.000Z");
     expect((await tool("get_review_session")).data.items).toEqual([]);
@@ -2038,6 +2045,325 @@ describe("servidor MCP", () => {
       expect(list).toHaveLength(MAX_REJECTED_REVIEWS);
       expect(list[0]?.id).toBe("r-3");
       expect(list[list.length - 1]?.id).toBe(`r-${MAX_REJECTED_REVIEWS + 2}`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("borrar una idea conserva su mapa de tarjetas (vigentes y retiradas) y valida igual que si estuviera viva", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mnemia-del-cards-"));
+    try {
+      for (const store of [
+        memoryStore(undefined, { now: () => clock }),
+        jsonFileStore(join(dir, "store.json"), { now: () => clock }),
+      ]) {
+        clock = new Date("2026-12-07T10:00:00.000Z");
+        await store.createNotebook({ id: "nb", title: "Bio", language: "es", createdAt: clock.toISOString() });
+        await store.addIdeas([
+          {
+            idea: {
+              id: "i-cards",
+              notebookId: "nb",
+              title: "Mitocondria",
+              rubric: ["ATP"],
+              topics: [],
+              links: [],
+              cards: [
+                { id: "card-explain", form: "explain", prompt: "¿Por qué?", media: [] },
+                { id: "card-retired", form: "apply", prompt: "¿Dónde?", media: [] },
+              ],
+              createdAt: "2026-12-07T10:00:00.000Z",
+            },
+            status: "active",
+          },
+        ]);
+        // Retiramos card-retired editando la idea.
+        clock = new Date("2026-12-07T11:00:00.000Z");
+        await store.updateIdeas(["i-cards"], (found) => {
+          const cur = found.get("i-cards")!;
+          return {
+            save: new Map([["i-cards", { ...cur, cards: [cur.cards[0]!] }]]),
+            result: true,
+          };
+        });
+        // Borramos la idea a las 12:00.
+        await store.deleteIdea("i-cards", { at: "2026-12-07T12:00:00.000Z" });
+
+        // Una tarjeta ajena sigue rechazándose tras el borrado (no se cuela en applied).
+        expect(
+          await store.review({
+            id: "r-bogus-card",
+            ideaId: "i-cards",
+            cardId: "not-in-idea",
+            form: "recall",
+            grade: "good",
+            reviewedAt: "2026-12-07T11:30:00.000Z",
+          }),
+        ).toMatchObject({ ok: false, reason: "card_mismatch" });
+
+        // Una tarjeta vigente sin `form` conserva su forma real (`explain`), sin inferir `recall`.
+        expect(
+          await store.review({
+            id: "r-valid-explain",
+            ideaId: "i-cards",
+            cardId: "card-explain",
+            grade: "good",
+            reviewedAt: "2026-12-07T11:31:00.000Z",
+          }),
+        ).toMatchObject({ ok: true, deleted: true, review: { id: "r-valid-explain", form: "explain" } });
+
+        // Una tarjeta retirada conservada al borrarla mantiene su forma original (`apply`).
+        expect(
+          await store.review({
+            id: "r-valid-retired",
+            ideaId: "i-cards",
+            cardId: "card-retired",
+            grade: "good",
+            reviewedAt: "2026-12-07T11:32:00.000Z",
+          }),
+        ).toMatchObject({ ok: true, deleted: true, review: { id: "r-valid-retired", form: "apply" } });
+
+        // Sin cardId pero con form explícita (pregunta al vuelo) sigue entrando.
+        expect(
+          await store.review({
+            id: "r-adhoc-tell",
+            ideaId: "i-cards",
+            form: "tell",
+            grade: "good",
+            reviewedAt: "2026-12-07T11:33:00.000Z",
+          }),
+        ).toMatchObject({ ok: true, deleted: true, review: { id: "r-adhoc-tell", form: "tell" } });
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("retira bloqueos huérfanos con el propio PID, anteriores al arranque o inválidos ({}), avisa al agotar generaciones o sin enlaces duros, y el historial compactado ignora el margen de reloj", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mnemia-lock-recovery-"));
+    try {
+      const file = join(dir, "store.json");
+      const store = jsonFileStore(file, { lockTimeoutMs: 500, lockRetryMs: 10 });
+
+      // 1) Bloqueo con el PID de este proceso cuyo token NO fue tomado por este proceso (PID reutilizado) → se retira solo.
+      writeFileSync(
+        `${file}.lock`,
+        JSON.stringify({ pid: process.pid, token: "orphan-self-pid", host: hostname(), createdAt: Date.now() }),
+      );
+      await store.createNotebook({
+        id: "nb-self",
+        title: "Tras PID propio huérfano",
+        language: "es",
+        createdAt: "2026-12-07T10:00:00.000Z",
+      });
+      expect((await store.listNotebooks()).map((n) => n.id)).toContain("nb-self");
+
+      // 2) Bloqueo creado antes del arranque de la máquina aunque lleve un PID vivo → se retira solo.
+      const liveChild = spawn(process.execPath, ["-e", "process.stdin.resume()"]);
+      try {
+        const preBootMs = Date.now() - uptime() * 1000 - 180_000;
+        writeFileSync(
+          `${file}.lock`,
+          JSON.stringify({ pid: liveChild.pid!, token: "pre-boot-tok", host: hostname(), createdAt: preBootMs }),
+        );
+        await store.createNotebook({
+          id: "nb-preboot",
+          title: "Tras reinicio",
+          language: "es",
+          createdAt: "2026-12-07T10:01:00.000Z",
+        });
+        expect((await store.listNotebooks()).map((n) => n.id)).toContain("nb-preboot");
+      } finally {
+        liveChild.kill();
+        await new Promise<void>((resolve) => liveChild.once("exit", () => resolve()));
+      }
+
+      // 3) Bloqueo con objeto JSON sin pid ni token válidos (`{}`) → se trata como abandonado y se retira enseguida.
+      writeFileSync(`${file}.lock`, "{}");
+      await store.createNotebook({
+        id: "nb-empty-obj",
+        title: "Tras JSON vacío de bloqueo",
+        language: "es",
+        createdAt: "2026-12-07T10:02:00.000Z",
+      });
+      expect((await store.listNotebooks()).map((n) => n.id)).toContain("nb-empty-obj");
+
+      // 4) 16 limpiadores muertos seguidos para el mismo bloqueo → error específico nombrando .lock y cómo desbloquearlo.
+      const deadChild = spawn(process.execPath, ["-e", "process.exit(0)"]);
+      const deadPid = deadChild.pid!;
+      await new Promise<void>((resolve) => deadChild.once("exit", () => resolve()));
+      writeFileSync(
+        `${file}.lock`,
+        JSON.stringify({ pid: deadPid, token: "stuck-tok", host: hostname(), createdAt: Date.now() }),
+      );
+      for (let g = 0; g < 16; g += 1) {
+        writeFileSync(
+          `${file}.lock.reap.stuck-tok.${g}`,
+          JSON.stringify({ pid: deadPid, token: `dead-reap-${g}`, host: hostname(), createdAt: Date.now() }),
+        );
+      }
+      await expect(
+        store.createNotebook({
+          id: "nb-exhausted",
+          title: "No entra",
+          language: "es",
+          createdAt: "2026-12-07T10:03:00.000Z",
+        }),
+      ).rejects.toThrow(
+        new RegExp(`${file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\.lock.*agotar 16.*borra`, "i"),
+      );
+      unlinkSync(`${file}.lock`);
+      for (let g = 0; g < 16; g += 1) unlinkSync(`${file}.lock.reap.stuck-tok.${g}`);
+
+      // 5) Bloqueo de otra máquina (o cambio de nombre del equipo): error nombra el .lock y explica cómo salir.
+      writeFileSync(
+        `${file}.lock`,
+        JSON.stringify({ pid: deadPid, token: "other-tok", host: "equipo-anterior.local", createdAt: Date.now() }),
+      );
+      const shortStore = jsonFileStore(file, { lockTimeoutMs: 80, lockRetryMs: 10 });
+      await expect(
+        shortStore.createNotebook({
+          id: "nb-other",
+          title: "No entra",
+          language: "es",
+          createdAt: "2026-12-07T10:04:00.000Z",
+        }),
+      ).rejects.toThrow(/equipo-anterior\.local.*para todos los servidores.*borra/i);
+      unlinkSync(`${file}.lock`);
+
+      // 6) Sistema de archivos sin enlaces duros (exFAT / FAT: EPERM / ENOTSUP) → error claro en español.
+      for (const code of ["EPERM", "ENOTSUP"] as const) {
+        const fakeLink = async () => {
+          const err = new Error("not supported") as NodeJS.ErrnoException;
+          err.code = code;
+          throw err;
+        };
+        await expect(linkLockFile(`${file}.cand`, `${file}.lock`, fakeLink)).rejects.toThrow(
+          /enlaces duros.*exFAT o FAT/i,
+        );
+      }
+
+      // 7) Historial compactado: 1 ms antes de la primera entrada conservada falla cerrado incluso con margen de 5 min.
+      const decision = statusDecisionAt(
+        "active",
+        [{ status: "active", at: "2026-12-10T10:00:00.000Z" }],
+        "2026-12-07T10:00:00.000Z",
+        new Date("2026-12-10T09:59:59.999Z").getTime(),
+        5 * 60_000,
+      );
+      expect(decision).toEqual({
+        active: false,
+        reason: "history_compacted",
+        retainedFrom: "2026-12-10T10:00:00.000Z",
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("bandeja por MCP expone updatedAt y protege accept_ideas/archive_ideas con expectedUpdatedAt y expectedStatus, y reintentar una puente sin bridge conserva repeatInSession: false", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mnemia-mcp-inbox-bridge-"));
+    try {
+      for (const store of [
+        memoryStore(undefined, { now: () => clock }),
+        jsonFileStore(join(dir, "store.json"), { now: () => clock }),
+      ]) {
+        const { tool, client } = await connect(store);
+        clock = new Date("2026-12-07T10:00:00.000Z");
+        const nb = (await tool("create_notebook", { title: "Historia" })).data;
+        const { ids } = (
+          await tool("add_ideas", {
+            notebookId: nb.id,
+            provider: "claude",
+            ideas: [mitocondria, cloroplasto],
+          })
+        ).data as { ids: [string, string] };
+        const [a, b] = ids;
+
+        // list_inbox devuelve updatedAt: null en propuestas nuevas.
+        const inbox1 = (await tool("list_inbox")).data;
+        expect(inbox1.ideas.find((i: { id: string }) => i.id === a)?.updatedAt).toBeNull();
+        expect(inbox1.ideas.find((i: { id: string }) => i.id === b)?.updatedAt).toBeNull();
+
+        // Mapa incompleto en accept_ideas o archive_ideas falla sin cambiar nada.
+        const incompleteAccept = await tool("accept_ideas", {
+          ideaIds: [a, b],
+          expectedUpdatedAt: { [a]: null },
+        });
+        expect(incompleteAccept.isError).toBe(true);
+        expect((await store.getIdea(a))?.status).toBe("inbox");
+        expect((await store.getIdea(b))?.status).toBe("inbox");
+
+        // Otra sesión modifica `a` añadiendo una tarjeta: accept_ideas con versiones vistas acepta `b` y deja `a` en stale.
+        await tool("add_cards", { ideaId: a, cards: [{ form: "apply", prompt: "¿Caso?" }] });
+        const acc = (
+          await tool("accept_ideas", {
+            ideaIds: [a, b],
+            expectedUpdatedAt: { [a]: null, [b]: null },
+          })
+        ).data;
+        expect(acc).toEqual({ accepted: [b], stale: [a] });
+        expect((await store.getIdea(a))?.status).toBe("inbox");
+        expect((await store.getIdea(b))?.status).toBe("active");
+
+        // `list_inbox` ya enseña la nueva `updatedAt` de `a`.
+        const inbox2 = (await tool("list_inbox")).data;
+        const freshA = inbox2.ideas.find((i: { id: string }) => i.id === a);
+        expect(typeof freshA.updatedAt).toBe("string");
+
+        // Intentar archivar `b` pensando que seguía en bandeja (expectedStatus: "inbox", aunque updatedAt siga siendo null) lo devuelve en stale sin archivarlo.
+        const archStaleStatus = (
+          await tool("archive_ideas", {
+            ideaIds: [b],
+            expectedUpdatedAt: { [b]: null },
+            expectedStatus: "inbox",
+          })
+        ).data;
+        expect(archStaleStatus).toEqual({ archived: [], stale: [b] });
+        expect((await store.getIdea(b))?.status).toBe("active");
+
+        // Archivar `a` con su versión fresca y expectedStatus: "inbox" sí la archiva.
+        const archFresh = (
+          await tool("archive_ideas", {
+            ideaIds: [a],
+            expectedUpdatedAt: { [a]: freshA.updatedAt },
+            expectedStatus: "inbox",
+          })
+        ).data;
+        expect(archFresh).toEqual({ archived: [a], stale: [] });
+        expect((await store.getIdea(a))?.status).toBe("archived");
+
+        // Reintento de una tarjeta puente (`again` con `bridge: true`) omitiendo `bridge` conserva repeatInSession: false y sessionFinished: true.
+        clock = new Date("2026-12-09T10:00:00.000Z");
+        const firstBridge = (
+          await tool("record_review", {
+            reviewId: "bridge-retry-id",
+            ideaId: b,
+            form: "explain",
+            pace: "deep",
+            grade: "again",
+            bridge: true,
+          })
+        ).data;
+        expect(firstBridge.feedback.repeatInSession).toBe(false);
+        expect(firstBridge.sessionFinished).toBe(true);
+
+        const retryWithoutBridge = (
+          await tool("record_review", {
+            reviewId: "bridge-retry-id",
+            ideaId: b,
+            form: "explain",
+            pace: "deep",
+            grade: "again",
+          })
+        ).data;
+        expect(retryWithoutBridge.duplicate).toBe(true);
+        expect(retryWithoutBridge.feedback.repeatInSession).toBe(false);
+        expect(retryWithoutBridge.sessionFinished).toBe(true);
+        expect(retryWithoutBridge.nextIdeaId).toBeNull();
+
+        await client.close();
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

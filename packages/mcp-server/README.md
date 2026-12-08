@@ -16,11 +16,25 @@ También incluye un conector HTTP (`mnemia-mcp --http`) para uso local o detrás
 
 `jsonFileStore` coordina varios procesos locales que accedan al mismo archivo de datos:
 
-- Cada escritura crea de forma atómica un archivo de bloqueo `<archivo>.lock` con el PID y el nombre de la máquina, relee el archivo dentro del bloqueo, escribe a un archivo temporal único con `fsync`, comprueba que sigue siendo dueño del bloqueo antes del `rename` y sustituye el archivo de forma atómica.
-- Un bloqueo de un proceso local vivo **nunca se roba por antigüedad** (ni aunque el proceso quede pausado o el equipo entre en reposo). Si el plazo expira, la operación falla con un mensaje claro indicando la ruta del bloqueo y el PID.
-- Un bloqueo dejado por un proceso local que ya murió se limpia de forma segura, junto con los archivos temporales huérfanos que hubiera dejado ese proceso.
+- Cada escritura crea de forma atómica un archivo de bloqueo `<archivo>.lock` mediante enlace duro (`link`) con el PID, un token único y el nombre de la máquina, relee el archivo dentro del bloqueo, escribe a un archivo temporal único con `fsync`, comprueba que sigue siendo dueño del bloqueo antes del `rename`, sustituye el archivo de forma atómica y sincroniza el directorio padre como mejor esfuerzo.
+- Un bloqueo de otro proceso local vivo de este arranque **nunca se roba por antigüedad** (ni aunque el proceso quede pausado o el equipo entre en reposo). Si el plazo expira, la operación falla indicando la ruta exacta del bloqueo y el PID.
+- Se retiran automáticamente los bloqueos abandonados: los dejados por procesos locales muertos, los creados antes del último arranque de la máquina, los que llevan el propio PID del servidor sin corresponder a un bloqueo suyo (PID reutilizado, p. ej. tras reiniciar o en contenedores) y los archivos `.lock` con contenido inválido o vacío, junto con los archivos temporales huérfanos.
 - Un bloqueo creado desde otra máquina nunca se retira automáticamente porque no se puede comprobar si ese proceso sigue activo.
 
-### Sistemas de archivos en red no soportados
+### Cómo salir de un bloqueo atascado
 
-El almacenamiento en archivo JSON local (`jsonFileStore`) **solo está diseñado para sistemas de archivos locales en una misma máquina**. No coloques el archivo de datos en sistemas de archivos en red (NFS, SMB/CIFS) ni en carpetas sincronizadas entre equipos distintos (iCloud Drive, Dropbox, OneDrive) con acceso concurrente: el bloqueo por archivo y la comprobación de PID solo son válidos dentro del mismo sistema operativo.
+Si un bloqueo queda atascado —por ejemplo, porque agotó las generaciones de limpieza, porque el nombre del equipo cambió en la red (habitual en macOS al cambiar de red Wi-Fi o DHCP) y el bloqueo figura con el nombre anterior, o porque otro proceso local ajeno reutilizó un bloqueo—:
+
+1. Para todos los servidores de Mnemia (clientes MCP locales) que apunten a ese archivo de datos.
+2. Borra el archivo `<archivo>.lock` (y, si existen, los testigos `<archivo>.lock.reap.*`).
+3. Vuelve a iniciar el servidor.
+
+### Requisitos del sistema de archivos
+
+- **Hace falta un sistema de archivos local con soporte de enlaces duros** (como APFS, HFS+, ext4, XFS, Btrfs o NTFS). Los volúmenes **exFAT o FAT** no admiten enlaces duros y fallan con un error claro al intentar escribir.
+- **No está pensado para sistemas de archivos en red** (NFS, SMB/CIFS) ni carpetas sincronizadas entre equipos distintos (iCloud Drive, Dropbox, OneDrive) con acceso concurrente: el bloqueo por archivo y la comprobación de PID solo valen dentro de una misma máquina.
+
+### Qué garantiza (y qué no) ante un corte de luz
+
+- **Qué garantiza**: el archivo temporal se vacía a disco (`fsync`) antes del `rename` atómico y después se sincroniza el directorio padre como mejor esfuerzo. En sistemas de archivos POSIX locales con barreras de escritura reales, un fallo de proceso o corte de luz deja o bien la versión anterior íntegra o bien la nueva íntegra, evitando archivos JSON truncados o a medias.
+- **Qué no garantiza**: si el sistema operativo o la caché de escritura del disco ignora `fsync` o la sincronización de directorios (por ejemplo, discos externos con caché volátil o sistemas que no implementan sincronización de directorio), la última escritura confirmada justo antes de un corte de luz podría perderse al volver a arrancar. Haz copias periódicas de tu archivo de datos si es valioso.

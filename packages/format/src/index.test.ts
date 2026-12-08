@@ -14,6 +14,7 @@ import {
   compareCodePoints,
   compareReviews,
   createCollectionFile,
+  hasControlChars,
   isWellFormedUnicode,
   parseCollectionFile,
   type IdeaContent,
@@ -232,13 +233,30 @@ describe("formato", () => {
     // Pares válidos fuera del plano básico sí se admiten.
     expect(Id.safeParse("idea-💡-ok").success).toBe(true);
     expect(isWellFormedUnicode("💡")).toBe(true);
-    // Sustitutos UTF-16 sueltos (alto sin bajo, bajo suelto o invertidos) se rechazan.
-    for (const bad of ["\ud800", "\ud801", "\udfff", "a\ud800b", "a\udc00b", "\udc00\ud800"]) {
-      expect(isWellFormedUnicode(bad)).toBe(false);
+    // Sustitutos UTF-16 sueltos y caracteres de control ASCII (U+0000–U+001F y U+007F) se rechazan.
+    for (const bad of [
+      "\ud800",
+      "\ud801",
+      "\udfff",
+      "a\ud800b",
+      "a\udc00b",
+      "\udc00\ud800",
+      "a\u0000b",
+      "\u0000",
+      "a\nb",
+      "a\rb",
+      "a\tb",
+      "a\u001fb",
+      "a\u007fb",
+    ]) {
       expect(Id.safeParse(bad).success).toBe(false);
       expect(Review.safeParse({ id: bad, ideaId: "i1", form: "recall", grade: "good", reviewedAt: now }).success).toBe(
         false,
       );
     }
+    expect(hasControlChars("a\u0000b")).toBe(true);
+    expect(hasControlChars("a\u007fb")).toBe(true);
+    expect(hasControlChars("idea-normal-123")).toBe(false);
+    expect(isWellFormedUnicode("\ud800")).toBe(false);
   });
 });
