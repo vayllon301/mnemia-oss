@@ -88,6 +88,15 @@ describe("cola de sesión con reaprendizaje", () => {
     }
   });
 
+  it("la cola devuelta no comparte nada con la anterior, tampoco al acertar", () => {
+    const failed = answerCurrent(createQueue(["a", "b", "c"]), "a", "again", { gap: 1 }).queue;
+    const next = answerCurrent(failed, "b", "good").queue;
+    delete next.failures.a;
+    next.pending.length = 0;
+    next.completed.push("x");
+    expect(failed).toEqual({ pending: ["b", "a", "c"], failures: { a: 1 }, completed: [], answered: 1 });
+  });
+
   it("rechaza responder una idea que no toca", () => {
     const q = createQueue(["a", "b"]);
     expect(currentIdeaId(q)).toBe("a");
@@ -214,6 +223,10 @@ describe("racha tolerante", () => {
     expect(streak(spring, new Date("2026-03-30T10:00:00.000Z"), { timeZone }).todayDone).toBe(true);
     expect(streak(spring, new Date("2026-03-30T10:00:00.000Z"), { timeZone: "Etc/GMT-1" }).todayDone).toBe(false);
     expect(() => streak([], now, { timeZone: "Marte/Olimpo" })).toThrow(RangeError);
+    // Desde JavaScript se puede llamar sin zona: es un error, no la zona del equipo que calcula.
+    for (const options of [{}, { timeZone: "" }, { timeZone: undefined }]) {
+      expect(() => streak([], now, options as { timeZone: string })).toThrow(/zona horaria/);
+    }
     // Un repaso con fecha futura no cuenta.
     expect(streak([...day(6), ...day(8)], now, { timeZone }).days).toBe(1);
   });

@@ -70,15 +70,16 @@ export function answerCurrent(
   // Un id puede llamarse como algo que ya tiene cualquier objeto ("constructor"): solo cuentan los fallos apuntados.
   const before = Object.hasOwn(queue.failures, ideaId) ? queue.failures[ideaId]! : 0;
   const sessionFailures = grade === "again" ? before + 1 : before;
-  let failures = queue.failures;
+  // Siempre una copia: la cola devuelta no comparte nada con la que se pasó.
+  const failures = Object.entries(queue.failures);
   if (grade === "again") {
-    failures = Object.fromEntries([...Object.entries(queue.failures), [ideaId, sessionFailures] as [string, number]]);
+    failures.push([ideaId, sessionFailures]);
     rest.splice(Math.min(gap, rest.length), 0, ideaId);
   } else {
     completed.push(ideaId);
   }
   return {
-    queue: { pending: rest, failures, completed, answered: queue.answered + 1 },
+    queue: { pending: rest, failures: Object.fromEntries(failures), completed, answered: queue.answered + 1 },
     feedback: lightFeedback(grade, Math.max(sessionFailures, historicFailures)),
   };
 }

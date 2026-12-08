@@ -46,6 +46,8 @@ export function streak(
   now: Date,
   { timeZone, minReviews = 5, daysPerFreeze = 7, maxFreezes = 2 }: StreakOptions,
 ): Streak {
+  // Sin zona, Intl usaría en silencio la del equipo que calcula.
+  if (!timeZone) throw new TypeError("Falta la zona horaria de la persona (timeZone).");
   const dayOf = calendarDay(timeZone);
   const perDay = new Map<number, number>();
   for (const r of reviews) {
