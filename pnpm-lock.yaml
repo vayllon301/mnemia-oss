@@ -32,6 +32,9 @@ importers:
 
   packages/mcp-server:
     dependencies:
+      '@hono/node-server':
+        specifier: ^2.1.0
+        version: 2.1.11(hono@4.13.23)
       '@mnemia/format':
         specifier: workspace:*
         version: link:../format
@@ -41,6 +44,9 @@ importers:
       '@modelcontextprotocol/sdk':
         specifier: ^1.32.0
         version: 1.32.2(zod@4.6.7)
+      hono:
+        specifier: ^4.13.0
+        version: 4.13.23
       zod:
         specifier: ^4.1.0
         version: 4.6.7

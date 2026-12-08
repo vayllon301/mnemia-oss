@@ -83,6 +83,11 @@ export const Grade = z.enum(["again", "hard", "good", "easy"]);
 export type Grade = z.infer<typeof Grade>;
 
 export const ReviewLog = z.object({
+  /**
+   * Id único del repaso. Opcional por compatibilidad; quien sincroniza lo
+   * necesita para no contar dos veces el mismo repaso.
+   */
+  id: Id.optional(),
   cardId: Id,
   grade: Grade,
   reviewedAt: z.iso.datetime(),

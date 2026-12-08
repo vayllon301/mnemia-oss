@@ -1,0 +1,87 @@
+import { describe, expect, it } from "vitest";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { createMcpFetchHandler, isLoopback, loopbackHosts } from "./http.js";
+import { memoryStore } from "./store.js";
+
+const BASE = "http://127.0.0.1:3333/mcp";
+
+function setup(opts: { token?: string; allowedOrigins?: string[] } = {}) {
+  const handler = createMcpFetchHandler({ store: memoryStore(), allowedHosts: loopbackHosts(3333), ...opts });
+  // El cliente del SDK llama a este fetch en lugar de abrir un puerto.
+  const fetch = (input: string | URL | Request, init?: RequestInit) => {
+    const request = new Request(input, init);
+    request.headers.set("host", "127.0.0.1:3333");
+    return handler(request);
+  };
+  return { handler, fetch };
+}
+
+async function connect(fetch: ReturnType<typeof setup>["fetch"], headers: Record<string, string> = {}) {
+  const transport = new StreamableHTTPClientTransport(new URL(BASE), { fetch, requestInit: { headers } });
+  const client = new Client({ name: "test", version: "0.0.0" });
+  await client.connect(transport);
+  return client;
+}
+
+const initialize = {
+  jsonrpc: "2.0",
+  id: 1,
+  method: "initialize",
+  params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } },
+};
+const post = (headers: Record<string, string> = {}) =>
+  new Request(BASE, {
+    method: "POST",
+    headers: {
+      host: "127.0.0.1:3333",
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+      ...headers,
+    },
+    body: JSON.stringify(initialize),
+  });
+
+describe("MCP por HTTP", () => {
+  it("un cliente MCP crea un mazo y lo ve en otra petición", async () => {
+    const { fetch } = setup();
+    const client = await connect(fetch);
+    await client.callTool({ name: "create_deck", arguments: { title: "Historia" } });
+    const r = await client.callTool({ name: "list_decks", arguments: {} });
+    const decks = JSON.parse((r.content as { text: string }[])[0]!.text);
+    expect(decks).toMatchObject([{ title: "Historia", cards: 0 }]);
+    await client.close();
+  });
+
+  it("exige el token si está configurado", async () => {
+    const { handler, fetch } = setup({ token: "secreto" });
+    const denied = await handler(post());
+    expect(denied.status).toBe(401);
+    expect(denied.headers.get("www-authenticate")).toContain("Bearer");
+    expect((await handler(post({ authorization: "Bearer otro" }))).status).toBe(401);
+    const client = await connect(fetch, { authorization: "Bearer secreto" });
+    expect((await client.listTools()).tools.length).toBeGreaterThan(0);
+    await client.close();
+  });
+
+  it("rechaza hosts y orígenes ajenos", async () => {
+    const { handler } = setup({ allowedOrigins: ["https://app.mnemia.app"] });
+    expect((await handler(post({ host: "evil.example:3333" }))).status).toBe(403);
+    expect((await handler(new Request(BASE, { method: "POST" }))).status).toBe(403);
+    expect((await handler(post({ origin: "https://evil.example" }))).status).toBe(403);
+    expect((await handler(post({ origin: "https://app.mnemia.app" }))).status).toBe(200);
+    expect((await handler(post({ host: "LOCALHOST:3333" }))).status).toBe(200);
+  });
+
+  it("responde 405 a GET y 404 fuera de /mcp", async () => {
+    const { handler } = setup();
+    const headers = { host: "127.0.0.1:3333" };
+    expect((await handler(new Request(BASE, { method: "GET", headers }))).status).toBe(405);
+    expect((await handler(new Request("http://127.0.0.1:3333/otra", { method: "POST", headers }))).status).toBe(404);
+  });
+
+  it("solo trata como locales las direcciones literales", () => {
+    expect(["localhost", "127.0.0.1", "127.1.2.3", "::1"].every(isLoopback)).toBe(true);
+    expect(["127.example.com", "0.0.0.0", "192.168.1.2"].some(isLoopback)).toBe(false);
+  });
+});

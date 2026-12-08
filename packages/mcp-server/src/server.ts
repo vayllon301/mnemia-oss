@@ -22,7 +22,12 @@ Sigue los principios de "Make It Stick":
 - Incluye en "excerpt" la frase de la conversación de la que sale cada tarjeta.
 Muestra las tarjetas a la persona antes de guardarlas con add_cards.`;
 
-export function createMnemiaServer(store: Store, opts: { now?: () => Date } = {}) {
+export interface MnemiaServerOptions {
+  /** Reloj inyectable para pruebas. */
+  now?: () => Date;
+}
+
+export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {}) {
   const now = opts.now ?? (() => new Date());
   const scheduler = createScheduler();
   const server = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION });
@@ -41,10 +46,15 @@ export function createMnemiaServer(store: Store, opts: { now?: () => Date } = {}
       inputSchema: { title: z.string().min(1), description: z.string().optional(), language: z.string().default("es") },
     },
     async ({ title, description, language }) => {
-      const data = await store.load();
-      const deck: Deck = { id: randomUUID(), title, description, language, tags: [], createdAt: now().toISOString() };
-      data.decks.push(deck);
-      await store.save(data);
+      const deck: Deck = {
+        id: randomUUID(),
+        title,
+        ...(description ? { description } : {}),
+        language,
+        tags: [],
+        createdAt: now().toISOString(),
+      };
+      await store.createDeck(deck);
       return json(deck);
     },
   );
@@ -53,16 +63,14 @@ export function createMnemiaServer(store: Store, opts: { now?: () => Date } = {}
     "list_decks",
     { title: "Listar mazos", description: "Lista los mazos con cuántas tarjetas tienen y cuántas tocan hoy.", inputSchema: {} },
     async () => {
-      const data = await store.load();
+      const [decks, cards] = await Promise.all([store.listDecks(), store.listCards()]);
       const t = now().getTime();
       return json(
-        data.decks.map((d) => {
-          const cards = data.cards.filter((c) => c.deckId === d.id);
-          const due = cards.filter((c) => {
-            const s = data.states[c.id];
-            return s && s.phase !== "new" && new Date(s.due).getTime() <= t;
-          }).length;
-          return { id: d.id, title: d.title, cards: cards.length, due };
+        decks.map((d) => {
+          const own = cards.filter((c) => c.card.deckId === d.id);
+          const due = own.filter((c) => c.state.phase !== "new" && new Date(c.state.due).getTime() <= t).length;
+          const fresh = own.filter((c) => c.state.phase === "new").length;
+          return { id: d.id, title: d.title, cards: own.length, due, new: fresh };
         }),
       );
     },
@@ -85,7 +93,7 @@ export function createMnemiaServer(store: Store, opts: { now?: () => Date } = {}
               explanation: z.string().optional(),
               concepts: z.array(z.string()).default([]),
               tags: z.array(z.string()).default([]),
-              excerpt: z.string().optional(),
+              excerpt: z.string().max(4000).optional(),
             }),
           )
           .min(1)
@@ -93,24 +101,20 @@ export function createMnemiaServer(store: Store, opts: { now?: () => Date } = {}
       },
     },
     async ({ deckId, provider, cards }) => {
-      const data = await store.load();
-      if (!data.decks.some((d) => d.id === deckId)) return fail(`No existe el mazo ${deckId}. Usa list_decks o create_deck.`);
+      if (!(await store.getDeck(deckId))) return fail(`No existe el mazo ${deckId}. Usa list_decks o create_deck.`);
       const at = now();
-      const created = cards.map(({ excerpt, ...c }) =>
-        Card.parse({
+      const created = cards.map(({ excerpt, ...c }) => ({
+        card: Card.parse({
           ...c,
           id: randomUUID(),
           deckId,
           source: { provider, ...(excerpt ? { excerpt } : {}) },
           createdAt: at.toISOString(),
         }),
-      );
-      for (const c of created) {
-        data.cards.push(c);
-        data.states[c.id] = newSchedulingState(at);
-      }
-      await store.save(data);
-      return json({ added: created.length, ids: created.map((c) => c.id) });
+        state: newSchedulingState(at),
+      }));
+      await store.addCards(created);
+      return json({ added: created.length, ids: created.map((c) => c.card.id) });
     },
   );
 
@@ -124,11 +128,7 @@ export function createMnemiaServer(store: Store, opts: { now?: () => Date } = {}
       inputSchema: { deckId: z.string().optional(), limit: z.number().int().min(1).max(100).default(20) },
     },
     async ({ deckId, limit }) => {
-      const data = await store.load();
-      const items = data.cards
-        .filter((c) => !deckId || c.deckId === deckId)
-        .map((card) => ({ card, state: data.states[card.id] ?? newSchedulingState(now()) }));
-      const session = buildSession(items, now(), { limit });
+      const session = buildSession(await store.listCards(deckId), now(), { limit });
       return json(
         session.map(({ card, state }) => ({
           id: card.id,
@@ -154,14 +154,17 @@ export function createMnemiaServer(store: Store, opts: { now?: () => Date } = {}
       },
     },
     async ({ cardId, grade, confidence }) => {
-      const data = await store.load();
-      if (!data.cards.some((c) => c.id === cardId)) return fail(`No existe la tarjeta ${cardId}.`);
       const at = now();
-      const next = scheduler.review(data.states[cardId] ?? newSchedulingState(at), grade, at);
-      data.states[cardId] = next;
-      data.logs.push({ cardId, grade, reviewedAt: at.toISOString(), ...(confidence !== undefined ? { confidence } : {}) });
-      await store.save(data);
-      return json({ cardId, nextDue: next.due, phase: next.phase });
+      const log = {
+        id: randomUUID(),
+        cardId,
+        grade,
+        reviewedAt: at.toISOString(),
+        ...(confidence !== undefined ? { confidence } : {}),
+      };
+      const state = await store.review(log, (current) => scheduler.review(current, grade, at));
+      if (!state) return fail(`No existe la tarjeta ${cardId}.`);
+      return json({ cardId, nextDue: state.due, phase: state.phase });
     },
   );
 
@@ -169,13 +172,8 @@ export function createMnemiaServer(store: Store, opts: { now?: () => Date } = {}
     "get_stats",
     { title: "Estadísticas", description: "Resumen del progreso y de la calibración (confianza frente a acierto).", inputSchema: {} },
     async () => {
-      const data = await store.load();
-      return json({
-        decks: data.decks.length,
-        cards: data.cards.length,
-        reviews: data.logs.length,
-        calibration: calibration(data.logs),
-      });
+      const [decks, cards, logs] = await Promise.all([store.listDecks(), store.listCards(), store.listLogs()]);
+      return json({ decks: decks.length, cards: cards.length, reviews: logs.length, calibration: calibration(logs) });
     },
   );
 
