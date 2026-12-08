@@ -25,10 +25,15 @@ export interface Store {
   addIdeas(items: ScheduledIdea[]): Promise<void>;
   /**
    * Lee varias ideas y guarda las que `change` devuelva en `save`, todo de
-   * forma atómica. En el mapa faltan las que no existen. Solo se guardan
-   * ideas del mapa, sin cambiar de id ni de cuaderno; no toca su progreso.
+   * forma atómica. Los dos mapas van por id de idea: en el primero faltan las
+   * que no existen, y de `save` solo se guardan las que estaban en el primero.
+   * Cada una se guarda sobre la idea de su clave, sin cambiar de id ni de
+   * cuaderno; no toca su progreso.
    */
-  updateIdeas<T>(ids: string[], change: (ideas: Map<string, Idea>) => { save: Idea[]; result: T }): Promise<T>;
+  updateIdeas<T>(
+    ids: string[],
+    change: (ideas: Map<string, Idea>) => { save: Map<string, Idea>; result: T },
+  ): Promise<T>;
   /**
    * Guarda un repaso de forma atómica y devuelve el progreso en que queda la
    * idea (con `stateAfterReview`, para que no dependa del orden de llegada),
@@ -106,15 +111,15 @@ function documentStore(load: () => Promise<StoreData>, save: (d: StoreData) => P
       }),
     updateIdeas: (ids, change) =>
       run((d) => {
-        const found = d.ideas.filter((i) => ids.includes(i.id));
+        const found = new Map(d.ideas.filter((i) => ids.includes(i.id)).map((i) => [i.id, i]));
         // `change` recibe copias: lo que toque sin devolverlo en `save` no se guarda.
-        const { save, result } = change(new Map(found.map((i) => [i.id, structuredClone(i)])));
+        const { save, result } = change(structuredClone(found));
         let changed = false;
-        for (const idea of save) {
-          const current = found.find((i) => i.id === idea.id);
+        for (const [id, idea] of save) {
+          const current = found.get(id);
           if (!current) continue;
-          d.ideas[d.ideas.indexOf(current)] = { ...idea, id: current.id, notebookId: current.notebookId };
-          found.splice(found.indexOf(current), 1);
+          // La idea no cambia de id ni de cuaderno al editarla.
+          d.ideas[d.ideas.indexOf(current)] = { ...idea, id, notebookId: current.notebookId };
           changed = true;
         }
         return [result, changed];

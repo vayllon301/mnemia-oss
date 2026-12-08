@@ -182,9 +182,9 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       const added = cards.map((c) => Card.parse({ ...c, id: randomUUID() }));
       const total = await store.updateIdeas([ideaId], (found) => {
         const idea = found.get(ideaId);
-        if (!idea) return { save: [], result: undefined };
+        if (!idea) return { save: new Map(), result: undefined };
         const updated = { ...idea, cards: [...idea.cards, ...added], updatedAt: now().toISOString() };
-        return { save: [updated], result: updated.cards.length };
+        return { save: new Map([[ideaId, updated]]), result: updated.cards.length };
       });
       if (total === undefined) return fail(`No existe la idea ${ideaId}.`);
       return json({ ideaId, added: added.length, ids: added.map((c) => c.id), cards: total });
@@ -218,7 +218,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       // Todo en una sola operación del almacén: dos llamadas a la vez no duplican un enlace.
       const outcome = await store.updateIdeas<{ error: string } | { linked: number }>(ids, (found) => {
         const missing = ids.filter((id) => !found.has(id));
-        if (missing.length > 0) return { save: [], result: { error: `No existen estas ideas: ${missing.join(", ")}.` } };
+        if (missing.length > 0) return { save: new Map(), result: { error: `No existen estas ideas: ${missing.join(", ")}.` } };
         const changed = new Map<string, Idea>();
         const current = (id: string) => changed.get(id) ?? found.get(id)!;
         const has = (id: string, type: LinkType, to: string) =>
@@ -232,7 +232,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         let linked = 0;
         for (const { from, to, type } of links) {
           if (type === "prerequisite" && has(to, type, from)) {
-            return { save: [], result: { error: `${from} ya es prerrequisito de ${to}: no puede serlo también al revés.` } };
+            return { save: new Map(), result: { error: `${from} ya es prerrequisito de ${to}: no puede serlo también al revés.` } };
           }
           const existed = has(from, type, to) || (type !== "prerequisite" && has(to, type, from));
           add(from, type, to);
@@ -240,7 +240,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
           if (type !== "prerequisite") add(to, type, from);
           if (!existed) linked += 1;
         }
-        return { save: [...changed.values()], result: { linked } };
+        return { save: changed, result: { linked } };
       });
       if ("error" in outcome) return fail(outcome.error);
       return json({ linked: outcome.linked, alreadyLinked: links.length - outcome.linked });

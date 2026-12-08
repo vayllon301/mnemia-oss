@@ -225,25 +225,27 @@ describe("servidor MCP", () => {
     expect((await tool("get_stats")).data).toMatchObject({ cards: 3, reviews: 0 });
   });
 
-  it("cambiar ideas solo guarda lo que se devuelve, sin mover la idea de cuaderno", async () => {
+  it("cambiar ideas solo guarda lo que se devuelve, sin cambiar de id ni de cuaderno ni pisar otra idea", async () => {
     const store = memoryStore();
     const at = "2026-12-07T09:00:00.000Z";
     const idea = (id: string) => ({
-      idea: { id, notebookId: "n1", title: id, rubric: ["x"], topics: [], links: [], cards: [{ id: "c", form: "recall" as const, prompt: "¿?", media: [] }], createdAt: at },
+      idea: { id, notebookId: `n-${id}`, title: id, rubric: ["x"], topics: [], links: [], cards: [{ id: "c", form: "recall" as const, prompt: "¿?", media: [] }], createdAt: at },
       state: newSchedulingState(new Date(at)),
     });
     await store.addIdeas([idea("a"), idea("b")]);
     await store.updateIdeas(["a", "b"], (found) => {
       const a = found.get("a")!;
+      // Ni cambiando el id por el de otra idea leída se escribe sobre ella: manda la clave.
+      a.id = "b";
       a.notebookId = "otro";
       a.title = "cambiada";
       found.get("b")!.title = "no devuelta";
-      return { save: [a], result: undefined };
+      return { save: new Map([["a", a], ["no-leída", a]]), result: undefined };
     });
     const saved = await store.listIdeas();
     expect(saved.map((s) => [s.idea.id, s.idea.notebookId, s.idea.title])).toEqual([
-      ["a", "n1", "cambiada"],
-      ["b", "n1", "b"],
+      ["a", "n-a", "cambiada"],
+      ["b", "n-b", "b"],
     ]);
   });
 
@@ -255,7 +257,7 @@ describe("servidor MCP", () => {
       const store = jsonFileStore(file);
       expect(await store.listNotebooks()).toEqual([]); // el archivo aún no existe
       // Leer, o intentar cambiar algo que no existe, no crea el archivo.
-      await store.updateIdeas(["x"], () => ({ save: [], result: undefined }));
+      await store.updateIdeas(["x"], () => ({ save: new Map(), result: undefined }));
       expect(existsSync(file)).toBe(false);
       await store.createNotebook({ id: "n1", title: "Biología", language: "es", createdAt: at });
       // Otra instancia (otro arranque del servidor) lee lo guardado.
