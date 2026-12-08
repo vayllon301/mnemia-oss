@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   Card,
+  Collection,
   Idea,
+  Notebook,
   Review,
   Topic,
   alignReview,
@@ -60,6 +62,8 @@ describe("formato", () => {
     expect(["2026-12-07T09:00:00.0001Z", "2026-12-07T09:00:00+02:00", "2026-02-30T09:00:00Z"].some(review)).toBe(false);
     expect(Card.safeParse({ id: "c", form: "recall", prompt: "   " }).success).toBe(false);
     expect(Card.parse({ id: "c", form: "recall", prompt: " ¿? " }).prompt).toBe("¿?");
+    expect(Notebook.safeParse({ id: "n", title: "  ", createdAt: now }).success).toBe(false);
+    expect(Collection.parse({ ...collection, title: " Mates " }).title).toBe("Mates");
   });
 
   it("rechaza tarjetas con el id repetido, enlaces repetidos o a la propia idea, y medios que no sean https", () => {

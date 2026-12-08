@@ -153,7 +153,7 @@ export type IdeaInput = z.input<typeof Idea>;
 /** Contenedor privado de las ideas de una persona. */
 export const Notebook = z.object({
   id: Id,
-  title: z.string().min(1),
+  title: Text,
   description: z.string().optional(),
   /** Código BCP 47, por ejemplo "es" o "en-US". */
   language: z.string().default("es"),
@@ -209,7 +209,7 @@ export function alignReview<T extends { cardId?: string | undefined; form?: Form
 /** Datos de una colección: un conjunto de ideas publicado, con autor y versión. */
 export const Collection = z.object({
   id: Id,
-  title: z.string().min(1),
+  title: Text,
   description: z.string().optional(),
   language: z.string().default("es"),
   author: z.string().optional(),

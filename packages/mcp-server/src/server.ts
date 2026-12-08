@@ -12,7 +12,7 @@ import {
   Pace,
   SourceProvider,
   Topic,
-  type Notebook,
+  Notebook,
   type Review,
 } from "@mnemia/format";
 import { buildSession, calibration, newSchedulingState, pickCard } from "@mnemia/scheduler";
@@ -68,7 +68,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     {
       title: "Crear cuaderno",
       description: "Crea un cuaderno: el contenedor de las ideas de la persona. Puede tratar varios temas.",
-      inputSchema: { title: z.string().min(1), description: z.string().optional(), language: z.string().default("es") },
+      inputSchema: { title: Notebook.shape.title, description: z.string().optional(), language: z.string().default("es") },
     },
     async ({ title, description, language }) => {
       const notebook: Notebook = {

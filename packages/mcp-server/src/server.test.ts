@@ -218,6 +218,7 @@ describe("servidor MCP", () => {
     const { tool, ids } = await seeded();
     expect((await tool("add_cards", { ideaId: ids[0], cards: [{ prompt: "   " }] })).isError).toBe(true);
     expect((await tool("add_ideas", { notebookId: "x", ideas: [{ ...mitocondria, cards: [{ prompt: " " }] }] })).isError).toBe(true);
+    expect((await tool("create_notebook", { title: "   " })).isError).toBe(true);
     expect((await tool("list_ideas", { notebookId: "" })).isError).toBe(true);
     expect((await tool("get_review_session", { notebookId: "" })).isError).toBe(true);
     expect((await tool("record_review", { ideaId: ids[0], cardId: "", form: "recall", grade: "good" })).isError).toBe(true);
