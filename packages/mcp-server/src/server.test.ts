@@ -4,16 +4,21 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createScheduler, newSchedulingState, replayReviews } from "@mnemia/scheduler";
 import { createMnemiaServer, SERVER_VERSION } from "./server.js";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
-import { MAX_CARDS_PER_IDEA } from "@mnemia/format";
+import { MAX_CARDS_PER_IDEA, MAX_ID_LENGTH } from "@mnemia/format";
 import {
   jsonFileStore,
+  MAX_REJECTED_REVIEWS,
   MAX_STATUS_HISTORY,
   memoryStore,
+  nextUpdatedAt,
+  pruneRejectedReviews,
+  statusDecisionAt,
   STORE_VERSION,
   type Store,
+  type StoredRejection,
 } from "./store.js";
 
 let clock = new Date("2026-12-07T09:00:00.000Z");
@@ -930,16 +935,27 @@ describe("servidor MCP", () => {
         });
         expect((await store.listReviews()).map((r) => r.id)).toEqual(["r-early", "r-late", "r-before-arch"]);
 
-        // Borrar i1 con fecha explícita conserva repasos, bloquea reutilizar el id y acepta repasos anteriores al borrado (no posteriores).
+        // Borrar i1 con fecha explícita conserva repasos, bloquea reutilizar el id,
+        // acepta repasos fechados mientras estuvo activa antes del borrado y rechaza
+        // tanto los fechados mientras estuvo archivada como los posteriores al borrado.
         expect(await store.deleteIdea("i1", { at: "2026-12-12T18:00:00.000Z" })).toBe(true);
         expect((await store.listReviews()).map((r) => r.id)).toEqual(["r-early", "r-late", "r-before-arch"]);
+        expect(
+          await store.review({
+            id: "r-archived-before-del",
+            ideaId: "i1",
+            cardId: "i1-c2",
+            grade: "good",
+            reviewedAt: "2026-12-12T17:00:00.000Z",
+          }),
+        ).toMatchObject({ ok: false, reason: "not_active", status: "archived" });
         expect(
           await store.review({
             id: "r-before-del",
             ideaId: "i1",
             cardId: "i1-c2",
             grade: "good",
-            reviewedAt: "2026-12-12T17:00:00.000Z",
+            reviewedAt: "2026-12-12T11:30:00.000Z",
           }),
         ).toMatchObject({ ok: true, duplicate: false, deleted: true, review: { id: "r-before-del", form: "explain" } });
         expect(
@@ -1071,7 +1087,7 @@ describe("servidor MCP", () => {
     }
   });
 
-  it("múltiples instancias sobre el mismo archivo JSON no pierden escrituras confirmadas, ven cambios ajenos y gestionan bloqueos abandonados y agotados", async () => {
+  it("varias instancias en el mismo proceso sobre el mismo archivo JSON no pierden escrituras confirmadas, ven cambios ajenos y gestionan bloqueos abandonados y agotados", async () => {
     const dir = mkdtempSync(join(tmpdir(), "mnemia-lock-"));
     try {
       const file = join(dir, "store.json");
@@ -1417,45 +1433,613 @@ describe("servidor MCP", () => {
     expect(exact.data.cards).toBe(MAX_CARDS_PER_IDEA);
   });
 
-  it("record_review con reviewId explícito recuerda un rechazo para el mismo contenido y reevalúa si cambia", async () => {
+  it("record_review no recuerda rechazos: tras aceptar, restaurar o llegar la fecha el reintento entra", async () => {
     const store = memoryStore(undefined, { now: () => clock });
     await store.updateSettings({ timeZone: "Europe/Madrid" });
     const { tool } = await connect(store);
     const nb = (await tool("create_notebook", { title: "Historia" })).data;
     const { ids } = (await tool("add_ideas", { notebookId: nb.id, provider: "claude", ideas: [mitocondria] })).data;
-    await tool("accept_ideas", { ideaIds: ids });
+    const ideaId = ids[0] as string;
 
-    // Antes de la primera fecha admisible (23:00Z): falla con too_early y queda recordado para "rej-mcp-1".
+    // 1) En bandeja: falla con reviewId explícito; tras aceptar y llegar la fecha, el mismo reviewId sí entra.
     clock = new Date("2026-12-07T22:00:00.000Z");
-    const early1 = await tool("record_review", {
-      reviewId: "rej-mcp-1",
-      ideaId: ids[0],
+    const whileInbox = await tool("record_review", {
+      reviewId: "rej-mcp-inbox",
+      ideaId,
       form: "recall",
       grade: "good",
     });
-    expect(early1.isError).toBe(true);
-    expect(early1.data).toMatch(/primer repaso|a partir de/i);
+    expect(whileInbox.isError).toBe(true);
+    expect(whileInbox.data).toMatch(/bandeja/i);
 
-    // Ya al día siguiente, reenviar exactamente la misma llamada con el mismo reviewId devuelve el mismo rechazo.
+    await tool("accept_ideas", { ideaIds: [ideaId] });
+
+    // 2) Antes de la primera fecha admisible (23:00Z): falla con too_early.
+    const early = await tool("record_review", {
+      reviewId: "rej-mcp-early",
+      ideaId,
+      form: "recall",
+      grade: "good",
+    });
+    expect(early.isError).toBe(true);
+    expect(early.data).toMatch(/primer repaso|a partir de/i);
+
+    // Al día siguiente, reenviar exactamente la misma llamada con el mismo reviewId SÍ se aplica.
     clock = new Date("2026-12-08T10:00:00.000Z");
-    const earlyRetry = await tool("record_review", {
-      reviewId: "rej-mcp-1",
-      ideaId: ids[0],
+    const afterReady = await tool("record_review", {
+      reviewId: "rej-mcp-early",
+      ideaId,
       form: "recall",
       grade: "good",
     });
-    expect(earlyRetry.isError).toBe(true);
-    expect(earlyRetry.data).toMatch(/primer repaso|a partir de/i);
-    expect(await store.listReviews()).toHaveLength(0);
+    expect(afterReady.isError).toBe(false);
 
-    // Con otro contenido (p. ej. distinta forma o cardId) sí se reevalúa y se aplica.
-    const changed = await tool("record_review", {
-      reviewId: "rej-mcp-1",
+    // 3) Archivada: falla; tras restaurar, el mismo reviewId SÍ entra.
+    await tool("archive_ideas", { ideaIds: [ideaId] });
+    const whileArchived = await tool("record_review", {
+      reviewId: "rej-mcp-arch",
+      ideaId,
+      form: "recall",
+      grade: "good",
+    });
+    expect(whileArchived.isError).toBe(true);
+    expect(whileArchived.data).toMatch(/archivada/i);
+
+    await tool("restore_ideas", { ideaIds: [ideaId] });
+    const afterRestore = await tool("record_review", {
+      reviewId: "rej-mcp-arch",
+      ideaId,
+      form: "recall",
+      grade: "good",
+    });
+    expect(afterRestore.isError).toBe(false);
+    expect(await store.listReviews()).toHaveLength(2);
+
+    // 4) Un rechazo previo recordado en el almacén (p. ej. desde otra entrada) no bloquea record_review en MCP.
+    clock = new Date("2026-12-08T11:00:00.000Z");
+    await tool("archive_ideas", { ideaIds: [ideaId] });
+    const cachedRejection = await store.review({
+      id: "rej-shared-id",
+      ideaId,
+      form: "recall",
+      grade: "good",
+      reviewedAt: clock.toISOString(),
+    });
+    expect(cachedRejection).toMatchObject({ ok: false, reason: "not_active", status: "archived" });
+    await tool("restore_ideas", { ideaIds: [ideaId] });
+    const mcpAfterRestore = await tool("record_review", {
+      reviewId: "rej-shared-id",
+      ideaId,
+      form: "recall",
+      grade: "good",
+    });
+    expect(mcpAfterRestore.isError).toBe(false);
+  });
+
+  it("procesos reales sobre jsonFileStore: no roba bloqueos vivos pausados, comprueba propiedad antes del rename, limpia temporales huérfanos, rechaza bloqueos de otra máquina y avisa en JSON corrupto", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mnemia-multiproc-"));
+    const storeUrl = new URL("./store.ts", import.meta.url).href;
+    const runChild = (script: string, args: string[] = []) =>
+      spawn(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e", script, ...args], {
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+    const waitOutput = (child: ReturnType<typeof spawn>) =>
+      new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
+        let stdout = "";
+        let stderr = "";
+        child.stdout?.on("data", (c) => {
+          stdout += String(c);
+        });
+        child.stderr?.on("data", (c) => {
+          stderr += String(c);
+        });
+        child.once("exit", (code) => resolve({ code, stdout, stderr }));
+      });
+    const waitForLine = (child: ReturnType<typeof spawn>, marker: string) =>
+      new Promise<void>((resolve, reject) => {
+        let buf = "";
+        const onData = (c: Buffer) => {
+          buf += String(c);
+          if (buf.includes(marker)) {
+            child.stdout?.off("data", onData);
+            resolve();
+          }
+        };
+        child.stdout?.on("data", onData);
+        child.once("exit", (code) => reject(new Error(`Hijo terminó antes de '${marker}' (code=${code})`)));
+      });
+
+    try {
+      const file = join(dir, "store.json");
+      const baseStore = jsonFileStore(file);
+      const nb = { id: "nb-1", title: "Base", language: "es", createdAt: "2026-12-07T09:00:00.000Z" };
+      await baseStore.createNotebook(nb);
+      await baseStore.addIdeas([
+        {
+          idea: {
+            id: "idea-1",
+            notebookId: "nb-1",
+            title: "Original",
+            rubric: ["r"],
+            topics: [],
+            links: [],
+            cards: [{ id: "c1", form: "recall", prompt: "¿?", media: [] }],
+            createdAt: "2026-12-07T09:00:00.000Z",
+          },
+          status: "active",
+        },
+      ]);
+
+      // 1) Proceso pausado con SIGSTOP: aunque pase mucho más que lockStaleMs, otro proceso NO roba su bloqueo vivo.
+      const pauseScript = `
+        import { jsonFileStore } from ${JSON.stringify(storeUrl)};
+        const file = process.argv[1];
+        const newTitle = process.argv[2];
+        const store = jsonFileStore(file, { lockTimeoutMs: 5000, lockStaleMs: 20 });
+        await store.updateIdeas(["idea-1"], (found) => {
+          const idea = found.get("idea-1");
+          process.stdout.write("LOCKED\\n");
+          // Breve espera síncrona para dar margen a que el padre envíe SIGSTOP dentro del bloqueo.
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 120);
+          return { save: new Map([["idea-1", { ...idea, title: newTitle }]]), result: true };
+        });
+        process.stdout.write("DONE\\n");
+      `;
+      const holder = runChild(pauseScript, [file, "Escrito tras pausa"]);
+      await waitForLine(holder, "LOCKED");
+      holder.kill("SIGSTOP");
+      try {
+        // Otro proceso intenta escribir con lockStaleMs=20 y lockTimeoutMs=180: no debe robar el bloqueo del PID vivo.
+        const contenderScript = `
+          import { jsonFileStore } from ${JSON.stringify(storeUrl)};
+          const file = process.argv[1];
+          const store = jsonFileStore(file, { lockTimeoutMs: 180, lockStaleMs: 20, lockRetryMs: 10 });
+          try {
+            await store.createNotebook({ id: "nb-contender", title: "No debe entrar", language: "es", createdAt: "2026-12-07T09:01:00.000Z" });
+            process.exit(0);
+          } catch (err) {
+            process.stderr.write(err.message);
+            process.exit(2);
+          }
+        `;
+        const contenderRes = await waitOutput(runChild(contenderScript, [file]));
+        expect(contenderRes.code).toBe(2);
+        expect(contenderRes.stderr).toContain(`${file}.lock`);
+        expect(contenderRes.stderr).toContain(`PID ${holder.pid}`);
+      } finally {
+        holder.kill("SIGCONT");
+      }
+      const holderRes = await waitOutput(holder);
+      expect(holderRes.code).toBe(0);
+      expect((await baseStore.getIdea("idea-1"))?.idea.title).toBe("Escrito tras pausa");
+      expect((await baseStore.listNotebooks()).some((n) => n.id === "nb-contender")).toBe(false);
+
+      // 2) Fencing antes del rename: si alguien borra manualmente .lock y otro proceso escribe mientras el primero está pausado,
+      //    al reanudarse el primero comprueba propiedad del bloqueo, borra su .tmp y NO pisa los datos del segundo.
+      const fenced = runChild(pauseScript, [file, "Intento obsoleto"]);
+      await waitForLine(fenced, "LOCKED");
+      fenced.kill("SIGSTOP");
+      try {
+        unlinkSync(`${file}.lock`);
+        const winnerScript = `
+          import { jsonFileStore } from ${JSON.stringify(storeUrl)};
+          const file = process.argv[1];
+          const store = jsonFileStore(file);
+          await store.updateIdeas(["idea-1"], (found) => {
+            const idea = found.get("idea-1");
+            return { save: new Map([["idea-1", { ...idea, title: "Ganador real" }]]), result: true };
+          });
+        `;
+        const winnerRes = await waitOutput(runChild(winnerScript, [file]));
+        expect(winnerRes.code).toBe(0);
+        expect((await baseStore.getIdea("idea-1"))?.idea.title).toBe("Ganador real");
+      } finally {
+        fenced.kill("SIGCONT");
+      }
+      const fencedRes = await waitOutput(fenced);
+      expect(fencedRes.code).not.toBe(0);
+      expect(fencedRes.stderr).toMatch(/perdió el bloqueo|no se sobrescribió/i);
+      expect((await baseStore.getIdea("idea-1"))?.idea.title).toBe("Ganador real");
+      expect(readdirSync(dir).filter((f) => f.endsWith(".tmp"))).toEqual([]);
+
+      // 3) Proceso muerto (SIGKILL) con bloqueo y .tmp huérfano: la siguiente escritura limpia ambos.
+      const doomed = spawn(process.execPath, ["-e", "process.exit(0)"]);
+      const deadPid = doomed.pid!;
+      await new Promise<void>((resolve) => doomed.once("exit", () => resolve()));
+      writeFileSync(
+        `${file}.lock`,
+        JSON.stringify({ pid: deadPid, token: "dead-tok-1", host: hostname(), createdAt: Date.now() }),
+      );
+      const orphanTmp = `${file}.${deadPid}.orphan-uuid.tmp`;
+      writeFileSync(orphanTmp, '{"partial": true');
+      await baseStore.createNotebook({
+        id: "nb-after-crash",
+        title: "Tras caída",
+        language: "es",
+        createdAt: "2026-12-07T09:05:00.000Z",
+      });
+      expect(existsSync(orphanTmp)).toBe(false);
+      expect(existsSync(`${file}.lock`)).toBe(false);
+
+      // 4) Bloqueo de otra máquina (incluso muy antiguo): NUNCA se roba y falla indicando la otra máquina.
+      writeFileSync(
+        `${file}.lock`,
+        JSON.stringify({
+          pid: deadPid,
+          token: "remote-tok",
+          host: "otra-maquina.local",
+          createdAt: Date.now() - 600_000,
+        }),
+      );
+      const remoteStore = jsonFileStore(file, { lockTimeoutMs: 120, lockStaleMs: 10, lockRetryMs: 10 });
+      await expect(
+        remoteStore.createNotebook({
+          id: "nb-remote",
+          title: "No entra",
+          language: "es",
+          createdAt: "2026-12-07T09:06:00.000Z",
+        }),
+      ).rejects.toThrow(/otra máquina.*otra-maquina\.local/i);
+      unlinkSync(`${file}.lock`);
+
+      // 5) Tres procesos reales escribiendo en paralelo sobre el mismo archivo no pierden ninguna escritura ni dejan basura.
+      const stressScript = `
+        import { jsonFileStore } from ${JSON.stringify(storeUrl)};
+        const file = process.argv[1];
+        const worker = process.argv[2];
+        const count = Number(process.argv[3]);
+        const store = jsonFileStore(file, { lockTimeoutMs: 15000 });
+        for (let i = 0; i < count; i += 1) {
+          await store.createNotebook({
+            id: "w-" + worker + "-" + i,
+            title: "W" + worker + "-" + i,
+            language: "es",
+            createdAt: "2026-12-07T10:00:00.000Z",
+          });
+        }
+      `;
+      const workers = [0, 1, 2].map((w) => waitOutput(runChild(stressScript, [file, String(w), "8"])));
+      const workerResults = await Promise.all(workers);
+      for (const res of workerResults) expect(res.code).toBe(0);
+      const allNbIds = new Set((await baseStore.listNotebooks()).map((n) => n.id));
+      for (let w = 0; w < 3; w += 1) {
+        for (let i = 0; i < 8; i += 1) {
+          expect(allNbIds.has(`w-${w}-${i}`)).toBe(true);
+        }
+      }
+      expect(readdirSync(dir)).toEqual(["store.json"]);
+
+      // 6) Archivo vacío o JSON truncado: error claro nombrando la ruta del archivo.
+      const emptyFile = join(dir, "empty.json");
+      writeFileSync(emptyFile, "   \n");
+      await expect(jsonFileStore(emptyFile).listNotebooks()).rejects.toThrow(new RegExp(`${emptyFile.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}.*vacío`, "i"));
+      const corruptFile = join(dir, "corrupt.json");
+      writeFileSync(corruptFile, '{"version": 7, "notebooks": [');
+      await expect(jsonFileStore(corruptFile).listNotebooks()).rejects.toThrow(
+        new RegExp(`${corruptFile.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}.*truncado|JSON válido`, "i"),
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("record_review rechaza bridge: true con pace: light, reconcilia la cola en una sola lectura y valida Id en todas las herramientas", async () => {
+    const base = memoryStore(undefined, { now: () => clock });
+    await base.updateSettings({ timeZone: "Europe/Madrid" });
+    let listIdeasCalls = 0;
+    let getIdeaCalls = 0;
+    const spied: Store = {
+      ...base,
+      listIdeas: async (nbId) => {
+        listIdeasCalls += 1;
+        return base.listIdeas(nbId);
+      },
+      getIdea: async (id) => {
+        getIdeaCalls += 1;
+        return base.getIdea(id);
+      },
+    };
+    const { tool } = await connect(spied);
+    const nb = (await tool("create_notebook", { title: "Química" })).data;
+    const batch = Array.from({ length: 12 }, (_, i) => ({
+      title: `Idea ${i}`,
+      rubric: [`Punto ${i}`],
+      explanation: `Explicación ${i}`,
+      cards: [
+        { prompt: `¿P${i}?`, answer: `R${i}` },
+        { form: "explain" as const, prompt: `¿Por qué ${i}?` },
+      ],
+    }));
+    const { ids } = (await tool("add_ideas", { notebookId: nb.id, provider: "claude", ideas: batch })).data;
+    await tool("accept_ideas", { ideaIds: ids });
+    clock = new Date("2026-12-08T10:00:00.000Z");
+
+    // bridge: true + pace: "light" falla sin registrar nada.
+    const badBridge = await tool("record_review", {
       ideaId: ids[0],
       form: "explain",
+      pace: "light",
       grade: "good",
+      bridge: true,
     });
-    expect(changed.isError).toBe(false);
-    expect(await store.listReviews()).toHaveLength(1);
+    expect(badBridge.isError).toBe(true);
+    expect(badBridge.data).toMatch(/profundo|light/i);
+    expect(await base.listReviews()).toHaveLength(0);
+
+    // Con una cola de 10 ideas pendientes (tope de nuevas por sesión), record_review hace una única lectura listIdeas() y cero getIdea().
+    const session = (await tool("get_review_session", { pace: "light" })).data;
+    expect(session.queue.pending).toHaveLength(10);
+    listIdeasCalls = 0;
+    getIdeaCalls = 0;
+    const rev = await tool("record_review", {
+      ideaId: session.items[0].ideaId,
+      cardId: session.items[0].card.id,
+      pace: "light",
+      grade: "again",
+      queue: session.queue,
+    });
+    expect(rev.isError).toBe(false);
+    expect(rev.data.explanation).toBeDefined();
+    expect(listIdeasCalls).toBe(1);
+    expect(getIdeaCalls).toBe(0);
+
+    // Sustitutos UTF-16 sueltos e ids de más de 200 caracteres se rechazan en los límites MCP.
+    const tooLong = "x".repeat(MAX_ID_LENGTH + 1);
+    for (const badId of ["\ud800", "\ud801", tooLong]) {
+      expect((await tool("add_ideas", { notebookId: badId, provider: "claude", ideas: [mitocondria] })).isError).toBe(
+        true,
+      );
+      expect((await tool("add_cards", { ideaId: badId, cards: [{ prompt: "¿?" }] })).isError).toBe(true);
+      expect(
+        (await tool("link_ideas", { links: [{ from: badId, to: ids[0], type: "related" }] })).isError,
+      ).toBe(true);
+      expect((await tool("record_review", { ideaId: badId, form: "recall", grade: "good" })).isError).toBe(true);
+    }
+  });
+
+  it("updatedAt crece estrictamente en el mismo milisegundo y con reloj atrasado (también en propuestas de bandeja), y el feedback de reintento no cambia si luego entra un repaso anterior", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mnemia-mono-"));
+    try {
+      for (const store of [
+        memoryStore(undefined, { now: () => clock }),
+        jsonFileStore(join(dir, "store.json"), { now: () => clock }),
+      ]) {
+        const { tool, client } = await connect(store);
+        clock = new Date("2026-12-07T10:00:00.000Z");
+        const nb = (await tool("create_notebook", { title: "Física" })).data;
+        const { ids } = (
+          await tool("add_ideas", { notebookId: nb.id, provider: "claude", ideas: [mitocondria, cloroplasto] })
+        ).data;
+        const [a, b] = ids as [string, string];
+
+        // Propuestas en bandeja: add_cards, link_ideas y poda al borrar avanzan updatedAt estrictamente aunque el reloj no avance o retroceda.
+        expect((await store.getIdea(a))?.idea.updatedAt).toBeUndefined();
+        await tool("add_cards", { ideaId: a, cards: [{ form: "apply", prompt: "¿Aplicación 1?" }] });
+        const u1 = (await store.getIdea(a))!.idea.updatedAt!;
+        expect(new Date(u1).getTime()).toBeGreaterThan(new Date("2026-12-07T10:00:00.000Z").getTime());
+
+        // Mismo milisegundo: segundo add_cards sube +1 ms.
+        await tool("add_cards", { ideaId: a, cards: [{ form: "apply", prompt: "¿Aplicación 2?" }] });
+        const u2 = (await store.getIdea(a))!.idea.updatedAt!;
+        expect(new Date(u2).getTime()).toBeGreaterThan(new Date(u1).getTime());
+
+        // Reloj retrocede: link_ideas simétrico avanza updatedAt en ambas propuestas de bandeja.
+        clock = new Date("2026-12-07T09:00:00.000Z");
+        await tool("link_ideas", { links: [{ from: a, to: b, type: "contrast" }] });
+        const u3 = (await store.getIdea(a))!.idea.updatedAt!;
+        const ub1 = (await store.getIdea(b))!.idea.updatedAt!;
+        expect(new Date(u3).getTime()).toBeGreaterThan(new Date(u2).getTime());
+        expect(new Date(ub1).getTime()).toBeGreaterThan(new Date("2026-12-07T10:00:00.000Z").getTime());
+
+        // Borrar b poda el enlace en a y vuelve a subir updatedAt de a incluso con reloj atrasado.
+        await store.deleteIdea(b, { at: "2026-12-07T09:00:00.000Z" });
+        const u4 = (await store.getIdea(a))!.idea.updatedAt!;
+        expect(new Date(u4).getTime()).toBeGreaterThan(new Date(u3).getTime());
+
+        // Aceptar, archivar, restaurar y repasar NO cambian updatedAt.
+        clock = new Date("2026-12-09T09:00:00.000Z");
+        await tool("accept_ideas", { ideaIds: [a] });
+        expect((await store.getIdea(a))!.idea.updatedAt).toBe(u4);
+        await tool("archive_ideas", { ideaIds: [a] });
+        expect((await store.getIdea(a))!.idea.updatedAt).toBe(u4);
+        await tool("restore_ideas", { ideaIds: [a] });
+        expect((await store.getIdea(a))!.idea.updatedAt).toBe(u4);
+
+        // Primer repaso fallado a las 10:00 → failures = 1 (askWhy: false).
+        clock = new Date("2026-12-09T10:00:00.000Z");
+        const first = (await tool("record_review", { reviewId: "r-orig", ideaId: a, form: "recall", grade: "again" })).data;
+        expect(first.feedback.askWhy).toBe(false);
+        expect((await store.getIdea(a))!.idea.updatedAt).toBe(u4);
+
+        // Llega tarde un repaso `again` fechado ANTES (09:30) que r-orig (10:00).
+        const lateEarlier = await store.review({
+          id: "r-earlier",
+          ideaId: a,
+          form: "recall",
+          grade: "again",
+          reviewedAt: "2026-12-09T09:30:00.000Z",
+        });
+        expect(lateEarlier.ok).toBe(true);
+
+        // Reintentar r-orig conserva el feedback original (askWhy: false), no cambia a true por r-earlier.
+        const retry = (await tool("record_review", { reviewId: "r-orig", ideaId: a, form: "recall", grade: "again" })).data;
+        expect(retry.duplicate).toBe(true);
+        expect(retry.feedback.askWhy).toBe(false);
+
+        expect(nextUpdatedAt({ createdAt: "2026-12-07T10:00:00.000Z", updatedAt: "2026-12-07T10:00:00.005Z" }, new Date("2026-12-07T09:00:00.000Z"))).toBe(
+          "2026-12-07T10:00:00.006Z",
+        );
+        await client.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("borrar una idea conserva su historial y reglas temporales, los rechazos recordados se indexan por (id, ideaId, reviewedAt) con desalojo por orden de inserción, y el historial compactado avisa con precisión", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mnemia-del-rej-"));
+    try {
+      for (const store of [
+        memoryStore(undefined, { now: () => clock }),
+        jsonFileStore(join(dir, "store.json"), { now: () => clock }),
+      ]) {
+        clock = new Date("2026-12-07T10:00:00.000Z");
+        await store.createNotebook({ id: "nb", title: "Bio", language: "es", createdAt: clock.toISOString() });
+        const mk = (id: string, createdAt: string) => ({
+          id,
+          notebookId: "nb",
+          title: id,
+          rubric: ["r"],
+          topics: [],
+          links: [],
+          cards: [{ id: `${id}-c1`, form: "recall" as const, prompt: "¿?", media: [] }],
+          createdAt,
+        });
+
+        // Borrar una idea de la bandeja sigue rechazando repasos fechados mientras estuvo en bandeja o antes de crearse.
+        await store.addIdeas([
+          { idea: mk("inbox-del", "2026-12-07T10:00:00.000Z"), status: "inbox", deferFirstReview: true },
+          { idea: mk("active-del", "2026-12-07T10:00:00.000Z"), status: "active", deferFirstReview: true },
+        ]);
+        await store.deleteIdea("inbox-del", { at: "2026-12-09T12:00:00.000Z" });
+        expect(
+          await store.review({
+            id: "r-del-before",
+            ideaId: "inbox-del",
+            form: "recall",
+            grade: "good",
+            reviewedAt: "2026-12-07T09:00:00.000Z",
+          }),
+        ).toEqual({ ok: false, reason: "before_idea" });
+        expect(
+          await store.review({
+            id: "r-del-inbox",
+            ideaId: "inbox-del",
+            form: "recall",
+            grade: "good",
+            reviewedAt: "2026-12-08T12:00:00.000Z",
+          }),
+        ).toEqual({ ok: false, reason: "not_active", status: "inbox" });
+
+        // Idea activa aplazada borrada antes de firstReviewFrom: rechaza too_early y acepta si se borra después y el repaso es válido.
+        await store.deleteIdea("active-del", { at: "2026-12-09T12:00:00.000Z" });
+        expect(
+          await store.review({
+            id: "r-del-early",
+            ideaId: "active-del",
+            form: "recall",
+            grade: "good",
+            reviewedAt: "2026-12-07T15:00:00.000Z",
+          }),
+        ).toMatchObject({ ok: false, reason: "too_early" });
+        expect(
+          await store.review({
+            id: "r-del-valid",
+            ideaId: "active-del",
+            form: "recall",
+            grade: "good",
+            reviewedAt: "2026-12-09T10:00:00.000Z",
+          }),
+        ).toMatchObject({ ok: true, deleted: true });
+
+        // Dos rechazos con el mismo id y distinta reviewedAt no se sobrescriben, añadir durationMs devuelve el rechazo recordado,
+        // y los rechazos recordados se comprueban antes que los repasos aceptados.
+        await store.addIdeas([{ idea: mk("live", "2026-12-07T10:00:00.000Z"), status: "inbox" }]);
+        const rej1 = await store.review({
+          id: "same-id",
+          ideaId: "live",
+          form: "recall",
+          grade: "good",
+          reviewedAt: "2026-12-07T11:00:00.000Z",
+        });
+        expect(rej1).toEqual({ ok: false, reason: "not_active", status: "inbox" });
+        const rej2 = await store.review({
+          id: "same-id",
+          ideaId: "live",
+          form: "recall",
+          grade: "good",
+          reviewedAt: "2026-12-07T12:00:00.000Z",
+        });
+        expect(rej2).toEqual({ ok: false, reason: "not_active", status: "inbox" });
+
+        // Aceptamos la idea a las 13:00 y entra `same-id` a las 14:00.
+        await store.setIdeaStatus(["live"], "active", { at: "2026-12-07T13:00:00.000Z" });
+        expect(
+          await store.review({
+            id: "same-id",
+            ideaId: "live",
+            form: "recall",
+            grade: "good",
+            reviewedAt: "2026-12-07T14:00:00.000Z",
+          }),
+        ).toMatchObject({ ok: true });
+
+        // Reenviar cualquiera de las dos ternas rechazadas (incluso añadiendo durationMs) devuelve el rechazo recordado, NO duplicate_conflict.
+        expect(
+          await store.review({
+            id: "same-id",
+            ideaId: "live",
+            form: "recall",
+            grade: "good",
+            durationMs: 4200,
+            reviewedAt: "2026-12-07T11:00:00.000Z",
+          }),
+        ).toEqual({ ok: false, reason: "not_active", status: "inbox" });
+        expect(
+          await store.review({
+            id: "same-id",
+            ideaId: "live",
+            form: "recall",
+            grade: "good",
+            durationMs: 9000,
+            reviewedAt: "2026-12-07T12:00:00.000Z",
+          }),
+        ).toEqual({ ok: false, reason: "not_active", status: "inbox" });
+
+        // Historial compactado devuelve history_compacted en vez de afirmar falsamente que estaba archivada.
+        for (let i = 0; i < 80; i += 1) {
+          const t1 = new Date(Date.UTC(2026, 11, 10, 0, i * 2)).toISOString();
+          const t2 = new Date(Date.UTC(2026, 11, 10, 0, i * 2 + 1)).toISOString();
+          await store.setIdeaStatus(["live"], "archived", { at: t1 });
+          await store.restoreIdeas(["live"], { at: t2 });
+        }
+        const compacted = await store.review({
+          id: "r-old-compacted",
+          ideaId: "live",
+          form: "recall",
+          grade: "good",
+          reviewedAt: "2026-12-08T10:00:00.000Z",
+        });
+        expect(compacted).toMatchObject({ ok: false, reason: "history_compacted" });
+        const d = statusDecisionAt(
+          "active",
+          (await store.getIdea("live"))!.statusHistory,
+          "2026-12-07T10:00:00.000Z",
+          new Date("2026-12-08T10:00:00.000Z").getTime(),
+          0,
+        );
+        expect(d).toMatchObject({ active: false, reason: "history_compacted" });
+      }
+
+      // Desalojo por orden de inserción aunque todos los rechazos compartan la misma fecha rejectedAt (o con reloj atrasado).
+      const list: StoredRejection[] = [];
+      const sameTs = "2026-12-07T10:00:00.000Z";
+      for (let i = 0; i < MAX_REJECTED_REVIEWS + 3; i += 1) {
+        list.push({
+          id: `r-${i}`,
+          ideaId: "i1",
+          reviewedAt: sameTs,
+          outcome: { ok: false, reason: "not_found" },
+          // Fechas en orden inverso para demostrar que el desalojo sigue el orden de inserción, no rejectedAt.
+          rejectedAt: new Date(new Date(sameTs).getTime() - i * 1000).toISOString(),
+        });
+      }
+      pruneRejectedReviews(list, new Date(sameTs).getTime());
+      expect(list).toHaveLength(MAX_REJECTED_REVIEWS);
+      expect(list[0]?.id).toBe("r-3");
+      expect(list[list.length - 1]?.id).toBe(`r-${MAX_REJECTED_REVIEWS + 2}`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

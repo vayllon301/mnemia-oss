@@ -33,7 +33,7 @@ import {
   type RemovedQueueIdea,
   type ReviewQueue,
 } from "@mnemia/scheduler";
-import type { Store, StoredIdea, StoreReviewInput } from "./store.js";
+import { nextUpdatedAt, type Store, type StoredIdea, type StoreReviewInput } from "./store.js";
 
 export const SERVER_NAME = "mnemia";
 export const SERVER_VERSION = "0.3.0";
@@ -83,6 +83,12 @@ const FailuresRecord = z
       return;
     }
     for (const [k, v] of Object.entries(val)) {
+      const parsedKey = Id.safeParse(k);
+      if (!parsedKey.success) {
+        for (const issue of parsedKey.error.issues) {
+          ctx.addIssue({ ...issue, path: [k, ...issue.path] });
+        }
+      }
       const parsed = FailureCount.safeParse(v);
       if (!parsed.success) {
         for (const issue of parsed.error.issues) {
@@ -239,7 +245,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       title: "Añadir ideas",
       description: `Guarda ideas en la bandeja de un cuaderno, cada una con sus tarjetas. ${EXTRACT_IDEAS_GUIDE}`,
       inputSchema: {
-        notebookId: z.string(),
+        notebookId: Id,
         provider: SourceProvider.default("manual").describe("IA desde la que se crean las ideas"),
         ideas: z
           .array(
@@ -457,7 +463,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       title: "Añadir tarjetas a una idea",
       description:
         `Añade a una idea que ya existe más formas de preguntar por ella (máximo ${MAX_CARDS_PER_IDEA} tarjetas en total por idea). No cambia su progreso: se sigue programando la idea.`,
-      inputSchema: { ideaId: z.string(), cards: z.array(CardInput).min(1).max(MAX_CARDS_PER_IDEA) },
+      inputSchema: { ideaId: Id, cards: z.array(CardInput).min(1).max(MAX_CARDS_PER_IDEA) },
       annotations: {
         title: "Añadir tarjetas a una idea",
         readOnlyHint: false,
@@ -476,7 +482,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         if (idea.cards.length + added.length > MAX_CARDS_PER_IDEA) {
           return { save: new Map(), result: { status: "too_many", current: idea.cards.length } };
         }
-        const updated = { ...idea, cards: [...idea.cards, ...added], updatedAt: now().toISOString() };
+        const updated = { ...idea, cards: [...idea.cards, ...added], updatedAt: nextUpdatedAt(idea, now()) };
         return { save: new Map([[ideaId, updated]]), result: { status: "ok", total: updated.cards.length } };
       });
       if (outcome.status === "missing") return fail(`No existe la idea ${ideaId}.`);
@@ -501,8 +507,8 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         links: z
           .array(
             z.object({
-              from: z.string().describe("Id de la idea que enlaza. En un prerrequisito, la que NECESITA a la otra"),
-              to: z.string().describe("Id de la idea enlazada. En un prerrequisito, la que hay que saber ANTES"),
+              from: Id.describe("Id de la idea que enlaza. En un prerrequisito, la que NECESITA a la otra"),
+              to: Id.describe("Id de la idea enlazada. En un prerrequisito, la que hay que saber ANTES"),
               type: LinkType,
             }),
           )
@@ -524,6 +530,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       const outcome = await store.updateIdeas<{ error: string } | { linked: number }>(ids, (found) => {
         const missing = ids.filter((id) => !found.has(id));
         if (missing.length > 0) return { save: new Map(), result: { error: `No existen estas ideas: ${missing.join(", ")}.` } };
+        const at = now();
         const changed = new Map<string, Idea>();
         const current = (id: string) => changed.get(id) ?? found.get(id)!;
         const has = (id: string, type: LinkType, to: string) =>
@@ -532,7 +539,11 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         const add = (id: string, type: LinkType, to: string) => {
           if (has(id, type, to)) return;
           const idea = current(id);
-          changed.set(id, { ...idea, links: [...idea.links, { type, ideaId: to }], updatedAt: now().toISOString() });
+          changed.set(id, {
+            ...idea,
+            links: [...idea.links, { type, ideaId: to }],
+            updatedAt: nextUpdatedAt(found.get(id)!, at),
+          });
         };
         let linked = 0;
         for (const { from, to, type } of links) {
@@ -631,15 +642,15 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         "Registra cómo le fue a la persona con una idea activa y la reprograma con FSRS. La calificación la decide la persona. " +
         "Acepta un `reviewId` opcional para reintentos: debe ser un identificador único por repaso (por ejemplo un UUID), nunca un contador como r1 o r2. " +
         "Repetir el mismo repaso (mismo `reviewId`, misma idea, misma tarjeta o forma y misma calificación) devuelve éxito con `duplicate: true`, el `reviewedAt` y el `feedback` originales sin volver a programar; " +
-        "si ese `reviewId` fue rechazado antes con el mismo contenido devuelve el mismo error, y si ya se usó para otro repaso distinto falla y hay que usar uno nuevo. " +
+        "si ya se usó para otro repaso distinto falla y hay que usar uno nuevo. Un fallo previo (por ejemplo, idea en bandeja, archivada o temprana) no queda bloqueado si después cambia la situación o llega la fecha. " +
         "Si pasas `queue`, primero se reconcilia con las ideas que siguen activas (quitando las archivadas, borradas o devueltas a bandeja y avisando en `removedFromQueue`), su cabeza debe coincidir con `ideaId` y devuelve la cola actualizada y la siguiente idea. " +
-        "Cuando respondes a la tarjeta puente ofrecida al final de una sesión ligera, pasa `bridge: true` (y `pace: \"deep\"`, sin `queue`): es un solo repaso, `repeatInSession` es siempre `false` y la sesión termina (`sessionFinished: true`), también con `again`. " +
+        "Cuando respondes a la tarjeta puente ofrecida al final de una sesión ligera, pasa `bridge: true` (y `pace: \"deep\"` o sin `pace`, nunca `pace: \"light\"`, y sin `queue`): es un solo repaso, `repeatInSession` es siempre `false` y la sesión termina (`sessionFinished: true`), también con `again`. " +
         "Devuelve `feedback` para guiar lo que sigue: si `showExplanation` es true muestra la explicación; si `repeatInSession` " +
         "es true vuelve a preguntar la idea más tarde en esta sesión (con unas 3 ideas por medio) hasta acertarla; si `askWhy` " +
         "es true pide a la persona que explique el porqué.",
       inputSchema: {
         reviewId: Id.optional().describe("Id único por repaso (por ejemplo un UUID, nunca un contador como r1/r2) para reintentos idempotentes"),
-        ideaId: z.string(),
+        ideaId: Id,
         cardId: Id.optional().describe("Tarjeta con la que se preguntó; omítelo si creaste tú la pregunta"),
         form: Form.optional().describe("Forma en la que se preguntó; obligatoria si no se usó una tarjeta guardada"),
         pace: Pace.optional().describe("Ritmo de la sesión en la que se preguntó"),
@@ -661,6 +672,11 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     },
     async ({ reviewId, ideaId, cardId, form, pace, grade, confidence, queue, bridge }) => {
       const isBridge = bridge === true;
+      if (isBridge && pace === "light") {
+        return fail(
+          'La tarjeta puente siempre usa ritmo profundo: pasa `pace: "deep"` u omite `pace` (no `pace: "light"`).',
+        );
+      }
       if (isBridge && queue !== undefined && !isFinished(queue)) {
         return fail(
           "La tarjeta puente va al final de la sesión y fuera de la cola: omite `queue` o termina antes las ideas pendientes.",
@@ -670,17 +686,16 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       let activeQueue: ReviewQueue | undefined = isBridge ? undefined : queue;
       let removedFromQueue: RemovedQueueIdea[] = [];
       let statusById: Map<string, IdeaStatus | "deleted"> | undefined;
+      let ideasById: Map<string, StoredIdea> | undefined;
       let isRetryOfRemoved = false;
 
       if (activeQueue !== undefined) {
+        const allIdeas = await store.listIdeas();
+        ideasById = new Map(allIdeas.map((item) => [item.idea.id, item]));
         const uniquePending = [...new Set(activeQueue.pending)];
-        const entries = await Promise.all(
-          uniquePending.map(async (id): Promise<[string, IdeaStatus | "deleted"]> => {
-            const found = await store.getIdea(id);
-            return [id, found ? found.status : "deleted"];
-          }),
+        statusById = new Map(
+          uniquePending.map((id): [string, IdeaStatus | "deleted"] => [id, ideasById!.get(id)?.status ?? "deleted"]),
         );
-        statusById = new Map(entries);
         const reconciled = reconcileQueue(activeQueue, (id) => statusById!.get(id) ?? "deleted");
         activeQueue = reconciled.queue;
         removedFromQueue = reconciled.removed;
@@ -726,10 +741,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         reviewedAt: now().toISOString(),
         ...(confidence !== undefined ? { confidence } : {}),
       };
-      const outcome = await store.review(review, {
-        rememberRejection: reviewId !== undefined,
-        matchReviewedAt: false,
-      });
+      const outcome = await store.review(review, { rememberRejection: false });
       if (!outcome.ok) {
         if (
           activeQueue !== undefined &&
@@ -751,6 +763,14 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
           }
         }
         if (outcome.reason === "not_found") return fail(`No existe la idea ${ideaId}.`);
+        if (outcome.reason === "before_idea") {
+          return fail(`La fecha del repaso es anterior a la creación de la idea ${ideaId}.`);
+        }
+        if (outcome.reason === "history_compacted") {
+          return fail(
+            `No se puede comprobar si la idea ${ideaId} estaba activa en esa fecha: el historial de situaciones conservado empieza en ${outcome.retainedFrom}.`,
+          );
+        }
         if (outcome.reason === "not_active") {
           return fail(
             outcome.status === "inbox"
@@ -785,7 +805,11 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         }
       }
       const explanation =
-        feedback.showExplanation && !outcome.deleted ? (await store.getIdea(ideaId))?.idea.explanation : undefined;
+        feedback.showExplanation && !outcome.deleted
+          ? ideasById !== undefined
+            ? ideasById.get(ideaId)?.idea.explanation
+            : (await store.getIdea(ideaId))?.idea.explanation
+          : undefined;
       return json({
         ideaId,
         reviewId: outcome.review.id,

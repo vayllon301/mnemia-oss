@@ -18,10 +18,45 @@ import { z } from "zod";
 /** Versión del formato. Súbela solo con cambios incompatibles. */
 export const FORMAT_VERSION = 2 as const;
 
-/** Máximo de tarjetas guardadas por idea (mismo límite al crear, importar y editar). */
+/**
+ * Máximo de tarjetas guardadas por idea (mismo límite al crear, importar y editar).
+ *
+ * Nota de compatibilidad (`version: 2`): fijar este tope en 50 es un cambio
+ * incompatible para archivos `version: 2` preexistentes que contuvieran alguna
+ * idea con más de 50 tarjetas. Para recuperar una colección así, divide cada
+ * idea afectada en dos o más ideas de como mucho 50 tarjetas (enlazándolas con
+ * `related` o `contrast` si conviene) antes de validarla o importarla.
+ */
 export const MAX_CARDS_PER_IDEA = 50;
 
-export const Id = z.string().min(1);
+/** Longitud máxima (en unidades UTF-16) de cualquier identificador del formato. */
+export const MAX_ID_LENGTH = 200;
+
+/**
+ * Comprueba que una cadena es texto Unicode bien formado (sin sustitutos UTF-16
+ * sueltos como `\uD800` o `\uDFFF`), para que el mismo identificador nunca se
+ * normalice ni colisione al pasar por UTF-8 (p. ej. SQLite sustituye sustitutos
+ * sueltos por U+FFFD).
+ */
+export function isWellFormedUnicode(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(i + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return false;
+      i += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export const Id = z
+  .string()
+  .min(1)
+  .max(MAX_ID_LENGTH)
+  .refine(isWellFormedUnicode, "El identificador debe ser texto Unicode válido (sin sustitutos sueltos)");
 
 /**
  * Fecha y hora en UTC. No admite más precisión que milisegundos: es lo que se

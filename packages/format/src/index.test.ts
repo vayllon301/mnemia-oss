@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
   Card,
   Collection,
+  Id,
   Idea,
   IdeaStatus,
   MAX_CARDS_PER_IDEA,
+  MAX_ID_LENGTH,
   Notebook,
   Review,
   Topic,
@@ -12,6 +14,7 @@ import {
   compareCodePoints,
   compareReviews,
   createCollectionFile,
+  isWellFormedUnicode,
   parseCollectionFile,
   type IdeaContent,
 } from "./index.js";
@@ -220,5 +223,22 @@ describe("formato", () => {
       { id: "a", reviewedAt: now },
     ];
     expect([...reviews].sort(compareReviews).map((r) => r.id)).toEqual(["a", "Ｚ", "💡"]);
+  });
+
+  it("limita los identificadores a 200 caracteres y rechaza sustitutos UTF-16 sueltos", () => {
+    expect(MAX_ID_LENGTH).toBe(200);
+    expect(Id.safeParse("a".repeat(200)).success).toBe(true);
+    expect(Id.safeParse("a".repeat(201)).success).toBe(false);
+    // Pares válidos fuera del plano básico sí se admiten.
+    expect(Id.safeParse("idea-💡-ok").success).toBe(true);
+    expect(isWellFormedUnicode("💡")).toBe(true);
+    // Sustitutos UTF-16 sueltos (alto sin bajo, bajo suelto o invertidos) se rechazan.
+    for (const bad of ["\ud800", "\ud801", "\udfff", "a\ud800b", "a\udc00b", "\udc00\ud800"]) {
+      expect(isWellFormedUnicode(bad)).toBe(false);
+      expect(Id.safeParse(bad).success).toBe(false);
+      expect(Review.safeParse({ id: bad, ideaId: "i1", form: "recall", grade: "good", reviewedAt: now }).success).toBe(
+        false,
+      );
+    }
   });
 });
