@@ -9,7 +9,7 @@ type Reviewed = Pick<Review, "id" | "grade" | "reviewedAt">;
  */
 export function replayReviews(scheduler: Scheduler, createdAt: Date, reviews: Reviewed[]): SchedulingState {
   const ordered = reviews
-    .map((r) => ({ grade: r.grade, id: r.id ?? "", at: new Date(r.reviewedAt).getTime() }))
+    .map((r) => ({ grade: r.grade, id: r.id, at: new Date(r.reviewedAt).getTime() }))
     .sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   let state = newSchedulingState(createdAt);
   for (const r of ordered) state = scheduler.review(state, r.grade, new Date(r.at));

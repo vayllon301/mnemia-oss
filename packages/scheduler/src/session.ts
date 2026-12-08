@@ -48,9 +48,10 @@ export function interleaveByTopic<T extends { idea: Idea }>(items: T[]): T[] {
 }
 
 /**
- * Construye la sesión de repaso de hoy. Entran primero las ideas vencidas (lo
- * más atrasado primero) y luego algunas nuevas, hasta `limit`; las elegidas se
- * intercalan por temas, así que una nueva puede salir antes que una vencida.
+ * Construye la sesión de repaso de hoy: primero las ideas vencidas (lo más
+ * atrasado primero) y luego algunas nuevas, hasta `limit`. Cada grupo se
+ * intercala por temas por separado, para que quien corte la sesión a medias
+ * haya visto antes lo vencido.
  */
 export function buildSession(
   items: ScheduledIdea[],
@@ -62,8 +63,9 @@ export function buildSession(
     .filter((i) => i.state.phase !== "new" && new Date(i.state.due).getTime() <= t)
     .sort((a, b) => new Date(a.state.due).getTime() - new Date(b.state.due).getTime());
   const fresh = items.filter((i) => i.state.phase === "new").slice(0, newLimit);
-  const picked = [...due, ...fresh].slice(0, limit);
-  return interleave ? interleaveByTopic(picked) : picked;
+  const pickedDue = due.slice(0, limit);
+  const pickedFresh = fresh.slice(0, limit - pickedDue.length);
+  return interleave ? [...interleaveByTopic(pickedDue), ...interleaveByTopic(pickedFresh)] : [...pickedDue, ...pickedFresh];
 }
 
 /**

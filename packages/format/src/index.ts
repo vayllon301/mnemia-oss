@@ -27,6 +27,8 @@ export const Source = z.object({
   conversationId: z.string().optional(),
   /** Fragmento de la conversación del que se sacó la idea. */
   excerpt: z.string().max(4000).optional(),
+  /** Si la idea se importó: de qué colección, en qué versión y qué idea era allí. */
+  collection: z.object({ id: Id, version: z.number().int().positive(), ideaId: Id }).optional(),
 });
 export type Source = z.infer<typeof Source>;
 
@@ -43,7 +45,8 @@ export type Form = z.infer<typeof Form>;
 
 export const Media = z.object({
   kind: z.enum(["image", "audio", "video"]),
-  url: z.string().url(),
+  /** Solo https: las colecciones vienen de terceros y la URL acaba en una app. */
+  url: z.url({ protocol: /^https$/ }),
   /** Texto alternativo o transcripción. */
   alt: z.string().optional(),
   durationSeconds: z.number().positive().optional(),
@@ -66,7 +69,9 @@ export type Card = z.infer<typeof Card>;
  * - prerequisite: la idea enlazada hace falta para entender esta.
  * - contrast: las dos ideas se confunden entre sí.
  * - related: tienen que ver, sin ser lo anterior.
- * `contrast` y `related` valen en los dos sentidos aunque solo se guarden en una idea.
+ * `contrast` y `related` valen en los dos sentidos: basta guardarlos en una de
+ * las dos ideas, y si están en las dos cuentan una vez. Los prerrequisitos no
+ * deben formar ciclos; quien lee debe tolerarlos, porque no se validan.
  */
 export const LinkType = z.enum(["prerequisite", "contrast", "related"]);
 export type LinkType = z.infer<typeof LinkType>;
@@ -74,11 +79,10 @@ export type LinkType = z.infer<typeof LinkType>;
 export const Link = z.object({ type: LinkType, ideaId: Id });
 export type Link = z.infer<typeof Link>;
 
-/**
- * Contenido de una idea: lo que se comparte en una colección. No lleva el
- * origen, que puede incluir fragmentos de conversaciones privadas.
- */
-export const IdeaContent = z.object({
+/** Tema en forma canónica (sin espacios alrededor, en minúsculas), para que "Célula" y "célula" sean el mismo. */
+export const Topic = z.string().normalize("NFC").trim().toLowerCase().min(1);
+
+const ideaContent = {
   id: Id,
   /** La idea dicha en una frase. Sirve para listarla y enlazarla. */
   title: z.string().min(1),
@@ -87,17 +91,46 @@ export const IdeaContent = z.object({
   /** El porqué de la idea, para mostrarlo tras responder. */
   explanation: z.string().optional(),
   /** Temas de los que trata; sirven para intercalar y para buscar ideas cercanas. */
-  topics: z.array(z.string().min(1)).default([]),
+  topics: z.array(Topic).default([]),
   links: z.array(Link).default([]),
-  /** Tarjetas guardadas. Siempre hay al menos una, para poder preguntar sin IA. */
+  /** Tarjetas guardadas, con id único dentro de la idea. Siempre hay al menos una, para poder preguntar sin IA. */
   cards: z.array(Card).min(1),
-  createdAt: z.iso.datetime(),
-  updatedAt: z.iso.datetime().optional(),
-});
+};
+
+/** Reglas que valen para cualquier idea: tarjetas con id único y enlaces sin repetir ni a sí misma. */
+function checkIdea(idea: { id: string; cards: { id: string }[]; links: Link[] }, ctx: z.RefinementCtx): void {
+  const cards = new Set<string>();
+  idea.cards.forEach((card, i) => {
+    if (cards.has(card.id)) ctx.addIssue({ code: "custom", message: `Id de tarjeta repetido: ${card.id}`, path: ["cards", i, "id"] });
+    cards.add(card.id);
+  });
+  const links = new Set<string>();
+  idea.links.forEach((link, i) => {
+    const key = `${link.type}:${link.ideaId}`;
+    if (link.ideaId === idea.id) ctx.addIssue({ code: "custom", message: "Una idea no se enlaza consigo misma", path: ["links", i] });
+    if (links.has(key)) ctx.addIssue({ code: "custom", message: `Enlace repetido: ${key}`, path: ["links", i] });
+    links.add(key);
+  });
+}
+
+/**
+ * Contenido de una idea: lo que se comparte en una colección. No lleva el
+ * cuaderno, las fechas ni el origen (que puede incluir fragmentos de
+ * conversaciones privadas).
+ */
+export const IdeaContent = z.object(ideaContent).superRefine(checkIdea);
 export type IdeaContent = z.infer<typeof IdeaContent>;
 
 /** Una idea dentro del cuaderno de una persona. Es lo que se programa para repasar. */
-export const Idea = IdeaContent.extend({ notebookId: Id, source: Source.optional() });
+export const Idea = z
+  .object({
+    ...ideaContent,
+    notebookId: Id,
+    source: Source.optional(),
+    createdAt: z.iso.datetime(),
+    updatedAt: z.iso.datetime().optional(),
+  })
+  .superRefine(checkIdea);
 export type Idea = z.infer<typeof Idea>;
 export type IdeaInput = z.input<typeof Idea>;
 
@@ -123,11 +156,8 @@ export type Pace = z.infer<typeof Pace>;
 
 /** Una respuesta de la persona sobre una idea en un momento dado. */
 export const Review = z.object({
-  /**
-   * Id único del repaso. Opcional por compatibilidad; quien sincroniza lo
-   * necesita para no contar dos veces el mismo repaso.
-   */
-  id: Id.optional(),
+  /** Id único del repaso: evita contar dos veces el mismo al sincronizar. */
+  id: Id,
   ideaId: Id,
   /** Tarjeta guardada con la que se preguntó. Falta si la pregunta se creó en el momento. */
   cardId: Id.optional(),
@@ -192,7 +222,7 @@ export const CollectionFile = z
     });
     file.ideas.forEach((idea, i) => {
       idea.links.forEach((link, j) => {
-        if (!ids.has(link.ideaId) || link.ideaId === idea.id) {
+        if (!ids.has(link.ideaId)) {
           ctx.addIssue({
             code: "custom",
             message: `El enlace apunta a una idea que no está en la colección: ${link.ideaId}`,

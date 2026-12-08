@@ -1,7 +1,18 @@
 import { randomUUID } from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { alignReview, Form, Grade, Idea, LinkType, Pace, SourceProvider, type Notebook, type Review } from "@mnemia/format";
+import {
+  alignReview,
+  Form,
+  Grade,
+  Idea,
+  LinkType,
+  Pace,
+  SourceProvider,
+  Topic,
+  type Notebook,
+  type Review,
+} from "@mnemia/format";
 import { buildSession, calibration, newSchedulingState, pickCard } from "@mnemia/scheduler";
 import type { Store } from "./store.js";
 
@@ -10,6 +21,9 @@ export const SERVER_VERSION = "0.2.0";
 
 const json = (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] });
 const fail = (message: string) => ({ content: [{ type: "text" as const, text: message }], isError: true });
+
+const unknownNotebook = (id: string) =>
+  fail(`No existe el cuaderno ${id}. Hace falta su id, no su título: usa list_notebooks o create_notebook.`);
 
 /** Guía para que la IA saque buenas ideas de la conversación. */
 export const EXTRACT_IDEAS_GUIDE = `Convierte lo aprendido en esta conversación en ideas de Mnemia.
@@ -90,9 +104,10 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       title: "Listar ideas",
       description:
         "Lista las ideas guardadas (sin las preguntas), para no duplicarlas y para enlazarlas. Se puede filtrar por cuaderno y por tema.",
-      inputSchema: { notebookId: z.string().optional(), topic: z.string().optional() },
+      inputSchema: { notebookId: z.string().optional(), topic: Topic.optional() },
     },
     async ({ notebookId, topic }) => {
+      if (notebookId && !(await store.getNotebook(notebookId))) return unknownNotebook(notebookId);
       const ideas = await store.listIdeas(notebookId);
       return json(
         ideas
@@ -125,7 +140,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
               title: z.string().min(1),
               rubric: z.array(z.string().min(1)).min(1),
               explanation: z.string().optional(),
-              topics: z.array(z.string().min(1)).default([]),
+              topics: z.array(Topic).default([]),
               excerpt: z.string().max(4000).optional(),
               cards: z.array(CardInput).min(1).max(20),
             }),
@@ -135,9 +150,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       },
     },
     async ({ notebookId, provider, ideas }) => {
-      if (!(await store.getNotebook(notebookId))) {
-        return fail(`No existe el cuaderno ${notebookId}. Usa list_notebooks o create_notebook.`);
-      }
+      if (!(await store.getNotebook(notebookId))) return unknownNotebook(notebookId);
       const at = now();
       const created = ideas.map(({ excerpt, cards, ...i }) => ({
         idea: Idea.parse({
@@ -182,7 +195,8 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       title: "Enlazar ideas",
       description:
         'Crea enlaces entre ideas, aunque estén en cuadernos distintos. "prerequisite": `to` hace falta para entender ' +
-        '`from`. "contrast": las dos se confunden entre sí. "related": tienen que ver, sin ser lo anterior.',
+        '`from` (no puede ir en los dos sentidos). "contrast": las dos se confunden entre sí. "related": tienen que ' +
+        "ver, sin ser lo anterior.",
       inputSchema: {
         links: z.array(z.object({ from: z.string(), to: z.string(), type: LinkType })).min(1).max(100),
       },
@@ -191,15 +205,18 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       if (links.some((l) => l.from === l.to)) return fail("Una idea no se puede enlazar consigo misma.");
       const ids = [...new Set(links.flatMap((l) => [l.from, l.to]))];
       // Todo en una sola operación del almacén: dos llamadas a la vez no duplican un enlace.
-      const outcome = await store.updateIdeas<{ missing: string[] } | { linked: number }>(ids, (found) => {
+      const outcome = await store.updateIdeas<{ error: string } | { linked: number }>(ids, (found) => {
         const missing = ids.filter((id) => !found.has(id));
-        if (missing.length > 0) return { save: [], result: { missing } };
+        if (missing.length > 0) return { save: [], result: { error: `No existen estas ideas: ${missing.join(", ")}.` } };
         const changed = new Map<string, Idea>();
         const current = (id: string) => changed.get(id) ?? found.get(id)!;
         const has = (id: string, type: LinkType, to: string) => current(id).links.some((l) => l.type === type && l.ideaId === to);
         let linked = 0;
         for (const { from, to, type } of links) {
           // Contraste y relacionada valen en los dos sentidos: no se repiten si ya están al revés.
+          if (type === "prerequisite" && has(to, type, from)) {
+            return { save: [], result: { error: `${from} ya es prerrequisito de ${to}: no puede serlo también al revés.` } };
+          }
           if (has(from, type, to) || (type !== "prerequisite" && has(to, type, from))) continue;
           const idea = current(from);
           changed.set(from, { ...idea, links: [...idea.links, { type, ideaId: to }], updatedAt: now().toISOString() });
@@ -207,7 +224,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         }
         return { save: [...changed.values()], result: { linked } };
       });
-      if ("missing" in outcome) return fail(`No existen estas ideas: ${outcome.missing.join(", ")}.`);
+      if ("error" in outcome) return fail(outcome.error);
       return json({ linked: outcome.linked, alreadyLinked: links.length - outcome.linked });
     },
   );
@@ -230,6 +247,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       },
     },
     async ({ notebookId, limit, pace }) => {
+      if (notebookId && !(await store.getNotebook(notebookId))) return unknownNotebook(notebookId);
       const session = buildSession(await store.listIdeas(notebookId), now(), { limit });
       return json(
         session.map(({ idea, state }) => {

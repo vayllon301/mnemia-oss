@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Idea, alignReview, createCollectionFile, parseCollectionFile, type IdeaContent } from "./index.js";
+import { Card, Idea, alignReview, createCollectionFile, parseCollectionFile, type IdeaContent } from "./index.js";
 
 const now = "2026-12-07T09:00:00.000Z";
 const idea = (id: string, extra: Partial<IdeaContent> = {}): IdeaContent => ({
@@ -9,7 +9,6 @@ const idea = (id: string, extra: Partial<IdeaContent> = {}): IdeaContent => ({
   topics: [],
   links: [],
   cards: [{ id: `${id}-c1`, form: "recall", prompt: "¿?", answer: "respuesta", media: [] }],
-  createdAt: now,
   ...extra,
 });
 const collection = { id: "col", title: "Mates", language: "es", version: 1, createdAt: now };
@@ -27,6 +26,31 @@ describe("formato", () => {
     expect(parsed.topics).toEqual([]);
     expect(parsed.links).toEqual([]);
     expect(parsed.cards[0]?.media).toEqual([]);
+  });
+
+  it("los temas se guardan en forma canónica", () => {
+    const parsed = Idea.parse({
+      id: "i1",
+      notebookId: "n1",
+      title: "t",
+      rubric: ["x"],
+      topics: ["  Célula ", "FOTOSÍNTESIS"],
+      cards: [{ id: "c1", form: "recall", prompt: "¿?" }],
+      createdAt: now,
+    });
+    expect(parsed.topics).toEqual(["célula", "fotosíntesis"]);
+  });
+
+  it("rechaza tarjetas con el id repetido, enlaces repetidos o a la propia idea, y medios que no sean https", () => {
+    const base = { id: "i1", notebookId: "n1", title: "t", rubric: ["x"], createdAt: now };
+    const card = { id: "c1", form: "recall", prompt: "¿?" };
+    expect(() => Idea.parse({ ...base, cards: [card, card] })).toThrow(/tarjeta repetido/);
+    const link = { type: "related", ideaId: "i2" };
+    expect(() => Idea.parse({ ...base, cards: [card], links: [link, link] })).toThrow(/Enlace repetido/);
+    expect(() => Idea.parse({ ...base, cards: [card], links: [{ type: "related", ideaId: "i1" }] })).toThrow(/consigo misma/);
+    const media = (url: string) => Card.safeParse({ ...card, media: [{ kind: "image", url }] }).success;
+    expect(media("https://ejemplo.org/foto.png")).toBe(true);
+    expect(["javascript:alert(1)", "data:text/html,x", "file:///etc/passwd", "http://ejemplo.org/a.png"].some(media)).toBe(false);
   });
 
   it("una idea necesita rúbrica y al menos una tarjeta", () => {
@@ -52,14 +76,16 @@ describe("formato", () => {
     expect(file.ideas[0]?.links).toEqual([{ type: "related", ideaId: "b" }]);
   });
 
-  it("la colección no lleva el cuaderno ni el origen de las ideas", () => {
+  it("la colección no lleva el cuaderno, las fechas ni el origen de las ideas", () => {
     const private_ = Idea.parse({
       ...idea("a"),
       notebookId: "n1",
       source: { provider: "claude", conversationId: "conv", excerpt: "frase privada" },
+      createdAt: "2026-11-01T08:00:00.000Z",
+      updatedAt: "2026-11-02T08:00:00.000Z",
     });
     const file = createCollectionFile(collection, [private_]);
-    expect(JSON.stringify(file)).not.toMatch(/notebookId|source|privada|conv/);
+    expect(JSON.stringify(file.ideas)).not.toMatch(/notebookId|source|privada|conv|2026-11/);
     // Un archivo ajeno que los traiga se lee igual, sin conservarlos.
     const parsed = parseCollectionFile({ ...file, ideas: [private_] });
     expect(parsed).toEqual(file);

@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createMnemiaServer } from "./server.js";
-import { memoryStore } from "./store.js";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { jsonFileStore, memoryStore } from "./store.js";
 
 let clock = new Date("2026-12-07T09:00:00.000Z");
 
@@ -74,7 +77,7 @@ describe("servidor MCP", () => {
     expect(graded.phase).not.toBe("new");
 
     // Tras el repaso la idea ya no es nueva, se pregunte con la tarjeta que se pregunte.
-    const ideas = (await tool("list_ideas", { topic: "célula" })).data;
+    const ideas = (await tool("list_ideas", { topic: " Célula" })).data;
     expect(ideas).toMatchObject([{ id: first.ideaId, forms: ["recall", "explain"], phase: graded.phase }]);
     expect((await tool("get_stats")).data).toMatchObject({ notebooks: 1, ideas: 2, cards: 3, reviews: 1 });
   });
@@ -115,6 +118,8 @@ describe("servidor MCP", () => {
       ],
     });
     expect(again.data).toEqual({ linked: 1, alreadyLinked: 1 });
+    // ...y no puede ir en los dos sentidos.
+    expect((await tool("link_ideas", { links: [{ from: a, to: b, type: "prerequisite" }] })).isError).toBe(true);
     const ideas = (await tool("list_ideas")).data as { id: string; links: unknown[] }[];
     expect(ideas.find((i) => i.id === a)?.links).toEqual([{ type: "contrast", ideaId: b }]);
     expect(ideas.find((i) => i.id === b)?.links).toEqual([{ type: "prerequisite", ideaId: a }]);
@@ -125,6 +130,9 @@ describe("servidor MCP", () => {
   it("falla con cuadernos, ideas o tarjetas que no existen", async () => {
     const { tool, ids } = await seeded();
     expect((await tool("add_ideas", { notebookId: "x", ideas: [mitocondria] })).isError).toBe(true);
+    // Un cuaderno desconocido (por ejemplo, su título en vez de su id) es un error, no una lista vacía.
+    expect((await tool("list_ideas", { notebookId: "Biología" })).isError).toBe(true);
+    expect((await tool("get_review_session", { notebookId: "Biología" })).isError).toBe(true);
     expect((await tool("record_review", { ideaId: "x", form: "recall", grade: "good" })).isError).toBe(true);
     expect((await tool("record_review", { ideaId: ids[0], cardId: "de-otra", grade: "good" })).isError).toBe(true);
     // Sin tarjeta guardada hay que decir en qué forma se preguntó.
@@ -154,5 +162,24 @@ describe("servidor MCP", () => {
     expect((await tool("get_stats")).data.reviews).toBe(2);
     const idea = (await tool("list_ideas")).data.find((i: { id: string }) => i.id === ids[0]);
     expect(idea.phase).not.toBe("new");
+  });
+
+  it("el archivo de datos guarda y recupera, y rechaza los de otra versión", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mnemia-"));
+    try {
+      const file = join(dir, "sub", "store.json");
+      const at = "2026-12-07T09:00:00.000Z";
+      const store = jsonFileStore(file);
+      expect(await store.listNotebooks()).toEqual([]); // el archivo aún no existe
+      await store.createNotebook({ id: "n1", title: "Biología", language: "es", createdAt: at });
+      // Otra instancia (otro arranque del servidor) lee lo guardado.
+      expect(await jsonFileStore(file).listNotebooks()).toMatchObject([{ id: "n1", title: "Biología" }]);
+
+      const old = join(dir, "antiguo.json");
+      writeFileSync(old, JSON.stringify({ decks: [], cards: [], states: {}, logs: [] }));
+      await expect(jsonFileStore(old).listNotebooks()).rejects.toThrow(/otra versión/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

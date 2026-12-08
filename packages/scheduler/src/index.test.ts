@@ -52,6 +52,14 @@ describe("planificador", () => {
     ];
     expect(buildSession(items, later, { newLimit: 1 }).map((i) => i.idea.id)).toEqual(["vencida", "nueva1"]);
     expect(buildSession(items, now, { newLimit: 0 })).toEqual([]);
+    // Aunque sea de otro tema, lo nuevo no se cuela entre lo vencido.
+    const mixed = [
+      { idea: idea("vencida1", "a"), state: seen },
+      { idea: idea("vencida2", "a"), state: seen },
+      { idea: idea("nueva", "b"), state: newSchedulingState(now) },
+    ];
+    expect(buildSession(mixed, later).map((i) => i.idea.id)).toEqual(["vencida1", "vencida2", "nueva"]);
+    expect(buildSession(mixed, later, { limit: 2 }).map((i) => i.idea.id)).toEqual(["vencida1", "vencida2"]);
   });
 
   it("en ligero pregunta en forma recordar; en profundo rota por todas las tarjetas", () => {
@@ -89,8 +97,8 @@ describe("planificador", () => {
 
   it("calcula la calibración", () => {
     const r = calibration([
-      { ideaId: "i", form: "recall", grade: "again", reviewedAt: now.toISOString(), confidence: 1 },
-      { ideaId: "i", form: "recall", grade: "good", reviewedAt: now.toISOString(), confidence: 1 },
+      { id: "r1", ideaId: "i", form: "recall", grade: "again", reviewedAt: now.toISOString(), confidence: 1 },
+      { id: "r2", ideaId: "i", form: "recall", grade: "good", reviewedAt: now.toISOString(), confidence: 1 },
     ]);
     expect(r?.overconfidence).toBeCloseTo(0.5);
   });

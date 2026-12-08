@@ -38,8 +38,12 @@ export interface Store {
   listReviews(): Promise<Review[]>;
 }
 
+/** Versión del archivo de datos autoalojado. Súbela cuando cambie su forma. */
+export const STORE_VERSION = 2;
+
 /** Forma del archivo JSON de la versión autoalojada. */
 export interface StoreData {
+  version: typeof STORE_VERSION;
   notebooks: Notebook[];
   ideas: Idea[];
   /** Progreso por id de idea. */
@@ -47,7 +51,7 @@ export interface StoreData {
   reviews: Review[];
 }
 
-const empty = (): StoreData => ({ notebooks: [], ideas: [], states: {}, reviews: [] });
+const empty = (): StoreData => ({ version: STORE_VERSION, notebooks: [], ideas: [], states: {}, reviews: [] });
 
 /**
  * Construye un `Store` sobre un documento que se carga y se guarda entero.
@@ -141,9 +145,11 @@ export function jsonFileStore(path: string): Store {
   return documentStore(
     async () => {
       try {
-        const saved = JSON.parse(await readFile(path, "utf8")) as Partial<StoreData> & { decks?: unknown };
-        // El formato anterior guardaba mazos y tarjetas sueltas; no se convierte solo.
-        if (saved.decks) throw new Error(`${path} es de una versión anterior de Mnemia (mazos). Muévelo para empezar de cero.`);
+        const saved = JSON.parse(await readFile(path, "utf8")) as Partial<StoreData> & { version?: number };
+        // Los archivos de otra versión (los primeros no llevaban número) no se convierten solos.
+        if (saved.version !== STORE_VERSION) {
+          throw new Error(`${path} es de otra versión de Mnemia (${saved.version ?? 1}; esta usa la ${STORE_VERSION}). Muévelo para empezar de cero.`);
+        }
         return { ...empty(), ...saved };
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code === "ENOENT") return empty();
