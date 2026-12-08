@@ -11,14 +11,11 @@ import { MAX_CARDS_PER_IDEA, MAX_ID_LENGTH } from "@mnemia/format";
 import {
   jsonFileStore,
   linkLockFile,
-  MAX_REJECTED_REVIEWS,
   memoryStore,
   nextUpdatedAt,
-  pruneRejectedReviews,
   reapLock,
   STORE_VERSION,
   type Store,
-  type StoredRejection,
 } from "./store.js";
 
 let clock = new Date("2026-12-07T09:00:00.000Z");
@@ -702,7 +699,8 @@ describe("servidor MCP", () => {
     const cardId = (await store.getIdea(ids[0]))!.idea.cards[0]!.id;
 
     clock = new Date("2026-12-08T15:00:00.000Z");
-    const saved = await tool("record_review", { reviewId: "rev-vivo", ideaId: ids[0], cardId, grade: "good" });
+    const saved = await tool("record_review", { reviewId: "rev-vivo", ideaId: ids[0], cardId, grade: "again" });
+    expect(saved.data.feedback.repeatInSession).toBe(true);
     expect(saved.isError).toBe(false);
     const statsBefore = (await tool("get_stats")).data;
     expect(statsBefore).toMatchObject({ reviews: 1 });
@@ -724,11 +722,14 @@ describe("servidor MCP", () => {
     });
 
     // El reintento del repaso ya guardado no guarda nada y devuelve el original, sin progreso.
-    const retry = await tool("record_review", { reviewId: "rev-vivo", ideaId: ids[0], cardId, grade: "good" });
+    const retry = await tool("record_review", { reviewId: "rev-vivo", ideaId: ids[0], cardId, grade: "again" });
     expect(retry.isError).toBe(false);
     expect(retry.data).toMatchObject({ duplicate: true, reviewId: "rev-vivo", reviewedAt: "2026-12-08T15:00:00.000Z" });
     expect(retry.data.nextDue).toBeUndefined();
-    expect((await tool("record_review", { reviewId: "rev-vivo", ideaId: ids[0], cardId, grade: "again" })).isError).toBe(true);
+    // La idea ya no existe: aunque fue un fallo, no se pide repetirla en la sesión.
+    expect(retry.data.feedback.repeatInSession).toBe(false);
+    expect(retry.data.repeatGap).toBeUndefined();
+    expect((await tool("record_review", { reviewId: "rev-vivo", ideaId: ids[0], cardId, grade: "good" })).isError).toBe(true);
 
     // El repaso guardado cuenta igual para totales y racha; no para retención.
     expect((await store.listReviews()).map((r) => r.id)).toEqual(["rev-vivo"]);
@@ -1819,7 +1820,7 @@ describe("servidor MCP", () => {
     }
   });
 
-  it("una idea borrada no admite repasos y los rechazos recordados se indexan por (id, ideaId, reviewedAt) con desalojo por orden de inserción", async () => {
+  it("una idea borrada no admite repasos, estuviera en la bandeja o activa", async () => {
     const dir = mkdtempSync(join(tmpdir(), "mnemia-del-rej-"));
     try {
       for (const store of [
@@ -1854,80 +1855,7 @@ describe("servidor MCP", () => {
         ] as const) {
           expect(await store.review({ id, ideaId, form: "recall", grade: "good", reviewedAt })).toEqual({ ok: false, reason: "not_found" });
         }
-
-        // Dos rechazos con el mismo id y distinta reviewedAt no se sobrescriben, añadir durationMs devuelve el rechazo recordado,
-        // y los rechazos recordados se comprueban antes que los repasos aceptados.
-        await store.addIdeas([{ idea: mk("live", "2026-12-07T10:00:00.000Z"), status: "inbox" }]);
-        const rej1 = await store.review({
-          id: "same-id",
-          ideaId: "live",
-          form: "recall",
-          grade: "good",
-          reviewedAt: "2026-12-07T11:00:00.000Z",
-        });
-        expect(rej1).toEqual({ ok: false, reason: "not_active", status: "inbox" });
-        const rej2 = await store.review({
-          id: "same-id",
-          ideaId: "live",
-          form: "recall",
-          grade: "good",
-          reviewedAt: "2026-12-07T12:00:00.000Z",
-        });
-        expect(rej2).toEqual({ ok: false, reason: "not_active", status: "inbox" });
-
-        // Aceptamos la idea a las 13:00 y entra `same-id` a las 14:00.
-        await store.setIdeaStatus(["live"], "active", { at: "2026-12-07T13:00:00.000Z" });
-        expect(
-          await store.review({
-            id: "same-id",
-            ideaId: "live",
-            form: "recall",
-            grade: "good",
-            reviewedAt: "2026-12-07T14:00:00.000Z",
-          }),
-        ).toMatchObject({ ok: true });
-
-        // Reenviar cualquiera de las dos ternas rechazadas (incluso añadiendo durationMs) devuelve el rechazo recordado, NO duplicate_conflict.
-        expect(
-          await store.review({
-            id: "same-id",
-            ideaId: "live",
-            form: "recall",
-            grade: "good",
-            durationMs: 4200,
-            reviewedAt: "2026-12-07T11:00:00.000Z",
-          }),
-        ).toEqual({ ok: false, reason: "not_active", status: "inbox" });
-        expect(
-          await store.review({
-            id: "same-id",
-            ideaId: "live",
-            form: "recall",
-            grade: "good",
-            durationMs: 9000,
-            reviewedAt: "2026-12-07T12:00:00.000Z",
-          }),
-        ).toEqual({ ok: false, reason: "not_active", status: "inbox" });
-
       }
-
-      // Desalojo por orden de inserción aunque todos los rechazos compartan la misma fecha rejectedAt (o con reloj atrasado).
-      const list: StoredRejection[] = [];
-      const sameTs = "2026-12-07T10:00:00.000Z";
-      for (let i = 0; i < MAX_REJECTED_REVIEWS + 3; i += 1) {
-        list.push({
-          id: `r-${i}`,
-          ideaId: "i1",
-          reviewedAt: sameTs,
-          outcome: { ok: false, reason: "not_found" },
-          // Fechas en orden inverso para demostrar que el desalojo sigue el orden de inserción, no rejectedAt.
-          rejectedAt: new Date(new Date(sameTs).getTime() - i * 1000).toISOString(),
-        });
-      }
-      pruneRejectedReviews(list, new Date(sameTs).getTime());
-      expect(list).toHaveLength(MAX_REJECTED_REVIEWS);
-      expect(list[0]?.id).toBe("r-3");
-      expect(list[list.length - 1]?.id).toBe(`r-${MAX_REJECTED_REVIEWS + 2}`);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

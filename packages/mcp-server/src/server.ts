@@ -818,7 +818,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         reviewedAt: now().toISOString(),
         ...(confidence !== undefined ? { confidence } : {}),
       };
-      const outcome = await store.review(review, { rememberRejection: false });
+      const outcome = await store.review(review);
       if (!outcome.ok) {
         if (
           activeQueue !== undefined &&
@@ -876,6 +876,8 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
           feedback = answered.feedback;
         }
       }
+      // Reintento de un repaso cuya idea ya se borró: no queda nada que repetir en la sesión.
+      if (outcome.state === undefined) feedback = { ...feedback, repeatInSession: false };
       const explanation = feedback.showExplanation
         ? ideasById !== undefined
           ? ideasById.get(ideaId)?.idea.explanation

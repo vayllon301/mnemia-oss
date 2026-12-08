@@ -16,7 +16,7 @@ También incluye un conector HTTP (`mnemia-mcp --http`) para uso local o detrás
 
 - Una idea activa admite repasos; una en la bandeja, no. Una archivada solo admite los anteriores a cuándo se archivó, y solo si estaba activa al archivarla. Al recuperarla vuelve a donde estaba (bandeja o activa) y desde entonces se le aplica la regla de su situación.
 - Una idea borrada no admite ningún repaso nuevo («No existe la idea»). Sus repasos ya guardados siguen contando para la racha y los totales.
-- Repetir un repaso con el mismo `reviewId` y el mismo contenido no guarda nada y devuelve `duplicate: true` con el `reviewedAt` original; el `feedback` se calcula con el estado de la idea en ese momento y con el `bridge` de esa llamada. Un `reviewId` ya usado para otro repaso falla.
+- Repetir un repaso con el mismo `reviewId` y el mismo contenido no guarda nada y devuelve `duplicate: true` con el `reviewedAt` original; el `feedback` se calcula con el estado de la idea en ese momento y con el `bridge` de esa llamada. También si la idea se borró después de guardarlo: responde `duplicate: true`, sin `nextDue` y sin pedir que se repita. Un `reviewId` ya usado para otro repaso falla.
 
 ## Almacenamiento en archivo local y bloqueo
 
@@ -30,7 +30,8 @@ Si un bloqueo se queda atascado, para los servidores de Mnemia que usen ese arch
 
 ### Límites aceptados
 
-- **Una sola máquina.** No vale para sistemas de archivos en red (NFS, SMB) ni carpetas sincronizadas entre equipos (iCloud Drive, Dropbox, OneDrive) con acceso a la vez.
+- **Una sola máquina.** No vale para sistemas de archivos en red (NFS, SMB) ni carpetas sincronizadas entre equipos (iCloud Drive, Dropbox, OneDrive) con acceso a la vez. Tampoco para contenedores distintos que comparten el archivo por un volumen: cada uno ve sus propios PID y daría por abandonado el bloqueo vivo del otro.
 - **Sistema de archivos local con enlaces duros** (APFS, HFS+, ext4, XFS, Btrfs, NTFS). En exFAT o FAT falla con un error claro.
 - **Un bloqueo huérfano cuyo PID ya usa otro programa** no se retira solo; el mensaje de error dice cómo salir.
 - **Un corte de luz** puede perder la última escritura, pero el archivo queda entero: la versión anterior o la nueva.
+- **Sin conversión entre versiones.** El archivo lleva un número de versión; uno guardado por otra versión de Mnemia se rechaza con un mensaje claro y no se toca. Para empezar de cero, muévelo.

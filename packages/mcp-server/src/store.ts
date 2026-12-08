@@ -30,12 +30,6 @@ export const DEFAULT_SESSION_SIZE = LIGHT_SESSION_SIZE;
 /** Tiempo que se conservan las tarjetas retiradas para aceptar repasos sin conexión (90 días). */
 export const RETIRED_CARD_TTL_MS = 90 * 86_400_000;
 
-/** Tiempo que se recuerda un repaso rechazado para devolver el mismo rechazo al reenviarlo (90 días). */
-export const REJECTED_REVIEW_TTL_MS = 90 * 86_400_000;
-
-/** Máximo de rechazos de repaso recordados por cuenta/almacén dentro de la ventana de 90 días. */
-export const MAX_REJECTED_REVIEWS = 5_000;
-
 export interface Settings {
   /** Zona horaria IANA de la persona; `null` mientras no la haya indicado. */
   timeZone: string | null;
@@ -91,25 +85,6 @@ export type ReviewOutcome =
     }
   | StoreReviewFailure
   | { ok: false; reason: "duplicate_conflict"; existingIdeaId: string; existingReviewedAt: string };
-
-export interface StoreReviewOptions {
-  /**
-   * Si es `false` (por ejemplo en la herramienta MCP `record_review`, donde la
-   * fecha la pone el servidor y un fallo por idea archivada, en bandeja o
-   * temprana no debe quedar fijado si después cambia la situación), ni consulta
-   * ni guarda rechazos recordados. Por defecto `true`.
-   */
-  rememberRejection?: boolean;
-}
-
-/** Rechazo recordado en el almacén autoalojado/memoria, indexado por `(id, ideaId, reviewedAt)` en orden de inserción. */
-export interface StoredRejection {
-  id: string;
-  ideaId: string;
-  reviewedAt: string;
-  outcome: StoreReviewFailure;
-  rejectedAt: string;
-}
 
 export interface SetIdeaStatusCheckedOptions {
   onlyFrom?: IdeaStatus;
@@ -203,7 +178,7 @@ export interface Store {
    * con los fallos de la idea. Un reintento idéntico no guarda nada y devuelve
    * `duplicate: true` con el repaso original.
    */
-  review(review: StoreReviewInput, options?: StoreReviewOptions): Promise<ReviewOutcome>;
+  review(review: StoreReviewInput): Promise<ReviewOutcome>;
   /** Todos los repasos (incluidos los de ideas borradas), ordenados por `(reviewedAt, id)`. */
   listReviews(): Promise<Review[]>;
   getSettings(): Promise<Settings>;
@@ -230,8 +205,6 @@ export interface StoreData {
   retiredCards: Record<string, Record<string, RetiredCard>>;
   /** Ideas borradas (`id -> fecha de borrado`): su id no se reutiliza. */
   deletedIdeas: Record<string, string>;
-  /** Rechazos recordados indexados por `(id, ideaId, reviewedAt)` en orden de inserción (90 días, tope `MAX_REJECTED_REVIEWS`). */
-  rejectedReviews: StoredRejection[];
   reviews: Review[];
   settings: Settings;
 }
@@ -248,7 +221,6 @@ const empty = (): StoreData => ({
   firstReviewFrom: {},
   retiredCards: {},
   deletedIdeas: {},
-  rejectedReviews: [],
   reviews: [],
   settings: defaultSettings(),
 });
@@ -415,40 +387,9 @@ export function isSameSyncReview(
   return new Date(existing.reviewedAt).getTime() === new Date(incoming.reviewedAt).getTime();
 }
 
-/** Normaliza `reviewedAt` a ISO UTC con milisegundos para indexar rechazos recordados. */
+/** Normaliza `reviewedAt` a ISO UTC con milisegundos, venga como venga del dispositivo. */
 export function normalizeReviewedAt(reviewedAt: string): string {
   return new Date(reviewedAt).toISOString();
-}
-
-/** Comprueba si un repaso coincide con la clave `(id, ideaId, reviewedAt)` de un rechazo recordado. */
-export function matchesRejectionKey(
-  saved: Pick<StoredRejection, "id" | "ideaId" | "reviewedAt">,
-  incoming: Pick<StoreReviewInput, "id" | "ideaId" | "reviewedAt">,
-): boolean {
-  return (
-    saved.id === incoming.id &&
-    saved.ideaId === incoming.ideaId &&
-    saved.reviewedAt === normalizeReviewedAt(incoming.reviewedAt)
-  );
-}
-
-/**
- * Purga rechazos caducados (> 90 días) y acota el resto a `MAX_REJECTED_REVIEWS`
- * desalojando los primeros en entrar (orden de inserción).
- */
-export function pruneRejectedReviews(list: StoredRejection[], nowMs: number): void {
-  let write = 0;
-  for (let i = 0; i < list.length; i += 1) {
-    const entry = list[i]!;
-    if (nowMs - new Date(entry.rejectedAt).getTime() <= REJECTED_REVIEW_TTL_MS) {
-      list[write] = entry;
-      write += 1;
-    }
-  }
-  list.length = write;
-  if (list.length > MAX_REJECTED_REVIEWS) {
-    list.splice(0, list.length - MAX_REJECTED_REVIEWS);
-  }
 }
 
 /**
@@ -745,26 +686,9 @@ function documentStore(
         }
         return [restored, restored.length > 0];
       }),
-    review: (review, options) =>
+    review: (review) =>
       runWrite<ReviewOutcome>((d) => {
-        const nowDate = now();
-        const nowMs = nowDate.getTime();
-        const rememberRejection = options?.rememberRejection ?? true;
         const reviewedAt = normalizeReviewedAt(review.reviewedAt);
-
-        let rejectionMutated = false;
-        if (rememberRejection) {
-          const rememberedIdx = d.rejectedReviews.findIndex((entry) => matchesRejectionKey(entry, review));
-          if (rememberedIdx !== -1) {
-            const remembered = d.rejectedReviews[rememberedIdx]!;
-            if (nowMs - new Date(remembered.rejectedAt).getTime() > REJECTED_REVIEW_TTL_MS) {
-              d.rejectedReviews.splice(rememberedIdx, 1);
-              rejectionMutated = true;
-            } else {
-              return [remembered.outcome, false];
-            }
-          }
-        }
 
         // Lo idempotente es la escritura: un reintento no guarda nada y su feedback sale del estado actual.
         const existing = d.reviews.find((r) => r.id === review.id);
@@ -777,7 +701,7 @@ function documentStore(
                 existingIdeaId: existing.ideaId,
                 existingReviewedAt: existing.reviewedAt,
               },
-              rejectionMutated,
+              false,
             ];
           }
           const idea = d.ideas.find((i) => i.id === existing.ideaId);
@@ -789,21 +713,15 @@ function documentStore(
               duplicate: true,
               review: existing,
             },
-            rejectionMutated,
+            false,
           ];
         }
 
-        const failWith = (outcome: StoreReviewFailure): [ReviewOutcome, boolean] => {
-          if (!rememberRejection) return [outcome, rejectionMutated];
-          d.rejectedReviews.push({ id: review.id, ideaId: review.ideaId, reviewedAt, outcome, rejectedAt: nowDate.toISOString() });
-          pruneRejectedReviews(d.rejectedReviews, nowMs);
-          return [outcome, true];
-        };
         const idea = d.ideas.find((i) => i.id === review.ideaId);
-        if (!idea) return failWith({ ok: false, reason: "not_found" });
+        if (!idea) return [{ ok: false, reason: "not_found" }, false];
         const current = stored(d, idea, true);
         const admitted = admitReview(current, review);
-        if (!admitted.ok) return failWith(admitted);
+        if (!admitted.ok) return [admitted, false];
         const saved: Review = { ...admitted.review, reviewedAt };
         d.reviews.push(saved);
         const history = () => d.reviews.filter((r) => r.ideaId === idea.id);
