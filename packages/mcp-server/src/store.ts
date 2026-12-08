@@ -60,16 +60,18 @@ const empty = (): StoreData => ({ version: STORE_VERSION, notebooks: [], ideas: 
  */
 function documentStore(load: () => Promise<StoreData>, save: (d: StoreData) => Promise<void>): Store {
   let queue: Promise<unknown> = Promise.resolve();
-  const run = <T>(fn: (data: StoreData) => T, write: boolean): Promise<T> => {
+  /** `fn` devuelve `[resultado, cambió]`; solo se guarda si cambió. */
+  const run = <T>(fn: (data: StoreData) => [T, boolean]): Promise<T> => {
     const next = queue.then(async () => {
       const data = await load();
-      const result = fn(data);
-      if (write) await save(data);
+      const [result, changed] = fn(data);
+      if (changed) await save(data);
       return result;
     });
     queue = next.catch(() => undefined);
     return next;
   };
+  const read = <T>(fn: (data: StoreData) => T) => run((d) => [fn(d), false]);
 
   const scheduler = createScheduler();
 
@@ -80,49 +82,53 @@ function documentStore(load: () => Promise<StoreData>, save: (d: StoreData) => P
   });
 
   return {
-    listNotebooks: () => run((d) => d.notebooks, false),
-    getNotebook: (id) => run((d) => d.notebooks.find((x) => x.id === id), false),
+    listNotebooks: () => read((d) => d.notebooks),
+    getNotebook: (id) => read((d) => d.notebooks.find((x) => x.id === id)),
     createNotebook: (notebook) =>
       run((d) => {
         d.notebooks.push(notebook);
-      }, true),
+        return [undefined, true];
+      }),
     listIdeas: (notebookId) =>
-      run((d) => d.ideas.filter((i) => !notebookId || i.notebookId === notebookId).map((i) => scheduled(d, i)), false),
+      read((d) => d.ideas.filter((i) => !notebookId || i.notebookId === notebookId).map((i) => scheduled(d, i))),
     getIdea: (id) =>
-      run((d) => {
+      read((d) => {
         const idea = d.ideas.find((i) => i.id === id);
         return idea && scheduled(d, idea);
-      }, false),
+      }),
     addIdeas: (items) =>
       run((d) => {
         for (const { idea, state } of items) {
           d.ideas.push(idea);
           d.states[idea.id] = state;
         }
-      }, true),
+        return [undefined, true];
+      }),
     updateIdeas: (ids, change) =>
       run((d) => {
         const found = new Map(d.ideas.filter((i) => ids.includes(i.id)).map((i) => [i.id, i]));
         const { save, result } = change(new Map(found));
+        let changed = false;
         for (const idea of save) {
           const index = found.has(idea.id) ? d.ideas.findIndex((i) => i.id === idea.id) : -1;
           if (index < 0) continue;
           d.ideas[index] = { ...idea, notebookId: d.ideas[index]!.notebookId };
+          changed = true;
         }
-        return result;
-      }, true),
+        return [result, changed];
+      }),
     review: (review) =>
       run((d) => {
         const idea = d.ideas.find((i) => i.id === review.ideaId);
-        if (!idea) return undefined;
+        if (!idea) return [undefined, false];
         d.reviews.push(review);
         const state = stateAfterReview(scheduler, new Date(idea.createdAt), scheduled(d, idea).state, review, () =>
           d.reviews.filter((r) => r.ideaId === idea.id),
         );
         d.states[idea.id] = state;
-        return state;
-      }, true),
-    listReviews: () => run((d) => d.reviews, false),
+        return [state, true];
+      }),
+    listReviews: () => read((d) => d.reviews),
   };
 }
 

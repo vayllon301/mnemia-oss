@@ -5,6 +5,8 @@
  * colecciones publicadas. Cualquiera debe poder leer y escribir datos de
  * Mnemia sin depender de nuestro código.
  *
+ * Las fechas van siempre en UTC con `Z` (ISO 8601), sin desplazamiento horario.
+ *
  * Vocabulario (código → producto): Notebook → cuaderno, Idea → idea,
  * Card → tarjeta, Form → forma, rubric → rúbrica, topics → temas,
  * Link → enlace, Review → repaso, Grade → calificación, Pace → ritmo,
@@ -16,6 +18,9 @@ import { z } from "zod";
 export const FORMAT_VERSION = 2 as const;
 
 export const Id = z.string().min(1);
+
+/** Texto obligatorio: no vale vacío ni solo espacios. */
+const Text = z.string().trim().min(1);
 
 /** De qué IA (o de dónde) salió la idea. */
 export const SourceProvider = z.enum(["claude", "chatgpt", "gemini", "manual", "import"]);
@@ -57,9 +62,9 @@ export type Media = z.infer<typeof Media>;
 export const Card = z.object({
   id: Id,
   form: Form,
-  prompt: z.string().min(1),
+  prompt: Text,
   /** Respuesta esperada a esta pregunta. Si falta, vale la rúbrica de la idea. */
-  answer: z.string().min(1).optional(),
+  answer: Text.optional(),
   media: z.array(Media).default([]),
 });
 export type Card = z.infer<typeof Card>;
@@ -69,9 +74,11 @@ export type Card = z.infer<typeof Card>;
  * - prerequisite: la idea enlazada hace falta para entender esta.
  * - contrast: las dos ideas se confunden entre sí.
  * - related: tienen que ver, sin ser lo anterior.
- * `contrast` y `related` valen en los dos sentidos: basta guardarlos en una de
- * las dos ideas, y si están en las dos cuentan una vez. Los prerrequisitos no
- * deben formar ciclos; quien lee debe tolerarlos, porque no se validan.
+ * `contrast` y `related` valen en los dos sentidos y se guardan en las dos
+ * ideas, para que cada una diga sola con cuáles se relaciona; quien lee debe
+ * aceptar también el que solo esté en una. Los prerrequisitos se guardan en
+ * la idea que los necesita y no deben formar ciclos; no se valida, así que
+ * quien lee debe tolerarlos.
  */
 export const LinkType = z.enum(["prerequisite", "contrast", "related"]);
 export type LinkType = z.infer<typeof LinkType>;
@@ -85,9 +92,9 @@ export const Topic = z.string().normalize("NFC").trim().toLowerCase().min(1);
 const ideaContent = {
   id: Id,
   /** La idea dicha en una frase. Sirve para listarla y enlazarla. */
-  title: z.string().min(1),
+  title: Text,
   /** Puntos clave que debe tener una respuesta correcta. */
-  rubric: z.array(z.string().min(1)).min(1),
+  rubric: z.array(Text).min(1),
   /** El porqué de la idea, para mostrarlo tras responder. */
   explanation: z.string().optional(),
   /** Temas de los que trata; sirven para intercalar y para buscar ideas cercanas. */

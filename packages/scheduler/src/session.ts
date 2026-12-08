@@ -1,4 +1,4 @@
-import type { Card, Idea, Pace } from "@mnemia/format";
+import { Form, type Card, type Idea, type Pace } from "@mnemia/format";
 import type { SchedulingState } from "./fsrs.js";
 
 /** Una idea con el progreso de una persona. */
@@ -69,17 +69,24 @@ export function buildSession(
 }
 
 /**
- * Elige con qué tarjeta guardada preguntar por una idea. En ritmo ligero solo
- * se usan las de forma `recall` (si la idea tiene alguna); en profundo, todas.
- * Dentro de las candidatas se rota con cada repaso, para que la misma idea no
- * se pregunte siempre igual.
+ * Elige con qué tarjeta guardada preguntar por una idea.
  *
- * La rotación es deliberadamente simple: todavía no hay datos para decidir
- * qué forma conviene según lo asentada que esté la idea.
+ * - En ritmo ligero, o mientras la idea no esté asentada (nueva, aprendiéndose
+ *   o reaprendiéndose tras un fallo), se pregunta en forma `recall`, si la
+ *   idea tiene alguna tarjeta así: fallar no debe llevar a una forma más difícil.
+ * - En ritmo profundo con la idea asentada, se rota por todas las tarjetas, de
+ *   la forma más sencilla a la más exigente.
+ *
+ * Dentro de las candidatas se rota con cada repaso, para que la misma idea no
+ * se pregunte siempre igual. Es una hipótesis sencilla: todavía no hay datos
+ * para decidir qué forma conviene según lo asentada que esté la idea.
  */
 export function pickCard(idea: Idea, state: SchedulingState, pace: Pace = "light"): Card {
   const recall = idea.cards.filter((c) => c.form === "recall");
-  const candidates = pace === "light" && recall.length > 0 ? recall : idea.cards;
+  const settled = state.phase === "review";
+  const ladder = (c: Card) => Form.options.indexOf(c.form);
+  const candidates =
+    (pace === "light" || !settled) && recall.length > 0 ? recall : [...idea.cards].sort((a, b) => ladder(a) - ladder(b));
   // El formato garantiza al menos una tarjeta por idea.
   return candidates[state.reps % candidates.length]!;
 }

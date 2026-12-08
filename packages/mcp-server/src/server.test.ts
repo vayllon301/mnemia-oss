@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createMnemiaServer } from "./server.js";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { jsonFileStore, memoryStore } from "./store.js";
@@ -90,9 +90,21 @@ describe("servidor MCP", () => {
     };
     const before = await cardOf();
     expect(before.form).toBe("recall");
+    // Si se falla, la idea no está asentada y se sigue preguntando en recordar.
     await tool("record_review", { ideaId: ids[0], cardId: before.id, pace: "deep", grade: "again" });
     clock = new Date("2026-12-08T09:00:00.000Z");
-    expect((await cardOf()).form).toBe("explain");
+    const retry = await cardOf();
+    expect(retry.form).toBe("recall");
+    // Ya asentada, el ritmo profundo va rotando por todas las formas.
+    await tool("record_review", { ideaId: ids[0], cardId: retry.id, pace: "deep", grade: "easy" });
+    const forms: string[] = [];
+    for (const year of [2027, 2028]) {
+      clock = new Date(`${year}-12-08T09:00:00.000Z`);
+      const card = await cardOf();
+      forms.push(card.form);
+      await tool("record_review", { ideaId: ids[0], cardId: card.id, pace: "deep", grade: "good" });
+    }
+    expect(forms.sort()).toEqual(["explain", "recall"]);
   });
 
   it("añade tarjetas a una idea sin tocar su progreso", async () => {
@@ -120,9 +132,13 @@ describe("servidor MCP", () => {
     expect(again.data).toEqual({ linked: 1, alreadyLinked: 1 });
     // ...y no puede ir en los dos sentidos.
     expect((await tool("link_ideas", { links: [{ from: a, to: b, type: "prerequisite" }] })).isError).toBe(true);
+    // El contraste queda en las dos ideas; el prerrequisito, solo en la que lo necesita.
     const ideas = (await tool("list_ideas")).data as { id: string; links: unknown[] }[];
     expect(ideas.find((i) => i.id === a)?.links).toEqual([{ type: "contrast", ideaId: b }]);
-    expect(ideas.find((i) => i.id === b)?.links).toEqual([{ type: "prerequisite", ideaId: a }]);
+    expect(ideas.find((i) => i.id === b)?.links).toEqual([
+      { type: "contrast", ideaId: a },
+      { type: "prerequisite", ideaId: a },
+    ]);
     expect((await tool("link_ideas", { links: [{ from: a, to: "no-existe", type: "related" }] })).isError).toBe(true);
     expect((await tool("link_ideas", { links: [{ from: a, to: a, type: "related" }] })).isError).toBe(true);
   });
@@ -148,8 +164,9 @@ describe("servidor MCP", () => {
       tool("link_ideas", { links: [{ from: b, to: a, type: "contrast" }] }),
     ]);
     expect(results.map((r) => r.data.linked).sort()).toEqual([0, 1]);
+    // Un solo contraste, guardado una vez en cada idea.
     const ideas = (await tool("list_ideas")).data as { links: unknown[] }[];
-    expect(ideas.flatMap((i) => i.links)).toHaveLength(1);
+    expect(ideas.map((i) => i.links.length)).toEqual([1, 1]);
   });
 
   it("guarda el repaso aunque el reloj retroceda respecto al anterior", async () => {
@@ -171,6 +188,9 @@ describe("servidor MCP", () => {
       const at = "2026-12-07T09:00:00.000Z";
       const store = jsonFileStore(file);
       expect(await store.listNotebooks()).toEqual([]); // el archivo aún no existe
+      // Leer, o intentar cambiar algo que no existe, no crea el archivo.
+      await store.updateIdeas(["x"], () => ({ save: [], result: undefined }));
+      expect(existsSync(file)).toBe(false);
       await store.createNotebook({ id: "n1", title: "Biología", language: "es", createdAt: at });
       // Otra instancia (otro arranque del servidor) lee lo guardado.
       expect(await jsonFileStore(file).listNotebooks()).toMatchObject([{ id: "n1", title: "Biología" }]);

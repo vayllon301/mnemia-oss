@@ -196,9 +196,18 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       description:
         'Crea enlaces entre ideas, aunque estén en cuadernos distintos. "prerequisite": `to` hace falta para entender ' +
         '`from` (no puede ir en los dos sentidos). "contrast": las dos se confunden entre sí. "related": tienen que ' +
-        "ver, sin ser lo anterior.",
+        "ver, sin ser lo anterior. Contraste y relacionada valen en los dos sentidos.",
       inputSchema: {
-        links: z.array(z.object({ from: z.string(), to: z.string(), type: LinkType })).min(1).max(100),
+        links: z
+          .array(
+            z.object({
+              from: z.string().describe("Id de la idea que enlaza. En un prerrequisito, la que NECESITA a la otra"),
+              to: z.string().describe("Id de la idea enlazada. En un prerrequisito, la que hay que saber ANTES"),
+              type: LinkType,
+            }),
+          )
+          .min(1)
+          .max(100),
       },
     },
     async ({ links }) => {
@@ -210,17 +219,24 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         if (missing.length > 0) return { save: [], result: { error: `No existen estas ideas: ${missing.join(", ")}.` } };
         const changed = new Map<string, Idea>();
         const current = (id: string) => changed.get(id) ?? found.get(id)!;
-        const has = (id: string, type: LinkType, to: string) => current(id).links.some((l) => l.type === type && l.ideaId === to);
+        const has = (id: string, type: LinkType, to: string) =>
+          current(id).links.some((l) => l.type === type && l.ideaId === to);
+        /** Añade el enlace a `id` si no lo tiene. */
+        const add = (id: string, type: LinkType, to: string) => {
+          if (has(id, type, to)) return;
+          const idea = current(id);
+          changed.set(id, { ...idea, links: [...idea.links, { type, ideaId: to }], updatedAt: now().toISOString() });
+        };
         let linked = 0;
         for (const { from, to, type } of links) {
-          // Contraste y relacionada valen en los dos sentidos: no se repiten si ya están al revés.
           if (type === "prerequisite" && has(to, type, from)) {
             return { save: [], result: { error: `${from} ya es prerrequisito de ${to}: no puede serlo también al revés.` } };
           }
-          if (has(from, type, to) || (type !== "prerequisite" && has(to, type, from))) continue;
-          const idea = current(from);
-          changed.set(from, { ...idea, links: [...idea.links, { type, ideaId: to }], updatedAt: now().toISOString() });
-          linked += 1;
+          const existed = has(from, type, to) || (type !== "prerequisite" && has(to, type, from));
+          add(from, type, to);
+          // Contraste y relacionada se guardan en las dos ideas: cada una dice sola con cuáles se relaciona.
+          if (type !== "prerequisite") add(to, type, from);
+          if (!existed) linked += 1;
         }
         return { save: [...changed.values()], result: { linked } };
       });
@@ -278,7 +294,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         form: Form.optional().describe("Forma en la que se preguntó; obligatoria si no se usó una tarjeta guardada"),
         pace: Pace.optional().describe("Ritmo de la sesión en la que se preguntó"),
         grade: Grade.describe("again: no la sabía; hard: con esfuerzo; good: bien; easy: sin pensar"),
-        confidence: z.number().min(0).max(1).optional().describe("Confianza declarada antes de ver la respuesta"),
+        confidence: z.number().min(0).max(1).optional().describe("Confianza declarada antes de ver la respuesta, de 0 a 1"),
       },
     },
     async ({ ideaId, cardId, form, pace, grade, confidence }) => {

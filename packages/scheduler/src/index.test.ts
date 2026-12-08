@@ -62,11 +62,20 @@ describe("planificador", () => {
     expect(buildSession(mixed, later, { limit: 2 }).map((i) => i.idea.id)).toEqual(["vencida1", "vencida2"]);
   });
 
-  it("en ligero pregunta en forma recordar; en profundo rota por todas las tarjetas", () => {
-    const i = idea("x", "t", ["recall", "explain", "apply"]);
-    const at = (reps: number) => ({ ...newSchedulingState(now), reps });
+  it("en ligero pregunta en forma recordar; en profundo rota por todas las tarjetas si la idea está asentada", () => {
+    // Las tarjetas vienen desordenadas: en profundo se recorren de la forma más sencilla a la más exigente.
+    const i = idea("x", "t", ["apply", "recall", "explain"]);
+    const at = (reps: number, phase: "new" | "learning" | "review" | "relearning" = "review") => ({
+      ...newSchedulingState(now),
+      reps,
+      phase,
+    });
     expect([0, 1, 2].map((r) => pickCard(i, at(r), "light").form)).toEqual(["recall", "recall", "recall"]);
     expect([0, 1, 2, 3].map((r) => pickCard(i, at(r), "deep").form)).toEqual(["recall", "explain", "apply", "recall"]);
+    // Sin asentar (nueva, o tras fallarla) se sigue en recordar aunque el ritmo sea profundo.
+    expect(pickCard(i, at(0, "new"), "deep").form).toBe("recall");
+    expect(pickCard(i, at(1, "learning"), "deep").form).toBe("recall");
+    expect(pickCard(i, at(5, "relearning"), "deep").form).toBe("recall");
     // Sin tarjeta de recordar, el ritmo ligero usa las que haya.
     expect(pickCard(idea("y", "t", ["explain"]), at(5), "light").form).toBe("explain");
   });
