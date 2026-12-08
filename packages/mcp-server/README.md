@@ -18,7 +18,7 @@ También incluye un conector HTTP (`mnemia-mcp --http`) para uso local o detrás
 
 - Cada escritura crea de forma atómica un archivo de bloqueo `<archivo>.lock` mediante enlace duro (`link`) con el PID, un token único y el nombre de la máquina, relee el archivo dentro del bloqueo, escribe a un archivo temporal único con `fsync`, comprueba que sigue siendo dueño del bloqueo antes del `rename`, sustituye el archivo de forma atómica y sincroniza el directorio padre como mejor esfuerzo.
 - Un bloqueo de otro proceso local vivo de este arranque **nunca se roba por antigüedad** (ni aunque el proceso quede pausado o el equipo entre en reposo). Si el plazo expira, la operación falla indicando la ruta exacta del bloqueo y el PID.
-- Se retiran automáticamente los bloqueos abandonados: los dejados por procesos locales muertos, los creados antes del último arranque de la máquina, los que llevan el propio PID del servidor sin corresponder a un bloqueo suyo (PID reutilizado, p. ej. tras reiniciar o en contenedores) y los archivos `.lock` con contenido inválido o vacío, junto con los archivos temporales huérfanos.
+- Se retiran automáticamente los bloqueos abandonados: los dejados por procesos locales muertos, los creados antes del último arranque de la máquina, los que llevan el propio PID del servidor pero se crearon antes de que este arrancara (PID reutilizado, p. ej. tras reiniciar o en contenedores) y los archivos `.lock` con contenido inválido o vacío, junto con los archivos temporales huérfanos.
 - Un bloqueo creado desde otra máquina nunca se retira automáticamente porque no se puede comprobar si ese proceso sigue activo.
 
 ### Cómo salir de un bloqueo atascado
@@ -32,6 +32,7 @@ Si un bloqueo queda atascado —por ejemplo, porque agotó las generaciones de l
 ### Requisitos del sistema de archivos
 
 - **Hace falta un sistema de archivos local con soporte de enlaces duros** (como APFS, HFS+, ext4, XFS, Btrfs o NTFS). Los volúmenes **exFAT o FAT** no admiten enlaces duros y fallan con un error claro al intentar escribir.
+- Varios almacenes sobre el mismo archivo dentro de un mismo proceso (hilos de trabajo, o dos copias del paquete) se esperan entre sí como procesos distintos. Si uno de ellos muere sin soltar el bloqueo mientras el proceso sigue vivo, el bloqueo no se retira solo: para el servidor y borra el `.lock`.
 - **No está pensado para sistemas de archivos en red** (NFS, SMB/CIFS) ni carpetas sincronizadas entre equipos distintos (iCloud Drive, Dropbox, OneDrive) con acceso concurrente: el bloqueo por archivo y la comprobación de PID solo valen dentro de una misma máquina.
 
 ### Qué garantiza (y qué no) ante un corte de luz

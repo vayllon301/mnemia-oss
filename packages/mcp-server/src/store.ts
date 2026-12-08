@@ -1238,8 +1238,20 @@ const MAX_REAP_GENERATIONS = 16;
 /** Margen sobre `Date.now() - os.uptime() * 1000` para absorber pequeños ajustes de reloj al arrancar. */
 const BOOT_TIME_SLACK_MS = 60_000;
 
-/** Tokens de bloqueos o testigos de limpieza actualmente tomados por este proceso. */
+/** Tokens de bloqueos o testigos de limpieza actualmente tomados por este módulo. */
 const activeLocalLockTokens = new Set<string>();
+/** Momento en que arrancó este proceso: lo anterior con su mismo PID es de un proceso que ya no existe. */
+const PROCESS_START_MS = Date.now() - process.uptime() * 1000;
+
+/** Arranque de la máquina, o `-Infinity` si no se puede saber (entonces esa regla no retira nada). */
+function machineBootTimeMs(): number {
+  try {
+    const bootMs = Date.now() - uptime() * 1000;
+    return Number.isFinite(bootMs) ? bootMs : Number.NEGATIVE_INFINITY;
+  } catch {
+    return Number.NEGATIVE_INFINITY;
+  }
+}
 
 function hasValidLockMeta(meta: LockMetadata | undefined): meta is ValidLockMetadata {
   return (
@@ -1351,7 +1363,10 @@ async function readLockState(lockPath: string): Promise<LockState | null> {
  * - Un bloqueo con contenido inválido o incompleto (p. ej. `{}` o vacío) se trata como abandonado.
  * - Un bloqueo de otra máquina NUNCA se roba automáticamente.
  * - Un bloqueo local creado antes del arranque de la máquina, o con el PID de este proceso
- *   cuyo token no ha tomado este proceso (PID reutilizado), o con un PID muerto, está abandonado.
+ *   pero creado antes de que este proceso arrancara (PID reutilizado), o con un PID muerto,
+ *   está abandonado.
+ * - Un bloqueo con el PID de este proceso creado después de su arranque es de otro hilo o de otra
+ *   copia de este paquete en el mismo proceso: está vivo y se espera, como el de cualquier proceso.
  * - Un bloqueo de otro proceso local vivo creado en este arranque NUNCA se roba por antigüedad.
  */
 function classifyLock(state: LockState, currentHost: string, bootTimeMs: number): LockClassification {
@@ -1369,7 +1384,13 @@ function classifyLock(state: LockState, currentHost: string, bootTimeMs: number)
   ) {
     return { kind: "dead_local", pid: meta.pid };
   }
-  if (meta.pid === process.pid && !activeLocalLockTokens.has(meta.token)) {
+  if (
+    meta.pid === process.pid &&
+    !activeLocalLockTokens.has(meta.token) &&
+    typeof meta.createdAt === "number" &&
+    Number.isFinite(meta.createdAt) &&
+    meta.createdAt < PROCESS_START_MS
+  ) {
     return { kind: "dead_local", pid: meta.pid };
   }
   if (isProcessAlive(meta.pid)) {
@@ -1498,7 +1519,7 @@ async function withFileLock<T>(
 ): Promise<T> {
   const lockPath = `${dataPath}.lock`;
   const currentHost = hostname();
-  const bootTimeMs = Date.now() - uptime() * 1000;
+  const bootTimeMs = machineBootTimeMs();
   const token = randomUUID();
   const deadline = Date.now() + opts.lockTimeoutMs;
   let attempt = 0;
@@ -1547,7 +1568,7 @@ async function withFileLock<T>(
       }
       if (lastClass?.kind === "live_local") {
         throw new Error(
-          `No se pudo obtener el bloqueo ${lockPath} en ${opts.lockTimeoutMs} ms: el proceso local (PID ${lastClass.pid}) sigue activo y mantiene el archivo ocupado. Si confirmas que ya no hay ningún servidor de Mnemia escribiendo, para los servidores que usen ${dataPath} y borra ${lockPath}.`,
+          `No se pudo obtener el bloqueo ${lockPath} en ${opts.lockTimeoutMs} ms: el proceso local (PID ${lastClass.pid}${lastClass.pid === process.pid ? ", este mismo proceso: otro hilo u otra copia del almacén" : ""}) sigue activo y mantiene el archivo ocupado. Si confirmas que ya no hay ningún servidor de Mnemia escribiendo, para los servidores que usen ${dataPath} y borra ${lockPath}.`,
         );
       }
       throw new Error(

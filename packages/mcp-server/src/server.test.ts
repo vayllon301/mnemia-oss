@@ -2145,10 +2145,11 @@ describe("servidor MCP", () => {
       const file = join(dir, "store.json");
       const store = jsonFileStore(file, { lockTimeoutMs: 500, lockRetryMs: 10 });
 
-      // 1) Bloqueo con el PID de este proceso cuyo token NO fue tomado por este proceso (PID reutilizado) → se retira solo.
+      // 1) Bloqueo con el PID de este proceso creado antes de que este proceso arrancara (PID reutilizado) → se retira solo.
+      const beforeThisProcess = Date.now() - process.uptime() * 1000 - 1_000;
       writeFileSync(
         `${file}.lock`,
-        JSON.stringify({ pid: process.pid, token: "orphan-self-pid", host: hostname(), createdAt: Date.now() }),
+        JSON.stringify({ pid: process.pid, token: "orphan-self-pid", host: hostname(), createdAt: beforeThisProcess }),
       );
       await store.createNotebook({
         id: "nb-self",
@@ -2157,6 +2158,19 @@ describe("servidor MCP", () => {
         createdAt: "2026-12-07T10:00:00.000Z",
       });
       expect((await store.listNotebooks()).map((n) => n.id)).toContain("nb-self");
+
+      // 1b) Con el PID de este proceso pero creado después de su arranque es de otro hilo o de otra copia del
+      // almacén: está vivo, no se roba, y el error dice que es este mismo proceso y cómo salir.
+      writeFileSync(
+        `${file}.lock`,
+        JSON.stringify({ pid: process.pid, token: "otro-hilo", host: hostname(), createdAt: Date.now() }),
+      );
+      await expect(
+        store.createNotebook({ id: "nb-hilo", title: "No entra", language: "es", createdAt: "2026-12-07T10:00:30.000Z" }),
+      ).rejects.toThrow(/este mismo proceso.*borra/s);
+      expect(JSON.parse(readFileSync(`${file}.lock`, "utf8")).token).toBe("otro-hilo");
+      expect((await store.listNotebooks()).map((n) => n.id)).not.toContain("nb-hilo");
+      rmSync(`${file}.lock`);
 
       // 2) Bloqueo creado antes del arranque de la máquina aunque lleve un PID vivo → se retira solo.
       const liveChild = spawn(process.execPath, ["-e", "process.stdin.resume()"]);
