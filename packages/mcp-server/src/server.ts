@@ -143,6 +143,13 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       title: "Crear cuaderno",
       description: "Crea un cuaderno: el contenedor de las ideas de la persona. Puede tratar varios temas.",
       inputSchema: { title: Notebook.shape.title, description: z.string().optional(), language: z.string().default("es") },
+      annotations: {
+        title: "Crear cuaderno",
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
     },
     async ({ title, description, language }) => {
       const notebook: Notebook = {
@@ -159,7 +166,18 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
 
   server.registerTool(
     "list_notebooks",
-    { title: "Listar cuadernos", description: "Lista los cuadernos con cuántas ideas activas tienen, cuántas tocan hoy y cuántas esperan en la bandeja.", inputSchema: {} },
+    {
+      title: "Listar cuadernos",
+      description: "Lista los cuadernos con cuántas ideas activas tienen, cuántas tocan hoy y cuántas esperan en la bandeja.",
+      inputSchema: {},
+      annotations: {
+        title: "Listar cuadernos",
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
     async () => {
       const [notebooks, ideas] = await Promise.all([store.listNotebooks(), store.listIdeas()]);
       const t = now().getTime();
@@ -183,6 +201,13 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       description:
         "Lista las ideas guardadas (sin las preguntas), para no duplicarlas y para enlazarlas. Se puede filtrar por cuaderno, tema y situación.",
       inputSchema: { notebookId: Id.optional(), topic: Topic.optional(), status: IdeaStatus.optional() },
+      annotations: {
+        title: "Listar ideas",
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
     },
     async ({ notebookId, topic, status }) => {
       if (notebookId && !(await store.getNotebook(notebookId))) return unknownNotebook(notebookId);
@@ -227,6 +252,13 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
           .min(1)
           .max(100),
       },
+      annotations: {
+        title: "Añadir ideas",
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
     },
     async ({ notebookId, provider, ideas }) => {
       if (!(await store.getNotebook(notebookId))) return unknownNotebook(notebookId);
@@ -262,6 +294,13 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       description:
         "Muestra las ideas que esperan en la bandeja por orden de llegada, con su rúbrica y tarjetas, para que la persona decida cuáles aceptar (accept_ideas) y cuáles archivar (archive_ideas).",
       inputSchema: { notebookId: Id.optional() },
+      annotations: {
+        title: "Ver bandeja",
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
     },
     async ({ notebookId }) => {
       if (notebookId && !(await store.getNotebook(notebookId))) return unknownNotebook(notebookId);
@@ -291,6 +330,13 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       description:
         "Acepta ideas de la bandeja para que pasen a activas y entren en futuras sesiones de repaso. Llama solo después de que la persona las haya visto y aprobado.",
       inputSchema: { ideaIds: z.array(Id).min(1).max(100) },
+      annotations: {
+        title: "Aceptar ideas de la bandeja",
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
     },
     async ({ ideaIds }) => {
       const accepted = await store.setIdeaStatus(ideaIds, "active", { onlyFrom: "inbox" });
@@ -305,6 +351,13 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       description:
         "Archiva ideas (desde la bandeja o activas) para que no entren en sesiones. Conservan su historial si ya tenían repasos. Llama solo después de que la persona lo haya pedido o confirmado.",
       inputSchema: { ideaIds: z.array(Id).min(1).max(100) },
+      annotations: {
+        title: "Archivar ideas",
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
     },
     async ({ ideaIds }) => {
       const archived = await store.setIdeaStatus(ideaIds, "archived", { at: now().toISOString() });
@@ -320,6 +373,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         "Restaura ideas archivadas para que vuelvan a estar activas y entren en futuras sesiones de repaso. Llama solo después de que la persona lo haya pedido o confirmado.",
       inputSchema: { ideaIds: z.array(Id).min(1).max(100) },
       annotations: {
+        title: "Restaurar ideas archivadas",
         readOnlyHint: false,
         destructiveHint: false,
         idempotentHint: true,
@@ -340,6 +394,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         "Devuelve los ajustes actuales de la persona: zona horaria IANA (`timeZone`, necesaria para la racha y el primer repaso al día siguiente) y tamaño de sesión ligera (`sessionSize`).",
       inputSchema: {},
       annotations: {
+        title: "Ver ajustes",
         readOnlyHint: true,
         destructiveHint: false,
         idempotentHint: true,
@@ -360,6 +415,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         sessionSize: z.number().int().min(1).max(100).optional().describe("Ideas por sesión ligera (1 a 100)"),
       },
       annotations: {
+        title: "Cambiar ajustes",
         readOnlyHint: false,
         destructiveHint: false,
         idempotentHint: true,
@@ -382,6 +438,13 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       description:
         "Añade a una idea que ya existe más formas de preguntar por ella. No cambia su progreso: se sigue programando la idea.",
       inputSchema: { ideaId: z.string(), cards: z.array(CardInput).min(1).max(20) },
+      annotations: {
+        title: "Añadir tarjetas a una idea",
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
     },
     async ({ ideaId, cards }) => {
       const added = cards.map((c) => Card.parse({ ...c, id: randomUUID() }));
@@ -415,6 +478,13 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
           )
           .min(1)
           .max(100),
+      },
+      annotations: {
+        title: "Enlazar ideas",
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
       },
     },
     async ({ links }) => {
@@ -471,6 +541,13 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         notebookId: Id.optional(),
         limit: z.number().int().min(1).max(100).optional(),
         pace: Pace.default("light"),
+      },
+      annotations: {
+        title: "Sesión de repaso",
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
       },
     },
     async ({ notebookId, limit, pace }) => {
@@ -532,6 +609,13 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         grade: Grade.describe("again: no la sabía; hard: con esfuerzo; good: bien; easy: sin pensar"),
         confidence: z.number().min(0).max(1).optional().describe("Confianza declarada antes de ver la respuesta, de 0 a 1"),
         queue: QueueInput.optional().describe("Cola de la sesión devuelta por get_review_session o por el repaso anterior"),
+      },
+      annotations: {
+        title: "Registrar repaso",
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
       },
     },
     async ({ reviewId, ideaId, cardId, form, pace, grade, confidence, queue }) => {
@@ -611,6 +695,13 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       title: "Estadísticas",
       description: "Resumen del progreso, racha (si hay zona horaria en ajustes), retención y calibración.",
       inputSchema: {},
+      annotations: {
+        title: "Estadísticas",
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
     },
     async () => {
       const [notebooks, ideas, reviews, settings] = await Promise.all([

@@ -78,7 +78,7 @@ describe("servidor MCP", () => {
     ]);
     const byName = new Map(tools.map((t) => [t.name, t]));
     expect(byName.get("archive_ideas")?.description).toMatch(/persona|confirm/i);
-    // Solo las herramientas nuevas llevan anotaciones en esta rama.
+    // El detalle de las anotaciones de todas las herramientas está en annotations.test.ts.
     expect(byName.get("get_settings")).toMatchObject({
       title: expect.any(String),
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -91,9 +91,6 @@ describe("servidor MCP", () => {
       title: expect.any(String),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     });
-    for (const existing of ["accept_ideas", "add_cards", "add_ideas", "archive_ideas", "get_review_session", "record_review"]) {
-      expect(byName.get(existing)?.annotations).toBeUndefined();
-    }
   });
 
   it("las ideas de conversación entran en bandeja, no se repasan hasta aceptarlas y empiezan al día siguiente", async () => {
