@@ -131,6 +131,14 @@ const CardInput = z.union(
 
 const FailureCount = z.number().int().nonnegative();
 
+/**
+ * Tope de elementos de las listas y mapas de entrada sin otro límite. Zod apunta un fallo por cada
+ * elemento que no encaja: sin tope, una sola llamada de 1 MB llena la memoria del servidor con fallos.
+ */
+const MAX_INPUT_ENTRIES = 5000;
+const MAX_RUBRIC_POINTS = 50;
+const MAX_TOPICS = 50;
+
 // `z.record` en Zod copia claves con asignación (`out[k] = v`), lo que descarta `"__proto__"`.
 // Validamos las entradas propias y reconstruimos el objeto con `defineProperty` para conservarlas.
 const FailuresRecord = z
@@ -138,6 +146,10 @@ const FailuresRecord = z
   .superRefine((val, ctx) => {
     if (typeof val !== "object" || val === null || Array.isArray(val)) {
       ctx.addIssue({ code: "custom", message: "Se esperaba un objeto de fallos por id de idea" });
+      return;
+    }
+    if (Object.keys(val).length > MAX_INPUT_ENTRIES) {
+      ctx.addIssue({ code: "custom", message: `Como mucho ${MAX_INPUT_ENTRIES} ideas` });
       return;
     }
     for (const [k, v] of Object.entries(val)) {
@@ -164,9 +176,9 @@ const FailuresRecord = z
   });
 
 const QueueInput = z.object({
-  pending: z.array(Id),
+  pending: z.array(Id).max(MAX_INPUT_ENTRIES),
   failures: FailuresRecord.optional().transform((v) => v ?? {}),
-  completed: z.array(Id).default([]),
+  completed: z.array(Id).max(MAX_INPUT_ENTRIES).default([]),
   answered: z.number().int().nonnegative().default(0),
 });
 
@@ -176,6 +188,10 @@ const ExpectedUpdatedAtMap = z
   .superRefine((val, ctx) => {
     if (typeof val !== "object" || val === null || Array.isArray(val)) {
       ctx.addIssue({ code: "custom", message: "Se esperaba un objeto de id de idea a updatedAt o null" });
+      return;
+    }
+    if (Object.keys(val).length > MAX_INPUT_ENTRIES) {
+      ctx.addIssue({ code: "custom", message: `Como mucho ${MAX_INPUT_ENTRIES} ideas` });
       return;
     }
     for (const [k, v] of Object.entries(val)) {
@@ -358,9 +374,9 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
           .array(
             z.object({
               title: z.string().min(1),
-              rubric: z.array(z.string().min(1)).min(1),
+              rubric: z.array(z.string().min(1)).min(1).max(MAX_RUBRIC_POINTS),
               explanation: z.string().optional(),
-              topics: z.array(Topic).default([]),
+              topics: z.array(Topic).max(MAX_TOPICS).default([]),
               excerpt: z.string().max(4000).optional(),
               cards: z.array(CardInput).min(1).max(MAX_CARDS_PER_IDEA),
             }),
