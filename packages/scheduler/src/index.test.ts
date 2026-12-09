@@ -6,6 +6,7 @@ import {
   createScheduler,
   newSchedulingState,
   pickCard,
+  planSession,
   replayReviews,
   stateAfterReview,
 } from "./index.js";
@@ -60,6 +61,50 @@ describe("planificador", () => {
     ];
     expect(buildSession(mixed, later).map((i) => i.idea.id)).toEqual(["vencida1", "vencida2", "nueva"]);
     expect(buildSession(mixed, later, { limit: 2 }).map((i) => i.idea.id)).toEqual(["vencida1", "vencida2"]);
+  });
+
+  it("adelantar completa la sesión con lo que aún no toca, lo más flojo primero y al final", () => {
+    const seen = scheduler.review(newSchedulingState(now), "good", now);
+    const firm = scheduler.review(newSchedulingState(now), "easy", now);
+    const dueAt = new Date(new Date(seen.due).getTime() + 1000);
+    // `firme` se repasó con `easy`: en `dueAt` aún no toca y se recuerda mejor que `floja`.
+    const floja = scheduler.review(seen, "good", dueAt);
+    const items = [
+      { idea: idea("firme", "a"), state: firm },
+      { idea: idea("floja", "a"), state: floja },
+      { idea: idea("vencida", "a"), state: seen },
+      { idea: idea("nueva", "a"), state: newSchedulingState(now) },
+      { idea: idea("nueva-futura", "a"), state: newSchedulingState(new Date(dueAt.getTime() + 86_400_000)) },
+      { idea: idea("archivada", "a"), state: firm, status: "archived" as const },
+    ];
+    const at = new Date(dueAt.getTime() + 3_600_000);
+    expect(new Date(firm.due).getTime()).toBeGreaterThan(at.getTime());
+    expect(new Date(floja.due).getTime()).toBeGreaterThan(at.getTime());
+    const opts = { retrievability: scheduler.retrievability };
+    // Sin adelantar, solo lo que toca.
+    expect(buildSession(items, at, opts).map((i) => i.idea.id)).toEqual(["vencida", "nueva"]);
+    const ahead = buildSession(items, at, { ...opts, ahead: true }).map((i) => i.idea.id);
+    expect(ahead.slice(0, 2)).toEqual(["vencida", "nueva"]);
+    expect([...ahead.slice(2)].sort()).toEqual(["firme", "floja"]);
+    const [first, second] = ahead.slice(2).map((id) => items.find((i) => i.idea.id === id)!);
+    expect(scheduler.retrievability(first!.state, at)).toBeLessThanOrEqual(scheduler.retrievability(second!.state, at));
+    // Lo adelantado nunca desplaza a lo que toca ni salta el tope.
+    expect(buildSession(items, at, { ...opts, ahead: true, limit: 2 }).map((i) => i.idea.id)).toEqual(["vencida", "nueva"]);
+    expect(buildSession(items, at, { ...opts, ahead: true, limit: 3 })).toHaveLength(3);
+    // `planSession` mantiene el orden por grupos.
+    const planned = planSession(items, at, { ...opts, ahead: true, recalledIds: new Set(["firme", "floja"]) });
+    expect(planned.items.map((i) => i.entry.idea.id)).toEqual(ahead);
+    // Adelantando no hay puente: la única vencida y asentada sigue la primera, no opcional al final.
+    const settled = scheduler.review(scheduler.review(newSchedulingState(now), "easy", now), "good", new Date(now.getTime() + 30 * 86_400_000));
+    const later = new Date(new Date(settled.due).getTime() + 1000);
+    const pair = [
+      { idea: idea("asentada", "a", ["recall", "explain"]), state: settled },
+      { idea: idea("temprana", "b"), state: scheduler.review(settled, "good", later) },
+    ];
+    const bridgeOpts = { ...opts, recalledIds: new Set(["asentada"]), lastReviewedAt: null };
+    const withAhead = planSession(pair, later, { ...bridgeOpts, ahead: true });
+    expect(withAhead.bridge).toBeUndefined();
+    expect(withAhead.items.map((i) => i.entry.idea.id)).toEqual(["asentada", "temprana"]);
   });
 
   it("en ligero pregunta en forma recordar; en profundo rota por todas las tarjetas si la idea está asentada", () => {

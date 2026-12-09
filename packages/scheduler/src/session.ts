@@ -44,6 +44,11 @@ export interface SessionOptions {
    * cabe en la sesión es lo que mejor se recuerda.
    */
   retrievability?: (state: SchedulingState, now: Date) => number;
+  /**
+   * Adelantar: si tras lo vencido y lo nuevo queda sitio, la sesión se completa
+   * con ideas que todavía no tocan (ver `buildSession`). Por defecto, `false`.
+   */
+  ahead?: boolean;
 }
 
 /** Clave de agrupación para intercalar: primer tema, o el cuaderno. */
@@ -81,11 +86,27 @@ export function interleaveByTopic<T extends { idea: Idea }>(items: T[]): T[] {
  * hasta `limit`. Una idea nueva solo entra cuando ha llegado su fecha. Cada
  * grupo se intercala por temas por separado, para que quien corte la sesión a
  * medias haya visto antes lo vencido.
+ *
+ * Con `ahead`, el sitio que quede se completa con ideas activas ya empezadas
+ * que todavía no tocan: se eligen las de menor probabilidad de recuerdo (o las
+ * de fecha más cercana si no se pasa `retrievability`) y, como los otros
+ * grupos, se intercalan por temas. Sirve para repasar un cuaderno cuando se
+ * quiere y no solo cuando vence. Sus repasos son repasos corrientes: FSRS
+ * cuenta el tiempo real desde el anterior, así que acertar algo que se
+ * recuerda bien apenas mueve su estabilidad. Hipótesis sin datos de uso
+ * detrás: van al final, para que nunca desplacen a lo que sí toca, y no entran
+ * las ideas nuevas con fecha futura, cuya espera es deliberada.
  */
 export function buildSession(
   items: ScheduledIdea[],
   now: Date = new Date(),
-  { limit = LIGHT_SESSION_SIZE, newLimit = DEFAULT_NEW_LIMIT, interleave = true, retrievability }: SessionOptions = {},
+  {
+    limit = LIGHT_SESSION_SIZE,
+    newLimit = DEFAULT_NEW_LIMIT,
+    interleave = true,
+    retrievability,
+    ahead = false,
+  }: SessionOptions = {},
 ): ScheduledIdea[] {
   const t = now.getTime();
   const dueAt = (i: ScheduledIdea) => new Date(i.state.due).getTime();
@@ -99,7 +120,19 @@ export function buildSession(
   const fresh = active.filter((i) => i.state.phase === "new" && dueAt(i) <= t).slice(0, newLimit);
   const pickedDue = due.slice(0, limit);
   const pickedFresh = fresh.slice(0, limit - pickedDue.length);
-  return interleave ? [...interleaveByTopic(pickedDue), ...interleaveByTopic(pickedFresh)] : [...pickedDue, ...pickedFresh];
+  const room = limit - pickedDue.length - pickedFresh.length;
+  const pickedAhead =
+    ahead && room > 0
+      ? active
+          .filter((i) => i.state.phase !== "new" && dueAt(i) > t)
+          .map((item) => ({ item, key: retrievability ? retrievability(item.state, now) : dueAt(item) }))
+          .sort((a, b) => a.key - b.key || dueAt(a.item) - dueAt(b.item))
+          .slice(0, room)
+          .map(({ item }) => item)
+      : [];
+  return interleave
+    ? [...interleaveByTopic(pickedDue), ...interleaveByTopic(pickedFresh), ...interleaveByTopic(pickedAhead)]
+    : [...pickedDue, ...pickedFresh, ...pickedAhead];
 }
 
 /**
@@ -292,6 +325,9 @@ export interface PlannedSession {
  *   tras sesión cuando la persona salta la puente).
  * - En `deep`, el tope por defecto es `DEEP_SESSION_DEFAULT_LIMIT` (50) y el
  *   máximo `MAX_SESSION_LIMIT` (100), sin tarjeta puente.
+ * - Con `ahead`, el sitio libre se completa con ideas que aún no tocan (ver
+ *   `buildSession`) y no hay tarjeta puente: reservarla dejaría una idea
+ *   vencida, quizá la única, como opcional detrás de lo adelantado.
  */
 export function planSession(
   items: ScheduledIdea[],
@@ -303,6 +339,7 @@ export function planSession(
     newLimit = DEFAULT_NEW_LIMIT,
     interleave = true,
     retrievability,
+    ahead = false,
     recalledIds,
     lastReviewedAt: lastReviewOpt,
   }: PlanSessionOptions = {},
@@ -316,6 +353,7 @@ export function planSession(
     limit: effectiveLimit,
     newLimit,
     interleave: false,
+    ahead,
     ...(retrievability ? { retrievability } : {}),
   });
 
@@ -327,14 +365,19 @@ export function planSession(
     lastReviewOpt !== undefined ? lastReviewOpt : fallbackLastReviewMs !== undefined ? new Date(fallbackLastReviewMs) : null;
 
   const bridgePick =
-    pace === "light" && picked.length >= 2 && recalledIds
+    pace === "light" && !ahead && picked.length >= 2 && recalledIds
       ? pickBridge(picked, "light", { now, recalledIds, lastReviewedAt: effectiveLastReviewedAt })
       : undefined;
 
   const remaining = bridgePick ? picked.filter((entry) => entry.idea.id !== bridgePick.item.idea.id) : picked;
-  const due = remaining.filter((entry) => entry.state.phase !== "new");
+  // Tres grupos, cada uno intercalado por separado: lo vencido, lo nuevo y lo adelantado.
+  const isAhead = (entry: ScheduledIdea) => new Date(entry.state.due).getTime() > now.getTime();
+  const due = remaining.filter((entry) => entry.state.phase !== "new" && !isAhead(entry));
   const fresh = remaining.filter((entry) => entry.state.phase === "new");
-  const ordered = interleave ? [...interleaveByTopic(due), ...interleaveByTopic(fresh)] : [...due, ...fresh];
+  const early = remaining.filter((entry) => entry.state.phase !== "new" && isAhead(entry));
+  const ordered = interleave
+    ? [...interleaveByTopic(due), ...interleaveByTopic(fresh), ...interleaveByTopic(early)]
+    : [...due, ...fresh, ...early];
 
   return {
     items: ordered.map((entry) => ({ entry, card: pickCard(entry.idea, entry.state, pace) })),
