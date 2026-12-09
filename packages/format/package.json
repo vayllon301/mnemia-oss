@@ -2,7 +2,7 @@
   "name": "@mnemia/format",
   "version": "0.1.0",
   "description": "Formato abierto de Mnemia: cuadernos, ideas, tarjetas y colecciones",
-  "license": "Apache-2.0",
+  "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

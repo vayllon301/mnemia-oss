@@ -37,9 +37,8 @@ una, y el planificador decide cuándo repasarlas.
 ## Reglas
 
 - Este repo debe funcionar solo: no hay dependencias fuera de `packages/`.
-- `@mnemia/format` y `@mnemia/scheduler` (Apache-2.0, propuesta) no dependen
-  de `@mnemia/mcp-server` (AGPL-3.0, propuesta). Licencias sin aprobar: ver
-  LICENSING.md.
+- `@mnemia/format` y `@mnemia/scheduler` (MIT) no dependen de
+  `@mnemia/mcp-server` (AGPL-3.0-only). Ver LICENSING.md.
 - El servidor MCP usa stdout para el protocolo: logs con `console.error`.
 - Textos de cara al usuario en español.
 
