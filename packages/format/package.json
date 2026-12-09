@@ -1,15 +1,42 @@
 {
   "name": "@mnemia/format",
-  "version": "0.1.0",
-  "description": "Formato abierto de Mnemia: cuadernos, ideas, tarjetas y colecciones",
+  "version": "0.6.0",
+  "description": "Open format for spaced-repetition ideas: Zod schemas for notebooks, ideas, cards, reviews and portable collections",
+  "keywords": [
+    "spaced-repetition",
+    "flashcards",
+    "learning",
+    "zod",
+    "schema"
+  ],
   "license": "MIT",
+  "author": "Víctor Fernández Ayllón",
+  "homepage": "https://github.com/vayllon301/mnemia-oss/tree/main/packages/format#readme",
+  "bugs": "https://github.com/vayllon301/mnemia-oss/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vayllon301/mnemia-oss.git",
+    "directory": "packages/format"
+  },
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
-    ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" }
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
   },
-  "files": ["dist"],
+  "sideEffects": false,
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22.13"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "build": "tsup src/index.ts --format esm --dts --clean",
     "typecheck": "tsc --noEmit",

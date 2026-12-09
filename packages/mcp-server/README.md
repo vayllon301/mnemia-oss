@@ -1,37 +1,124 @@
 # `@mnemia/mcp-server`
 
-Servidor MCP autoalojable de Mnemia. Conecta tus conversaciones con un asistente (Claude, ChatGPT, Gemini u otro cliente MCP) con tus cuadernos de repetición espaciada: propone ideas en la bandeja para que tú decidas cuáles aceptar o archivar, gestiona sesiones en ritmo ligero o profundo y programa cada idea con FSRS.
+Self-hosted MCP server for spaced repetition. Your assistant (Claude, ChatGPT,
+Gemini or another MCP client) proposes ideas worth remembering from the
+conversation. They wait in an inbox until you accept or archive them, and then you
+review them in the chat, scheduled with FSRS.
 
-## Ejecución local
+Part of [Mnemia](https://github.com/vayllon301/mnemia-oss).
 
-Por defecto guarda los datos en un archivo JSON local (`~/.mnemia/store.json`, configurable con `MNEMIA_DATA_FILE`) y habla MCP por entrada/salida estándar (`stdio`):
+## Run it
+
+You need Node 22.13 or later. With Claude Code:
 
 ```bash
-mnemia-mcp
+claude mcp add mnemia -- npx -y @mnemia/mcp-server
 ```
 
-También incluye un conector HTTP (`mnemia-mcp --http`) para uso local o detrás de un proxy.
+With Claude Desktop, add this to `claude_desktop_config.json`:
 
-## Repasos
+```json
+{
+  "mcpServers": {
+    "mnemia": {
+      "command": "npx",
+      "args": ["-y", "@mnemia/mcp-server"]
+    }
+  }
+}
+```
 
-- Una idea activa admite repasos; una en la bandeja, no. Una archivada solo admite los anteriores a cuándo se archivó, y solo si estaba activa al archivarla. Al recuperarla vuelve a donde estaba (bandeja o activa) y desde entonces se le aplica la regla de su situación.
-- Una idea borrada no admite ningún repaso nuevo («No existe la idea»). Sus repasos ya guardados siguen contando para la racha y los totales.
-- Repetir un repaso con el mismo `reviewId` y el mismo contenido no guarda nada y devuelve `duplicate: true` con el `reviewedAt` original; el `feedback` se calcula con el estado de la idea en ese momento y con el `bridge` de esa llamada. También si la idea se borró después de guardarlo: responde `duplicate: true`, sin `nextDue` y sin pedir que se repita. Un `reviewId` ya usado para otro repaso falla.
+By default it speaks MCP over stdio. With `--http` it serves Streamable HTTP at
+`http://127.0.0.1:3333/mcp` (change it with `--host` and `--port`).
 
-## Almacenamiento en archivo local y bloqueo
+| Variable | What it does |
+| --- | --- |
+| `MNEMIA_DATA_FILE` | Data file. Default: `~/.mnemia/store.json` |
+| `MNEMIA_TOKEN` | HTTP mode: if set, requests must carry it as a Bearer token. Optional on localhost, mandatory on any other host |
+| `MNEMIA_ALLOWED_ORIGINS` | HTTP mode: values of the `Origin` header to accept, separated by commas. Others are rejected. It does not add CORS headers |
 
-Varios procesos de la misma máquina (por ejemplo, dos clientes MCP con la ruta por defecto) pueden usar el mismo archivo de datos sin perder escrituras confirmadas:
+Tool descriptions and messages are in Spanish for now. Your ideas can be in any
+language.
 
-- Cada escritura toma el bloqueo `<archivo>.lock`, que aparece ya escrito (se escribe un candidato y se enlaza con `link`) con el PID, un token y la fecha de creación; relee el archivo dentro del bloqueo, escribe a un temporal propio con `fsync`, comprueba que el bloqueo sigue siendo suyo y lo sustituye con `rename`. Las lecturas van directas al disco.
-- El bloqueo de un proceso vivo nunca se quita, aunque esté pausado: los demás esperan hasta 5 s y fallan con un mensaje que nombra el `.lock`, el PID y cómo salir.
-- Se retiran solos los bloqueos de un proceso muerto, los de contenido inválido y los que llevan el PID de este proceso pero se crearon antes de que arrancara (PID reutilizado). Otro almacén del mismo proceso creado después (otro hilo, otra copia del paquete) se espera como un proceso distinto.
+## Tools
 
-Si un bloqueo se queda atascado, para los servidores de Mnemia que usen ese archivo y borra `<archivo>.lock`.
+| | |
+| --- | --- |
+| Notebooks | `create_notebook`, `list_notebooks` |
+| Proposals | `add_ideas`, `list_inbox`, `accept_ideas`, `archive_ideas`, `restore_ideas` |
+| Ideas | `list_ideas`, `get_ideas`, `update_idea`, `add_cards`, `link_ideas`, `unlink_ideas` |
+| Reviews | `get_review_session`, `record_review`, `get_stats` |
+| Settings | `get_settings`, `update_settings` |
 
-### Límites aceptados
+**New ideas wait a day.** An idea saved from a conversation can be reviewed from the
+day after it was created (in your time zone, if you set it with `update_settings`;
+otherwise 24 hours later), once you have accepted it. When nothing is due,
+`get_review_session` returns no `items`, and `empty` says why: `scheduled` is how many
+active ideas are waiting, `nextDue` is when the first of them is due (`null` if there
+are none) and `inbox` is how many ideas you have not accepted yet.
 
-- **Una sola máquina.** No vale para sistemas de archivos en red (NFS, SMB) ni carpetas sincronizadas entre equipos (iCloud Drive, Dropbox, OneDrive) con acceso a la vez. Tampoco para contenedores distintos que comparten el archivo por un volumen: cada uno ve sus propios PID y daría por abandonado el bloqueo vivo del otro.
-- **Sistema de archivos local con enlaces duros** (APFS, HFS+, ext4, XFS, Btrfs, NTFS). En exFAT o FAT falla con un error claro.
-- **Un bloqueo huérfano cuyo PID ya usa otro programa** no se retira solo; el mensaje de error dice cómo salir.
-- **Un corte de luz** puede perder la última escritura, pero el archivo queda entero: la versión anterior o la nueva.
-- **Sin conversión entre versiones.** El archivo lleva un número de versión; uno guardado por otra versión de Mnemia se rechaza con un mensaje claro y no se toca. Para empezar de cero, muévelo.
+## Use your own storage
+
+The tools only touch data through the `Store` interface. The package includes
+`jsonFileStore` and `memoryStore`. To use a database, implement `Store` and pass it
+in:
+
+```ts
+import { createMcpFetchHandler, createMnemiaServer, memoryStore, type Store } from "@mnemia/mcp-server";
+
+const store: Store = memoryStore(); // or your own implementation
+
+// An McpServer from the official SDK: connect it to any transport.
+const server = createMnemiaServer(store);
+
+// Or a fetch handler (Request => Response) for Streamable HTTP.
+const fetch = createMcpFetchHandler({ store, token: "a-long-random-token" });
+```
+
+Each method's contract is documented in
+[`store.ts`](https://github.com/vayllon301/mnemia-oss/blob/main/packages/mcp-server/src/store.ts).
+`addIdeas`, `updateIdeas` and `review` must be atomic.
+
+## How reviews are accepted
+
+- Only active ideas accept reviews from `record_review`, which dates them with the
+  server's clock. A restored idea goes back to where it was (inbox or active).
+- `Store.review` also takes reviews with an earlier date, for example made offline. An
+  idea that was archived from active accepts those dated before it was archived; one
+  archived from the inbox accepts none.
+- A deleted idea accepts no new reviews. The ones already saved still count towards
+  the streak and totals.
+- Repeating a review with the same `reviewId`, idea, grade and card (or form, if there
+  was no card) saves nothing and returns `duplicate: true` with the original
+  `reviewedAt`, even if the idea was deleted afterwards. Reusing a `reviewId` with any
+  of those changed fails.
+
+## The data file
+
+Several processes on the same machine (for example, two MCP clients) can share the
+data file. Each write takes a lock (`<file>.lock`), reads the file again, writes a
+temporary file, checks that it still owns the lock and renames the file into place.
+
+- While a live process holds the lock, others wait up to 5 seconds and then fail with a
+  message that names the lock file and its PID. Locks left by dead processes are
+  cleaned up automatically.
+- If a lock gets stuck (for example, another program now has that PID), stop the
+  Mnemia servers that use the file and delete `<file>.lock`.
+
+Limits:
+
+- **One machine only.** Don't share the file over NFS or SMB, synced folders (iCloud
+  Drive, Dropbox, OneDrive) or a volume mounted in several containers.
+- **The file system needs hard links** (APFS, HFS+, ext4, XFS, Btrfs, NTFS). On exFAT
+  or FAT it fails with a clear error.
+- **A power cut** can lose the last write, but the file stays whole.
+- **No migration between data versions yet.** A file saved by an incompatible version
+  is rejected and left untouched. To start over, move it away.
+
+## License
+
+AGPL-3.0-only. Copyright (C) 2026 Víctor Fernández Ayllón. If you modify the server
+and let others use it over a network, you must offer them the source of your version.
+
+The source of each published version is the tag `v<version>` in
+[mnemia-oss](https://github.com/vayllon301/mnemia-oss/tags), under `packages/mcp-server`.

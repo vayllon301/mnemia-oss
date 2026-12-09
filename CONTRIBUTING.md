@@ -1,11 +1,22 @@
-# Contribuir
+# Contributing
 
-Gracias por querer ayudar.
+Thanks for helping. Issues and pull requests are welcome in English or Spanish.
 
-- Este repositorio es un espejo de la carpeta `oss/` del monorepo de Mnemia y
-  se reescribe en cada publicación. Abre aquí issues y PRs; quien mantiene el
-  proyecto aplica los cambios aceptados en el monorepo y aparecen aquí con tu
-  autoría.
-- Antes de enviar código: `pnpm build && pnpm typecheck && pnpm test`.
-- Las contribuciones a `@mnemia/mcp-server` requerirán firmar un CLA
-  (pendiente de redactar).
+- **How merging works.** This repository is published from a larger one, and
+  `main` here is overwritten from there. Open your pull request here as usual.
+  When it is accepted, the maintainer applies it upstream and it appears here
+  with you as the author, so the pull request is closed rather than merged.
+- **Before you submit.** Run `pnpm build && pnpm typecheck && pnpm test`.
+- **Licenses.** Contributions to `packages/mcp-server` need the [CLA](CLA.md):
+  you accept it with one sentence in your first pull request. Everything else is
+  accepted under the MIT license. See [LICENSING.md](LICENSING.md).
+- **Scheduling changes.** FSRS stays unmodified: the learning layer decides what
+  to ask and how, never the intervals. If a rule is a hypothesis without data
+  behind it, say so in the code.
+
+## Releases
+
+The three packages share one version, which is also `SERVER_VERSION` in
+`packages/mcp-server/src/server.ts`. Pushing the tag `v<version>` to this
+repository runs `.github/workflows/release.yml`, which tests the packages and
+publishes them to npm.

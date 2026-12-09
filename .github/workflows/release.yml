@@ -1,0 +1,59 @@
+# Publishes the three packages to npm when a v<version> tag is pushed to
+# mnemia-oss. It uses npm trusted publishing (OIDC): there is no npm token.
+# Each package must trust this repository and this file name on npmjs.com.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Check that the tag is the version of every package
+        run: |
+          for p in format scheduler mcp-server; do
+            v="v$(node -p "require('./packages/$p/package.json').version")"
+            if [ "$v" != "$GITHUB_REF_NAME" ]; then echo "$p is $v, the tag is $GITHUB_REF_NAME"; exit 1; fi
+          done
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm turbo run build typecheck test
+      - run: pnpm pack:all
+      - run: pnpm smoke
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages
+          path: artifacts/*.tgz
+          if-no-files-found: error
+
+  # Separate job: the permission to publish never reaches dependency code.
+  publish:
+    needs: pack
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: packages
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - name: Publish, dependencies first
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          for p in format scheduler mcp-server; do
+            # Skips what is already there, so a failed release can be run again.
+            if npm view "@mnemia/$p@$version" version 2>/dev/null | grep -q .; then
+              echo "@mnemia/$p@$version is already published"
+            else
+              npm publish "./mnemia-$p-$version.tgz" --access public
+            fi
+          done

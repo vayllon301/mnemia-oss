@@ -1,23 +1,48 @@
 {
   "name": "@mnemia/mcp-server",
-  "version": "0.1.0",
-  "description": "Servidor MCP autoalojable de Mnemia: crea y repasa tarjetas desde Claude, ChatGPT o Gemini",
+  "version": "0.6.0",
+  "description": "Self-hosted MCP server for spaced repetition: your AI proposes ideas worth remembering, you accept them and review them in the chat",
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "spaced-repetition",
+    "fsrs",
+    "flashcards",
+    "claude",
+    "chatgpt",
+    "gemini"
+  ],
   "license": "AGPL-3.0-only",
+  "author": "Víctor Fernández Ayllón",
+  "homepage": "https://github.com/vayllon301/mnemia-oss/tree/main/packages/mcp-server#readme",
+  "bugs": "https://github.com/vayllon301/mnemia-oss/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vayllon301/mnemia-oss.git",
+    "directory": "packages/mcp-server"
+  },
   "type": "module",
   "bin": {
-    "mnemia-mcp": "./dist/cli.js"
+    "mnemia-mcp": "dist/cli.js"
   },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "default": "./dist/index.js"
     }
   },
   "files": [
     "dist"
   ],
+  "engines": {
+    "node": ">=22.13"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "build": "tsup src/index.ts src/cli.ts --format esm --dts --clean",
     "dev": "tsup src/index.ts src/cli.ts --format esm --watch",
@@ -27,8 +52,8 @@
   },
   "dependencies": {
     "@hono/node-server": "^2.1.0",
-    "@mnemia/format": "workspace:*",
-    "@mnemia/scheduler": "workspace:*",
+    "@mnemia/format": "workspace:^",
+    "@mnemia/scheduler": "workspace:^",
     "@modelcontextprotocol/sdk": "^1.32.0",
     "hono": "^4.13.0",
     "zod": "^4.1.0"

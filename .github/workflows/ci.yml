@@ -17,3 +17,5 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm turbo run build typecheck test
+      - run: pnpm pack:all
+      - run: pnpm smoke

@@ -40,7 +40,11 @@ una, y el planificador decide cuándo repasarlas.
 - `@mnemia/format` y `@mnemia/scheduler` (MIT) no dependen de
   `@mnemia/mcp-server` (AGPL-3.0-only). Ver LICENSING.md.
 - El servidor MCP usa stdout para el protocolo: logs con `console.error`.
-- Textos de cara al usuario en español.
+- Textos de cara al usuario en español. La documentación pública (README,
+  LICENSING, CONTRIBUTING, CLA) va en inglés; `README.es.md` es la versión en
+  español del README de la raíz y se actualiza con él.
+- Los tres paquetes comparten versión, que es también `SERVER_VERSION`. Los
+  ejemplos de sus README se ejecutan en la CI (`pnpm pack:all && pnpm smoke`).
 
 ## Comandos
 

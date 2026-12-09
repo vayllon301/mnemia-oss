@@ -1,0 +1,56 @@
+# `@mnemia/format`
+
+The open format of [Mnemia](https://github.com/vayllon301/mnemia-oss): Zod
+schemas and TypeScript types for spaced-repetition ideas, and a portable file to
+share them.
+
+```bash
+npm install @mnemia/format
+```
+
+ESM, with types included. It has no Node-specific code, so it also runs in the browser.
+
+## Model
+
+- **`Notebook`**: a person's private container of ideas.
+- **`Idea`**: one thing to remember, with a `rubric` (the key points of a correct
+  answer), `topics`, `links` to other ideas and one or more cards.
+- **`Card`**: one way to ask about an idea. Its `form` is `recall`, `explain`,
+  `apply`, `connect` or `tell`.
+- **`Review`**: one answer, with a `grade` (`again`, `hard`, `good`, `easy`).
+- **`CollectionFile`**: a set of ideas to share, without anyone's progress.
+
+## Example
+
+```ts
+import { createCollectionFile, Idea, parseCollectionFile } from "@mnemia/format";
+
+const idea = Idea.parse({
+  id: "atp",
+  notebookId: "biology",
+  title: "Mitochondria produce ATP",
+  rubric: ["They produce ATP", "Through cellular respiration"],
+  topics: ["cell"],
+  cards: [{ id: "atp-1", form: "recall", prompt: "What do mitochondria produce?", answer: "ATP" }],
+  createdAt: "2026-01-01T09:00:00Z",
+});
+
+const file = createCollectionFile(
+  { id: "cells", title: "Cells", language: "en", license: "CC-BY-4.0", version: 1, createdAt: "2026-01-01T09:00:00Z" },
+  [idea],
+);
+
+// Throws a ZodError if the file is not valid.
+const { ideas } = parseCollectionFile(JSON.parse(JSON.stringify(file)));
+console.log(ideas[0]?.title);
+```
+
+`language` defaults to `"es"`, so set it if your content is in another language.
+Mnemia's own validation messages are in Spanish; the rest are Zod's defaults.
+
+A collection file carries `format: "mnemia.collection"` and a `version`
+(`FORMAT_VERSION`). Files with a different version are rejected.
+
+## License
+
+MIT

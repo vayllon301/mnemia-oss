@@ -1,64 +1,79 @@
 # Mnemia OSS
 
-Núcleo abierto de Mnemia:
-repetición espaciada conectada a tu IA por MCP.
+English · [Español](README.es.md)
 
-| Paquete | Qué es | Licencia |
+The open core of Mnemia: spaced repetition connected to your AI over MCP. Your
+assistant proposes the ideas worth remembering from a conversation, you accept
+or discard each one, and [FSRS](https://github.com/open-spaced-repetition/ts-fsrs)
+decides when you review them.
+
+| Package | What it is | License |
 | --- | --- | --- |
-| [`@mnemia/format`](packages/format) | Formato abierto: cuadernos, ideas, tarjetas y colecciones (esquemas Zod, `mnemia.collection`) | MIT |
-| [`@mnemia/scheduler`](packages/scheduler) | FSRS (ts-fsrs) por idea + capa *Make It Stick*: intercalado, formas, calibración, cola de sesión y racha | MIT |
-| [`@mnemia/mcp-server`](packages/mcp-server) | Servidor MCP autoalojable para Claude, ChatGPT y Gemini | AGPL-3.0-only |
+| [`@mnemia/mcp-server`](packages/mcp-server) | Self-hosted MCP server for Claude, ChatGPT, Gemini and other MCP clients | AGPL-3.0-only |
+| [`@mnemia/scheduler`](packages/scheduler) | FSRS per idea, plus session planning: interleaving, in-session relearning, retention, calibration and streaks | MIT |
+| [`@mnemia/format`](packages/format) | Open format: Zod schemas for notebooks, ideas, cards and portable collections | MIT |
 
-Detalles en [LICENSING.md](LICENSING.md).
+## Try the MCP server
 
-## Empezar
-
-Requisitos: Node 22.13+ y pnpm 10 (`corepack enable`).
+You need Node 22.13 or later. With Claude Code:
 
 ```bash
-pnpm install
-pnpm build
-pnpm test
+claude mcp add mnemia -- npx -y @mnemia/mcp-server
 ```
 
-## Usar el servidor MCP con Claude Desktop
-
-```bash
-pnpm --filter @mnemia/mcp-server build
-```
-
-Añade a `claude_desktop_config.json`:
+With Claude Desktop, add this to `claude_desktop_config.json`:
 
 ```json
 {
   "mcpServers": {
     "mnemia": {
-      "command": "node",
-      "args": ["/ruta/a/mnemia-oss/packages/mcp-server/dist/cli.js"]
+      "command": "npx",
+      "args": ["-y", "@mnemia/mcp-server"]
     }
   }
 }
 ```
 
-Los datos se guardan en `~/.mnemia/store.json` (cámbialo con `MNEMIA_DATA_FILE`).
+Then ask your assistant to save what you just learned to Mnemia, and accept the
+ideas you want to keep. They can be reviewed from the next day: until then, a new
+install has nothing to review, and the session says when the first accepted idea
+is due.
 
-Con `--http` sirve MCP por Streamable HTTP en `http://127.0.0.1:3333/mcp`.
+The server's tool descriptions and messages are in Spanish for now. Assistants
+can use them in any language, and your ideas can be in any language.
 
-## Modelo
+## Build on it
 
-Un **cuaderno** contiene **ideas**. Cada idea tiene una rúbrica (los puntos
-clave de una respuesta correcta), temas, enlaces a otras ideas (prerrequisito,
-contraste, relacionada) y una o más **tarjetas**, cada una en una forma
-(recordar, explicar, aplicar, conectar, contar). Se programa la idea, no la
-tarjeta: el progreso es uno por idea, se pregunte como se pregunte. Una
-**colección** es un archivo con ideas para compartir, sin progreso.
+```bash
+npm install @mnemia/scheduler @mnemia/format
+```
 
-Herramientas MCP: `create_notebook`, `list_notebooks`, `list_ideas`,
-`add_ideas`, `get_ideas`, `update_idea`, `add_cards`, `link_ideas`,
-`unlink_ideas`, `get_review_session`, `record_review` y `get_stats`.
+The [scheduler README](packages/scheduler#readme) has a complete example. To
+run the MCP tools on your own database, implement the
+[`Store` interface](packages/mcp-server#use-your-own-storage).
 
-## Contribuir
+## Model
 
-Este repositorio se genera automáticamente desde el monorepo de Mnemia. Las
-issues y PRs son bienvenidas aquí; los cambios aceptados se llevan al monorepo
-y vuelven publicados. Ver [CONTRIBUTING.md](CONTRIBUTING.md).
+A **notebook** holds **ideas**. Each idea has a rubric (the key points of a
+correct answer), topics, links to other ideas (prerequisite, contrast, related)
+and one or more **cards**, each in a form (recall, explain, apply, connect,
+tell). The idea is scheduled, not the card: progress is tracked once per idea,
+however it is asked. A **collection** is a file of ideas to share, without
+progress.
+
+## Develop
+
+```bash
+corepack enable   # pnpm 10
+pnpm install
+pnpm build
+pnpm test
+```
+
+Issues and pull requests are welcome, in English or Spanish. See
+[CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License
+
+`format` and `scheduler` are MIT. `mcp-server` is AGPL-3.0-only. See
+[LICENSING.md](LICENSING.md).

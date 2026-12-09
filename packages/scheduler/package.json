@@ -1,22 +1,50 @@
 {
   "name": "@mnemia/scheduler",
-  "version": "0.1.0",
-  "description": "Motor de planificación de Mnemia: FSRS más una capa basada en Make It Stick",
+  "version": "0.6.0",
+  "description": "FSRS spaced-repetition scheduling per idea, with session planning, topic interleaving, in-session relearning, retention and calibration",
+  "keywords": [
+    "spaced-repetition",
+    "fsrs",
+    "scheduler",
+    "flashcards",
+    "learning",
+    "interleaving"
+  ],
   "license": "MIT",
+  "author": "Víctor Fernández Ayllón",
+  "homepage": "https://github.com/vayllon301/mnemia-oss/tree/main/packages/scheduler#readme",
+  "bugs": "https://github.com/vayllon301/mnemia-oss/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vayllon301/mnemia-oss.git",
+    "directory": "packages/scheduler"
+  },
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
-    ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" }
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
   },
-  "files": ["dist"],
+  "sideEffects": false,
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22.13"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "build": "tsup src/index.ts --format esm --dts --clean",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
   "dependencies": {
-    "@mnemia/format": "workspace:*",
+    "@mnemia/format": "workspace:^",
     "ts-fsrs": "^5.4.2"
   }
 }

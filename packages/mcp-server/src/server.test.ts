@@ -67,7 +67,8 @@ async function seeded(timeZone: string | null = "Europe/Madrid") {
 describe("servidor MCP", () => {
   it("expone las herramientas, la versión actualizada, confirmación al archivar y anotaciones en las nuevas", async () => {
     const { client } = await connect();
-    expect(SERVER_VERSION).not.toBe("0.2.0");
+    const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+    expect(SERVER_VERSION).toBe(manifest.version);
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual([
       "accept_ideas",
@@ -137,7 +138,9 @@ describe("servidor MCP", () => {
 
     // Mientras están en bandeja no entran en sesión ni aceptan repasos.
     expect((await tool("list_notebooks")).data).toEqual([{ id: notebook.id, title: "Biología", ideas: 0, due: 0, new: 0, inbox: 2 }]);
-    expect((await tool("get_review_session")).data.items).toEqual([]);
+    const beforeAccepting = (await tool("get_review_session")).data;
+    expect(beforeAccepting.items).toEqual([]);
+    expect(beforeAccepting.empty).toEqual({ scheduled: 0, nextDue: null, inbox: 2 });
     expect((await tool("record_review", { ideaId: added.ids[0], form: "recall", grade: "good" })).isError).toBe(true);
 
     const inbox = (await tool("list_inbox")).data;
@@ -154,7 +157,9 @@ describe("servidor MCP", () => {
     });
     // El mismo día (22:59 UTC = 23:59 Madrid), la aceptada todavía no entra en sesión ni admite record_review.
     clock = new Date("2026-12-07T22:59:00.000Z");
-    expect((await tool("get_review_session")).data.items).toEqual([]);
+    const sameDay = (await tool("get_review_session")).data;
+    expect(sameDay.items).toEqual([]);
+    expect(sameDay.empty).toEqual({ scheduled: 1, nextDue: "2026-12-07T23:00:00.000Z", inbox: 0 });
     expect((await tool("list_notebooks")).data).toEqual([{ id: notebook.id, title: "Biología", ideas: 1, due: 0, new: 0, inbox: 0 }]);
     const tooEarly = await tool("record_review", { ideaId: added.ids[0], form: "recall", grade: "good" });
     expect(tooEarly.isError).toBe(true);
@@ -1582,7 +1587,8 @@ describe("servidor MCP", () => {
         expect(lock.pid).toBe(holder.pid);
         const contenderRes = await waitOutput(runChild(contenderScript, [file]));
         expect(contenderRes.code).toBe(2);
-        expect(contenderRes.stderr).toBe(
+        // `toContain`: las primeras versiones de Node 22 avisan antes de que ejecutan TypeScript.
+        expect(contenderRes.stderr).toContain(
           `No se pudo obtener el bloqueo ${file}.lock en 180 ms: lo tiene el proceso con PID ${holder.pid}, que sigue vivo. ` +
             `Si no hay ningún servidor de Mnemia escribiendo (o ese PID es ya de otro programa), para los servidores de Mnemia que usen ${file} y borra ${file}.lock.`,
         );

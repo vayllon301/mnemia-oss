@@ -1,7 +1,7 @@
 {
   "name": "mnemia-oss",
   "private": true,
-  "description": "Núcleo abierto de Mnemia: formato de mazos, planificador FSRS + Make It Stick y servidor MCP autoalojable",
+  "description": "Open core of Mnemia: idea format, FSRS scheduler and self-hosted MCP server",
   "packageManager": "pnpm@10.28.0",
   "engines": {
     "node": ">=22.13"
@@ -9,7 +9,9 @@
   "scripts": {
     "build": "turbo run build",
     "test": "turbo run test",
-    "typecheck": "turbo run typecheck"
+    "typecheck": "turbo run typecheck",
+    "pack:all": "turbo run build && pnpm -r --filter \"./packages/*\" exec pnpm pack --pack-destination \"$PWD/artifacts\"",
+    "smoke": "node scripts/smoke.mjs artifacts"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

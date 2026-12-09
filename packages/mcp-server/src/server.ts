@@ -39,7 +39,8 @@ import { FORMS_NEEDING_ANSWER, proposalWarnings } from "./proposal.js";
 import { matchesExpectedUpdatedAt, nextUpdatedAt, type Store, type StoredIdea, type StoreReviewInput } from "./store.js";
 
 export const SERVER_NAME = "mnemia";
-export const SERVER_VERSION = "0.5.0";
+/** La misma versión que `package.json` (lo comprueba una prueba). */
+export const SERVER_VERSION = "0.6.0";
 
 const json = (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] });
 const fail = (message: string) => ({ content: [{ type: "text" as const, text: message }], isError: true });
@@ -158,6 +159,16 @@ const CardEditInput = z.union(
       'Tarjeta no válida: o solo su "id" para dejarla como está, o un "prompt" con texto, su forma en "form" y, si es "recall" o "apply", su respuesta en "answer"',
   },
 );
+
+/** Por qué una sesión sale vacía: lo que espera su fecha y lo que sigue sin aceptar. */
+function whyEmpty(ideas: readonly StoredIdea[]) {
+  const dues = ideas.filter((i) => i.status === "active").map((i) => new Date(i.state.due).getTime());
+  return {
+    scheduled: dues.length,
+    nextDue: dues.length ? new Date(dues.reduce((a, b) => Math.min(a, b))).toISOString() : null,
+    inbox: ideas.filter((i) => i.status === "inbox").length,
+  };
+}
 
 /** Texto con el que una herramienta devuelve los avisos de una propuesta sin guardarla. */
 const warningsFailure = (tool: string, warnings: readonly string[]) =>
@@ -1034,7 +1045,9 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         "Sigue el `feedback` de record_review (repetir lo fallado, mostrar la explicación o preguntar el porqué). " +
         "Ritmo `light`: recordar, respuesta mental y pocos minutos (tope: el menor entre `limit` y `sessionSize` de los ajustes). " +
         "Ritmo `deep`: cambia la forma de preguntar y pide una respuesta escrita (50 ideas por defecto, 100 como máximo); " +
-        "puedes crear tú una pregunta nueva sobre la idea y comparar la respuesta con su rúbrica.",
+        "puedes crear tú una pregunta nueva sobre la idea y comparar la respuesta con su rúbrica. " +
+        "Si no toca nada, `items` viene vacío y `empty` dice por qué: ideas activas que esperan su fecha (`scheduled`), " +
+        "cuándo toca la primera (`nextDue`) e ideas sin aceptar en la bandeja (`inbox`). Cuéntaselo a la persona.",
       inputSchema: {
         notebookId: Id.optional(),
         limit: z.number().int().min(1).max(100).optional(),
@@ -1084,6 +1097,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         items,
         ...(bridge ? { bridge } : {}),
         queue: createQueue(planned.items.map((s) => s.entry.idea.id)),
+        ...(items.length === 0 ? { empty: whyEmpty(ideas) } : {}),
       });
     },
   );
