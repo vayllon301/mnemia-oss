@@ -41,6 +41,7 @@ export {
 } from "./store.js";
 export {
   createMcpFetchHandler,
+  exceedsJsonValues,
   handleMcpRequest,
   isLoopback,
   loopbackHosts,

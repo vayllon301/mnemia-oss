@@ -10,6 +10,56 @@ const jsonRpcError = (status: number, message: string, headers: Record<string, s
     headers: { "content-type": "application/json", ...headers },
   });
 
+/** Tope del cuerpo de una petición MCP: el mismo que aplica el SDK. */
+export const MAX_MCP_BODY_BYTES = 4 * 1024 * 1024;
+/**
+ * Tope de valores JSON en una petición MCP entera, cuente una llamada o un lote de ellas. Cada
+ * elemento que no encaja con el esquema de una herramienta genera varios fallos de validación de
+ * cientos de bytes, y un lote los suma todos: sin tope, unos cientos de KB bastan para agotar la
+ * memoria. La llamada legítima más grande (una cola de repaso con miles de ids) queda por debajo.
+ */
+export const MAX_MCP_BODY_VALUES = 20_000;
+
+/**
+ * Indica si un texto JSON tiene más de `limit` valores, sin decodificarlo: cuenta las comas y las
+ * aperturas de lista y de objeto que quedan fuera de los textos, que son (más uno, por el valor
+ * raíz) una cota superior del número de valores. Sirve para rechazar un cuerpo antes de que decodificarlo ocupe decenas de
+ * veces su tamaño (10 MiB de `{}` son más de 200 MB una vez decodificados).
+ */
+export function exceedsJsonValues(text: string, limit: number): boolean {
+  let count = 0;
+  let inString = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i);
+    if (inString) {
+      if (ch === 92) i++;
+      else if (ch === 34) inString = false;
+    } else if (ch === 34) inString = true;
+    else if ((ch === 44 || ch === 91 || ch === 123) && ++count > limit) return true;
+  }
+  return false;
+}
+
+/** Lee el cuerpo como texto; `undefined` si pasa de `maxBytes` (deja de leer al pasarse). */
+async function readText(request: Request, maxBytes: number): Promise<string | undefined> {
+  if (Number(request.headers.get("content-length")) > maxBytes) return undefined;
+  if (!request.body) return "";
+  const reader = request.body.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return text + decoder.decode();
+    size += value.byteLength;
+    if (size > maxBytes) {
+      await reader.cancel();
+      return undefined;
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+}
+
 /**
  * Atiende una petición MCP (Streamable HTTP) sin sesiones: cada POST crea un
  * servidor y un transporte nuevos sobre `store`. Así funciona igual en un
@@ -24,6 +74,10 @@ export async function handleMcpRequest(
 ): Promise<Response> {
   // Sin sesiones no hay flujo de avisos que abrir con GET ni sesión que cerrar con DELETE.
   if (request.method !== "POST") return jsonRpcError(405, "Método no permitido", { allow: "POST" });
+  const text = await readText(request, MAX_MCP_BODY_BYTES);
+  if (text === undefined) return jsonRpcError(413, "El cuerpo de la petición supera el tamaño máximo");
+  if (exceedsJsonValues(text, MAX_MCP_BODY_VALUES)) return jsonRpcError(400, "La petición tiene demasiados elementos");
+  const checked = new Request(request.url, { method: "POST", headers: request.headers, body: text });
   const server = createMnemiaServer(store, options);
   const transport = new WebStandardStreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
@@ -31,7 +85,7 @@ export async function handleMcpRequest(
   });
   await server.connect(transport);
   try {
-    return await transport.handleRequest(request);
+    return await transport.handleRequest(checked);
   } finally {
     await server.close();
   }
