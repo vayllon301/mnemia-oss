@@ -29,8 +29,22 @@ export interface ProposedIdea {
   cards: readonly ProposedCard[];
 }
 
-// Solo verbos que piden una lista, en español y en inglés. Lista cerrada a propósito: ante la duda, no avisa.
-const ENUMERATION_OPENER = /^[\s¿¡"'«(]*(enumera|lista|nombra|cita|menciona|list|name|enumerate)\b/i;
+// Lista cerrada a propósito, en español y en inglés: ante la duda, no avisa.
+const START = String.raw`^[\s¿¡"'«(]*`;
+const QUANTITY = String.raw`(?:dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|two|three|four|five|six|seven|eight|nine|ten|\d+)`;
+/** «Enumera…» siempre pide una lista. */
+const ALWAYS_ENUMERATES = new RegExp(String.raw`${START}(?:enumera|enumerate)\b`, "i");
+/** «Lista los…» la pide si sigue un determinante («Lista enlazada: …» no es una orden). */
+const LIST_VERB = new RegExp(String.raw`${START}(?:lista|list)\s+(?:los|las|todos|todas|the|all|${QUANTITY})\b`, "i");
+/** «Nombra…» o «¿Cuáles son…?» valen para una sola cosa: solo cuentan si la pregunta dice cuántas. */
+const MAYBE_ENUMERATES = new RegExp(String.raw`${START}(?:nombra|cita|menciona|cu[aá]les\s+son|name|what\s+are|which\s+are)\b`, "i");
+const HAS_QUANTITY = new RegExp(String.raw`(?<![\p{L}\p{N}])${QUANTITY}(?![\p{L}\p{N}])`, "iu");
+
+export function asksForList(prompt: string): boolean {
+  return (
+    ALWAYS_ENUMERATES.test(prompt) || LIST_VERB.test(prompt) || (MAYBE_ENUMERATES.test(prompt) && HAS_QUANTITY.test(prompt))
+  );
+}
 
 export function proposalWarnings(ideas: readonly ProposedIdea[]): string[] {
   const warnings: string[] = [];
@@ -62,7 +76,7 @@ export function proposalWarnings(ideas: readonly ProposedIdea[]): string[] {
     }
     idea.cards.forEach((card, cardIndex) => {
       const card_ = `${where}, tarjeta ${cardIndex + 1}`;
-      if (ENUMERATION_OPENER.test(card.prompt)) {
+      if (asksForList(card.prompt)) {
         warnings.push(
           `${card_}: la pregunta pide enumerar («${card.prompt}»). Una lista no se puede calificar con una sola nota: ` +
             "pregunta por un elemento, por el criterio que los ordena o por un caso concreto.",

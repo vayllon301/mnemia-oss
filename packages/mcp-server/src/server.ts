@@ -74,7 +74,7 @@ Cada tarjeta ("cards")
 - La pregunta se entiende sola, sin la conversación delante, tiene una única respuesta correcta y no la deja
   ver en el enunciado. Mejor un caso o un porqué que «define X».
 - "answer": la respuesta a ESA pregunta, en una o dos frases. Es obligatoria en "recall" y "apply"; en las
-  demás formas, si falta, vale la rúbrica. Todo lo que pide la pregunta está en la respuesta, y la respuesta no
+  demás formas, ponla si la rúbrica no contesta a esa pregunta. Todo lo que pide la pregunta está en la respuesta, y la respuesta no
   trae nada que la pregunta no pida.
 
 Ejemplo
@@ -93,7 +93,7 @@ Muestra las ideas a la persona antes de guardarlas con add_ideas. add_ideas revi
 avisos no ha guardado nada; corrige lo que señalan y vuelve a llamar. Las ideas entran en la bandeja para que
 la persona las acepte (accept_ideas) o las archive (archive_ideas), y su primer repaso empieza al día siguiente.
 Después enlázalas con link_ideas solo cuando una haga falta para entender otra ("prerequisite") o cuando dos se
-confundan ("contrast"); "related" con moderación, y un solo tipo por pareja de ideas.`;
+confundan ("contrast"); "related" con moderación. Una pareja es contraste o relacionada, no las dos.`;
 
 /** Lo que la IA lee al conectarse, antes de ver ninguna herramienta. */
 export const SERVER_INSTRUCTIONS = `Mnemia guarda las ideas que la persona quiere recordar y se las pregunta con repetición espaciada.
@@ -110,22 +110,24 @@ export interface MnemiaServerOptions {
 }
 
 // Mismas reglas que el formato: lo que entra por aquí tiene que poder exportarse después.
-const CardInput = Card.pick({ prompt: true })
-  .extend({
-    form: Form.default("recall"),
-    answer: Card.shape.answer.describe(
-      'Respuesta a esta pregunta, en una o dos frases. Obligatoria en "recall" y "apply"; en las demás formas, si falta, vale la rúbrica de la idea',
-    ),
-  })
-  .superRefine((card, ctx) => {
-    if (card.answer === undefined && FORMS_NEEDING_ANSWER.includes(card.form)) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["answer"],
-        message: `Una tarjeta de forma "${card.form}" lleva su respuesta en "answer": la rúbrica de la idea no contesta a esta pregunta`,
-      });
-    }
-  });
+// Una unión, y no una comprobación aparte, para que el esquema que ve la IA diga cuándo hace falta `answer`.
+const ANSWER_HELP = "Respuesta a esta pregunta, en una o dos frases";
+const CardInput = z.union(
+  [
+    Card.pick({ prompt: true }).extend({
+      form: Form.extract(FORMS_NEEDING_ANSWER).default("recall"),
+      answer: Card.shape.answer.unwrap().describe(`${ANSWER_HELP}. Obligatoria en esta forma`),
+    }),
+    Card.pick({ prompt: true }).extend({
+      form: Form.exclude(FORMS_NEEDING_ANSWER),
+      answer: Card.shape.answer.describe(`${ANSWER_HELP}. Ponla si la rúbrica de la idea no contesta a esta pregunta`),
+    }),
+  ],
+  {
+    error:
+      'Tarjeta no válida: lleva un "prompt" con texto, una forma conocida y, si es "recall" (la forma por defecto) o "apply", su respuesta en "answer"',
+  },
+);
 
 const FailureCount = z.number().int().nonnegative();
 
@@ -708,13 +710,16 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
           });
         };
         const hasEither = (a: string, type: LinkType, b: string) => has(a, type, b) || has(b, type, a);
+        const pair = (a: string, b: string) => (a < b ? `${a}\n${b}` : `${b}\n${a}`);
+        // Contraste ya dice que dos ideas tienen que ver: una pareja no lleva además «relacionada»,
+        // venga el contraste de antes o de esta misma llamada, en el orden que sea.
+        const contrasted = new Set(links.filter((l) => l.type === "contrast").map((l) => pair(l.from, l.to)));
         let linked = 0;
         for (const { from, to, type } of links) {
           if (type === "prerequisite" && has(to, type, from)) {
             return { save: new Map(), result: { error: `${from} ya es prerrequisito de ${to}: no puede serlo también al revés.` } };
           }
-          // Contraste ya dice que dos ideas tienen que ver: una pareja no lleva además «relacionada».
-          if (type === "related" && hasEither(from, "contrast", to)) continue;
+          if (type === "related" && (contrasted.has(pair(from, to)) || hasEither(from, "contrast", to))) continue;
           const existed = has(from, type, to) || (type !== "prerequisite" && has(to, type, from));
           if (type === "contrast") {
             remove(from, "related", to);

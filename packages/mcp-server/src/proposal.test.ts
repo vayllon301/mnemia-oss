@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { MAX_ANSWER_LENGTH, MAX_IDEAS_PER_PROPOSAL, proposalWarnings, type ProposedIdea } from "./proposal.js";
+import { asksForList, MAX_ANSWER_LENGTH, MAX_IDEAS_PER_PROPOSAL, proposalWarnings, type ProposedIdea } from "./proposal.js";
 import { createMnemiaServer, SERVER_INSTRUCTIONS } from "./server.js";
 import { memoryStore } from "./store.js";
 
@@ -61,7 +61,50 @@ describe("avisos de una propuesta", () => {
   });
 });
 
+describe("preguntas que piden una lista", () => {
+  it.each([
+    "List the addressing modes.",
+    "List four static ways of handling branch hazards.",
+    "Enumera los tipos de riesgo.",
+    "¿Enumera y define los tipos de riesgo?",
+    "Lista los modos de direccionamiento.",
+    "Name the four classes of ISA by operand storage.",
+    "Name and define the three classes of pipeline hazards.",
+    "¿Cuáles son los tres tipos de riesgo?",
+    "What are the 3 Cs of cache misses?",
+    "Nombra dos ventajas de los registros.",
+  ])("avisa: %s", (prompt) => expect(asksForList(prompt)).toBe(true));
+
+  it.each([
+    "Name the capital of France.",
+    "Nombra el orgánulo que hace la fotosíntesis.",
+    "¿Cuáles son las consecuencias de un fallo de caché?",
+    "What are precise exceptions?",
+    "Lista enlazada: ¿cuánto cuesta insertar al principio?",
+    "List comprehension: what does it return?",
+    "¿Qué lista usa el planificador?",
+    "Namespaces: ¿para qué sirven?",
+    "¿Cuántos ciclos cuesta un salto tomado que se resuelve en EX?",
+  ])("no avisa: %s", (prompt) => expect(asksForList(prompt)).toBe(false));
+});
+
 describe("add_ideas revisa la propuesta", () => {
+  it("el esquema publicado dice que recordar y aplicar llevan respuesta", async () => {
+    const { client } = await connect();
+    const { tools } = await client.listTools();
+    for (const name of ["add_ideas", "add_cards"]) {
+      const schema = tools.find((t) => t.name === name)!.inputSchema as any;
+      const cards = name === "add_ideas" ? schema.properties.ideas.items.properties.cards : schema.properties.cards;
+      const [needs, free] = cards.items.anyOf;
+      expect(needs.required).toEqual(expect.arrayContaining(["prompt", "answer"]));
+      expect(needs.required).not.toContain("form");
+      expect(needs.properties.form).toMatchObject({ enum: ["recall", "apply"], default: "recall" });
+      expect(free.required).toEqual(expect.arrayContaining(["prompt", "form"]));
+      expect(free.required).not.toContain("answer");
+      expect(free.properties.form.enum).toEqual(["explain", "connect", "tell"]);
+    }
+  });
+
   it("da instrucciones al conectarse", async () => {
     const { client } = await connect();
     expect(client.getInstructions()).toBe(SERVER_INSTRUCTIONS);
@@ -118,8 +161,26 @@ describe("link_ideas: una pareja es contraste o relacionada, no las dos", () => 
       ],
     });
     expect(both.data).toEqual({ linked: 1, alreadyLinked: 1 });
+    expect(await links(a)).toEqual([{ type: "contrast", ideaId: b }]);
     expect((await tool("link_ideas", { links: [{ from: a, to: b, type: "related" }] })).data).toEqual({ linked: 0, alreadyLinked: 1 });
     expect(await links(a)).toEqual([{ type: "contrast", ideaId: b }]);
+    expect(await links(b)).toEqual([{ type: "contrast", ideaId: a }]);
+  });
+
+  it("cuenta igual si en la misma llamada relacionada va antes que contraste, y no toca los prerrequisitos", async () => {
+    const { tool, a, b, links } = await pair();
+    const both = await tool("link_ideas", {
+      links: [
+        { from: a, to: b, type: "related" },
+        { from: b, to: a, type: "contrast" },
+        { from: a, to: b, type: "prerequisite" },
+      ],
+    });
+    expect(both.data).toEqual({ linked: 2, alreadyLinked: 1 });
+    expect(await links(a)).toEqual([
+      { type: "contrast", ideaId: b },
+      { type: "prerequisite", ideaId: b },
+    ]);
     expect(await links(b)).toEqual([{ type: "contrast", ideaId: a }]);
   });
 
