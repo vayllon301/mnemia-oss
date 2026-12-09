@@ -645,7 +645,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       annotations: {
         title: "Archivar ideas",
         readOnlyHint: false,
-        destructiveHint: false,
+        destructiveHint: true,
         idempotentHint: true,
         openWorldHint: false,
       },
@@ -725,7 +725,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       annotations: {
         title: "Cambiar ajustes",
         readOnlyHint: false,
-        destructiveHint: false,
+        destructiveHint: true,
         idempotentHint: true,
         openWorldHint: false,
       },

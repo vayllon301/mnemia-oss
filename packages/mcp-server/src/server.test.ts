@@ -99,7 +99,7 @@ describe("servidor MCP", () => {
     });
     expect(byName.get("update_settings")).toMatchObject({
       title: expect.any(String),
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     });
     expect(byName.get("restore_ideas")).toMatchObject({
       title: expect.any(String),

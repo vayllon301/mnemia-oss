@@ -34,14 +34,19 @@ describe("anotaciones de herramientas MCP", () => {
       });
     }
 
-    // Cambian datos, pero repetirlas deja lo mismo y ninguna borra nada: archivar se deshace con restore_ideas.
-    for (const idempotent of ["link_ideas", "accept_ideas", "archive_ideas", "restore_ideas", "update_settings"]) {
+    // Cambian datos, pero repetirlas deja lo mismo y ninguna quita ni sustituye nada.
+    for (const idempotent of ["link_ideas", "accept_ideas", "restore_ideas"]) {
       expect(byName.get(idempotent), idempotent).toMatchObject({
         readOnlyHint: false,
         destructiveHint: false,
         idempotentHint: true,
         openWorldHint: false,
       });
+    }
+
+    // Quitan ideas de los repasos o sustituyen ajustes: aunque se pueda deshacer, el cliente debe pedir confirmación.
+    for (const reversible of ["archive_ideas", "update_settings"]) {
+      expect(byName.get(reversible), reversible).toMatchObject({ readOnlyHint: false, destructiveHint: true, idempotentHint: true });
     }
 
     // Sustituyen o quitan contenido que no se recupera con otra herramienta.
