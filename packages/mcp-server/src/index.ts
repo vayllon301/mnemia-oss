@@ -1,6 +1,7 @@
 export {
   createMnemiaServer,
   EXTRACT_IDEAS_GUIDE,
+  SERVER_INSTRUCTIONS,
   SERVER_NAME,
   SERVER_VERSION,
   type MnemiaServerOptions,

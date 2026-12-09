@@ -1,0 +1,133 @@
+import { describe, expect, it } from "vitest";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { MAX_ANSWER_LENGTH, MAX_IDEAS_PER_PROPOSAL, proposalWarnings, type ProposedIdea } from "./proposal.js";
+import { createMnemiaServer, SERVER_INSTRUCTIONS } from "./server.js";
+import { memoryStore } from "./store.js";
+
+const good: ProposedIdea = {
+  title: "Hay un riesgo de datos cuando una instrucción necesita un resultado que otra anterior aún no ha escrito",
+  rubric: ["Depende de un resultado anterior", "Que todavía no está escrito"],
+  cards: [
+    { form: "recall", prompt: "¿Qué tiene que pasar entre dos instrucciones para que haya un riesgo de datos?", answer: "Que la segunda lea lo que la primera aún no ha escrito." },
+    { form: "apply", prompt: "add x1,x2,x3 y después sub x4,x1,x5, sin anticipación: ¿qué riesgo hay?", answer: "De datos: sub lee x1 antes de que add lo escriba." },
+  ],
+};
+
+async function connect() {
+  const store = memoryStore();
+  const server = createMnemiaServer(store, { now: () => new Date("2026-12-07T09:00:00.000Z") });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "test", version: "0.0.0" });
+  await Promise.all([server.connect(a), client.connect(b)]);
+  const tool = async (name: string, args: Record<string, unknown> = {}) => {
+    const r = await client.callTool({ name, arguments: args });
+    const text = (r.content as { type: string; text: string }[])[0]!.text;
+    return { isError: r.isError === true, data: r.isError ? text : JSON.parse(text) };
+  };
+  const notebook = (await tool("create_notebook", { title: "Arquitectura" })).data as { id: string };
+  return { client, tool, store, notebook };
+}
+
+describe("avisos de una propuesta", () => {
+  it("no avisa de una idea bien hecha", () => {
+    expect(proposalWarnings([good])).toEqual([]);
+  });
+
+  it("avisa de rúbricas largas, formas repetidas, falta de recordar, preguntas que enumeran y respuestas largas", () => {
+    const warnings = proposalWarnings([
+      { ...good, rubric: ["a", "b", "c", "d"] },
+      { ...good, cards: [good.cards[0]!, { ...good.cards[0]!, prompt: "¿Otra?" }] },
+      { ...good, cards: [{ form: "explain", prompt: "¿Por qué?" }] },
+      { ...good, cards: [{ form: "recall", prompt: "List the addressing modes.", answer: "…" }] },
+      { ...good, cards: [{ form: "recall", prompt: "¿Enumera los tres tipos de riesgo?", answer: "…" }] },
+      { ...good, cards: [{ form: "recall", prompt: "¿Qué es?", answer: "x".repeat(MAX_ANSWER_LENGTH + 1) }] },
+    ]);
+    expect(warnings).toHaveLength(6);
+    expect(warnings[0]).toMatch(/^Idea 1 .*rúbrica tiene 4 puntos/);
+    expect(warnings[1]).toMatch(/^Idea 2 .*más de una tarjeta de forma "recall"/);
+    expect(warnings[2]).toMatch(/^Idea 3 .*falta una tarjeta de forma "recall"/);
+    expect(warnings[3]).toMatch(/^Idea 4 .*pide enumerar/);
+    expect(warnings[4]).toMatch(/^Idea 5 .*pide enumerar/);
+    expect(warnings[5]).toMatch(/^Idea 6 .*respuesta tiene 301 caracteres/);
+  });
+
+  it("no toma por enumeración una pregunta que solo contiene el verbo, y avisa de un lote grande", () => {
+    expect(proposalWarnings([{ ...good, cards: [{ ...good.cards[0]!, prompt: "¿Qué lista usa el planificador?" }] }])).toEqual([]);
+    expect(proposalWarnings([{ ...good, cards: [{ ...good.cards[0]!, prompt: "Namespaces: ¿para qué sirven?" }] }])).toEqual([]);
+    const many = Array.from({ length: MAX_IDEAS_PER_PROPOSAL + 1 }, () => good);
+    expect(proposalWarnings(many)).toHaveLength(1);
+    expect(proposalWarnings(many.slice(1))).toEqual([]);
+  });
+});
+
+describe("add_ideas revisa la propuesta", () => {
+  it("da instrucciones al conectarse", async () => {
+    const { client } = await connect();
+    expect(client.getInstructions()).toBe(SERVER_INSTRUCTIONS);
+  });
+
+  it("exige respuesta en recordar y aplicar, y no en las demás formas", async () => {
+    const { tool, notebook } = await connect();
+    const sinRespuesta = await tool("add_ideas", {
+      notebookId: notebook.id,
+      ideas: [{ ...good, cards: [{ form: "recall", prompt: "¿Qué es un riesgo de datos?" }] }],
+    });
+    expect(sinRespuesta.isError).toBe(true);
+    expect(sinRespuesta.data).toContain('"answer"');
+    expect((await tool("add_cards", { ideaId: "x", cards: [{ form: "apply", prompt: "¿Caso?" }] })).data).toContain('"answer"');
+    const ok = await tool("add_ideas", {
+      notebookId: notebook.id,
+      ideas: [{ ...good, cards: [...good.cards, { form: "explain", prompt: "¿Por qué no basta con esperar un ciclo?" }] }],
+    });
+    expect(ok.isError).toBe(false);
+    expect(ok.data.added).toBe(1);
+  });
+
+  it("con avisos no guarda nada, y guarda al reintentar con los avisos revisados", async () => {
+    const { tool, notebook } = await connect();
+    const lista = { ...good, cards: [{ form: "recall", prompt: "Enumera los tres tipos de riesgo.", answer: "Estructural, de datos y de control." }] };
+    const first = await tool("add_ideas", { notebookId: notebook.id, ideas: [good, lista] });
+    expect(first.isError).toBe(true);
+    expect(first.data).toContain("No se ha guardado nada");
+    expect(first.data).toContain("Idea 2");
+    expect(first.data).not.toContain("Idea 1");
+    expect((await tool("list_inbox")).data.ideas).toEqual([]);
+    const second = await tool("add_ideas", { notebookId: notebook.id, ideas: [good, lista], warningsReviewed: true });
+    expect(second.isError).toBe(false);
+    expect((await tool("list_inbox")).data.ideas).toHaveLength(2);
+  });
+});
+
+describe("link_ideas: una pareja es contraste o relacionada, no las dos", () => {
+  async function pair() {
+    const ctx = await connect();
+    const { ids } = (await ctx.tool("add_ideas", { notebookId: ctx.notebook.id, ideas: [good, { ...good, title: "Otra idea" }] })).data;
+    const [a, b] = ids as [string, string];
+    const links = async (id: string) =>
+      ((await ctx.tool("list_ideas")).data as { id: string; links: unknown[] }[]).find((i) => i.id === id)!.links;
+    return { ...ctx, a, b, links };
+  }
+
+  it("relacionada no se añade si ya hay contraste, en la misma llamada o en otra", async () => {
+    const { tool, a, b, links } = await pair();
+    const both = await tool("link_ideas", {
+      links: [
+        { from: a, to: b, type: "contrast" },
+        { from: b, to: a, type: "related" },
+      ],
+    });
+    expect(both.data).toEqual({ linked: 1, alreadyLinked: 1 });
+    expect((await tool("link_ideas", { links: [{ from: a, to: b, type: "related" }] })).data).toEqual({ linked: 0, alreadyLinked: 1 });
+    expect(await links(a)).toEqual([{ type: "contrast", ideaId: b }]);
+    expect(await links(b)).toEqual([{ type: "contrast", ideaId: a }]);
+  });
+
+  it("contraste sustituye a relacionada en las dos ideas", async () => {
+    const { tool, a, b, links } = await pair();
+    await tool("link_ideas", { links: [{ from: a, to: b, type: "related" }] });
+    expect((await tool("link_ideas", { links: [{ from: b, to: a, type: "contrast" }] })).data).toEqual({ linked: 1, alreadyLinked: 0 });
+    expect(await links(a)).toEqual([{ type: "contrast", ideaId: b }]);
+    expect(await links(b)).toEqual([{ type: "contrast", ideaId: a }]);
+  });
+});

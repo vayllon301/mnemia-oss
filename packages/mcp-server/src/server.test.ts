@@ -286,11 +286,11 @@ describe("servidor MCP", () => {
     const { tool, ids } = await seeded();
     await tool("record_review", { ideaId: ids[1], grade: "good", form: "tell" });
     const before = (await tool("list_ideas")).data.find((i: { id: string }) => i.id === ids[1]);
-    const added = (await tool("add_cards", { ideaId: ids[1], cards: [{ form: "apply", prompt: "¿Qué pasa si falta luz?" }] })).data;
+    const added = (await tool("add_cards", { ideaId: ids[1], cards: [{ form: "apply", prompt: "¿Qué pasa si falta luz?", answer: "R" }] })).data;
     expect(added).toMatchObject({ added: 1, cards: 2 });
     const after = (await tool("list_ideas")).data.find((i: { id: string }) => i.id === ids[1]);
     expect(after).toMatchObject({ forms: ["recall", "apply"], phase: before.phase, due: before.due });
-    expect((await tool("add_cards", { ideaId: "x", cards: [{ prompt: "a" }] })).isError).toBe(true);
+    expect((await tool("add_cards", { ideaId: "x", cards: [{ prompt: "a", answer: "b" }] })).isError).toBe(true);
   });
 
   it("enlaza ideas sin repetir enlaces", async () => {
@@ -457,8 +457,8 @@ describe("servidor MCP", () => {
 
   it("no guarda preguntas en blanco ni acepta ids vacíos", async () => {
     const { tool, ids } = await seeded();
-    expect((await tool("add_cards", { ideaId: ids[0], cards: [{ prompt: "   " }] })).isError).toBe(true);
-    expect((await tool("add_ideas", { notebookId: "x", ideas: [{ ...mitocondria, cards: [{ prompt: " " }] }] })).isError).toBe(true);
+    expect((await tool("add_cards", { ideaId: ids[0], cards: [{ prompt: "   ", answer: "R" }] })).isError).toBe(true);
+    expect((await tool("add_ideas", { notebookId: "x", ideas: [{ ...mitocondria, cards: [{ prompt: " ", answer: "R" }] }] })).isError).toBe(true);
     expect((await tool("create_notebook", { title: "   " })).isError).toBe(true);
     expect((await tool("list_ideas", { notebookId: "" })).isError).toBe(true);
     expect((await tool("get_review_session", { notebookId: "" })).isError).toBe(true);
@@ -1374,9 +1374,10 @@ describe("servidor MCP", () => {
             title: "Sin explicación vacía",
             rubric: ["r"],
             explanation: "   ",
-            cards: Array.from({ length: 45 }, (_, i) => ({ prompt: `¿P${i}?` })),
+            cards: Array.from({ length: 45 }, (_, i) => ({ prompt: `¿P${i}?`, answer: "R" })),
           },
         ],
+        warningsReviewed: true,
       })
     ).data;
     const ideaId = added.ids[0] as string;
@@ -1387,7 +1388,7 @@ describe("servidor MCP", () => {
     // Intentar pasar de 50 con add_cards falla sin modificar la idea.
     const tooMany = await tool("add_cards", {
       ideaId,
-      cards: Array.from({ length: 6 }, (_, i) => ({ prompt: `¿Extra ${i}?` })),
+      cards: Array.from({ length: 6 }, (_, i) => ({ prompt: `¿Extra ${i}?`, answer: "R" })),
     });
     expect(tooMany.isError).toBe(true);
     expect((await store.getIdea(ideaId))?.idea.cards).toHaveLength(45);
@@ -1395,7 +1396,7 @@ describe("servidor MCP", () => {
     // Llegar exactamente a MAX_CARDS_PER_IDEA (50) sí funciona.
     const exact = await tool("add_cards", {
       ideaId,
-      cards: Array.from({ length: MAX_CARDS_PER_IDEA - 45 }, (_, i) => ({ prompt: `¿Justa ${i}?` })),
+      cards: Array.from({ length: MAX_CARDS_PER_IDEA - 45 }, (_, i) => ({ prompt: `¿Justa ${i}?`, answer: "R" })),
     });
     expect(exact.isError).toBe(false);
     expect(exact.data.cards).toBe(MAX_CARDS_PER_IDEA);
@@ -1713,7 +1714,7 @@ describe("servidor MCP", () => {
         { form: "explain" as const, prompt: `¿Por qué ${i}?` },
       ],
     }));
-    const { ids } = (await tool("add_ideas", { notebookId: nb.id, provider: "claude", ideas: batch })).data;
+    const { ids } = (await tool("add_ideas", { notebookId: nb.id, provider: "claude", ideas: batch, warningsReviewed: true })).data;
     await tool("accept_ideas", { ideaIds: ids });
     clock = new Date("2026-12-08T10:00:00.000Z");
 
@@ -1752,7 +1753,7 @@ describe("servidor MCP", () => {
       expect((await tool("add_ideas", { notebookId: badId, provider: "claude", ideas: [mitocondria] })).isError).toBe(
         true,
       );
-      expect((await tool("add_cards", { ideaId: badId, cards: [{ prompt: "¿?" }] })).isError).toBe(true);
+      expect((await tool("add_cards", { ideaId: badId, cards: [{ prompt: "¿?", answer: "R" }] })).isError).toBe(true);
       expect(
         (await tool("link_ideas", { links: [{ from: badId, to: ids[0], type: "related" }] })).isError,
       ).toBe(true);
@@ -1777,12 +1778,12 @@ describe("servidor MCP", () => {
 
         // Propuestas en bandeja: add_cards, link_ideas y poda al borrar avanzan updatedAt estrictamente aunque el reloj no avance o retroceda.
         expect((await store.getIdea(a))?.idea.updatedAt).toBeUndefined();
-        await tool("add_cards", { ideaId: a, cards: [{ form: "apply", prompt: "¿Aplicación 1?" }] });
+        await tool("add_cards", { ideaId: a, cards: [{ form: "apply", prompt: "¿Aplicación 1?", answer: "R" }] });
         const u1 = (await store.getIdea(a))!.idea.updatedAt!;
         expect(new Date(u1).getTime()).toBeGreaterThan(new Date("2026-12-07T10:00:00.000Z").getTime());
 
         // Mismo milisegundo: segundo add_cards sube +1 ms.
-        await tool("add_cards", { ideaId: a, cards: [{ form: "apply", prompt: "¿Aplicación 2?" }] });
+        await tool("add_cards", { ideaId: a, cards: [{ form: "apply", prompt: "¿Aplicación 2?", answer: "R" }] });
         const u2 = (await store.getIdea(a))!.idea.updatedAt!;
         expect(new Date(u2).getTime()).toBeGreaterThan(new Date(u1).getTime());
 
@@ -1984,7 +1985,7 @@ describe("servidor MCP", () => {
         expect((await store.getIdea(b))?.status).toBe("inbox");
 
         // Otra sesión modifica `a` añadiendo una tarjeta: accept_ideas con versiones vistas acepta `b` y deja `a` en stale.
-        await tool("add_cards", { ideaId: a, cards: [{ form: "apply", prompt: "¿Caso?" }] });
+        await tool("add_cards", { ideaId: a, cards: [{ form: "apply", prompt: "¿Caso?", answer: "R" }] });
         const acc = (
           await tool("accept_ideas", {
             ideaIds: [a, b],

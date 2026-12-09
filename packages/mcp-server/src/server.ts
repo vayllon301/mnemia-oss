@@ -35,10 +35,11 @@ import {
   type RemovedQueueIdea,
   type ReviewQueue,
 } from "@mnemia/scheduler";
+import { FORMS_NEEDING_ANSWER, proposalWarnings } from "./proposal.js";
 import { nextUpdatedAt, type Store, type StoredIdea, type StoreReviewInput } from "./store.js";
 
 export const SERVER_NAME = "mnemia";
-export const SERVER_VERSION = "0.3.0";
+export const SERVER_VERSION = "0.4.0";
 
 const json = (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] });
 const fail = (message: string) => ({ content: [{ type: "text" as const, text: message }], isError: true });
@@ -48,23 +49,60 @@ const unknownNotebook = (id: string) =>
 
 /** Guía para que la IA saque buenas ideas de la conversación. */
 export const EXTRACT_IDEAS_GUIDE = `Convierte lo aprendido en esta conversación en ideas de Mnemia.
-Sigue los principios de "Make It Stick":
-- Una idea es una cosa que la persona quiere recordar. Si la misma respuesta vale para dos preguntas, es la
-  misma idea: no la dupliques (mira antes list_ideas).
-- "title": la idea dicha en una frase. "rubric": de 1 a 4 puntos clave que debe tener una respuesta correcta.
-- "cards": una o más preguntas sobre la idea, cada una en una forma. Pon primero una de forma "recall" (recordar)
-  y añade otras cuando aporten: "explain" (explicar el porqué), "apply" (usarla en un caso concreto),
-  "connect" (relacionarla con otra idea) o "tell" (contarla entera). Pregunta para recuperar, no para reconocer.
+Sigue "Make It Stick": se aprende recuperando la idea, no reconociéndola.
+
+Qué proponer
+- Pocas y buenas: lo que la persona no sabía, le costó entender o dijo que quiere recordar. Lo normal son entre
+  3 y 10 por conversación. Deja fuera lo trivial, lo que ya sabía y los datos que se consultan (cifras sueltas,
+  catálogos). Di qué has dejado fuera; si la persona pide más, añádelas.
+- Una idea es UNA cosa. Si contestarla obliga a enumerar (tipos, pasos, ventajas), no hagas una tarjeta
+  «enumera los N»: haz una idea por cada elemento que merezca la pena, o una sobre el criterio que los ordena,
+  y enlázalas.
+- No dupliques: mira antes list_ideas. Escribe en el idioma del cuaderno.
+
+Cada idea
+- "title": la idea como afirmación completa en una frase («X hace Y porque Z»), no un rótulo («Tipos de X»).
+- "rubric": de 1 a 3 puntos que debe tener una respuesta correcta. Si hacen falta más, son varias ideas.
 - "explanation": el porqué de la idea con un ejemplo concreto, en pocas frases.
 - "topics": de 1 a 3 temas, para que el repaso pueda intercalarlos.
 - "excerpt": la frase de la conversación de la que sale la idea.
+
+Cada tarjeta ("cards")
+- Pon primero una de forma "recall" (recordar) cuya respuesta sea la idea del título. Añade otra, en una forma
+  distinta, solo si aporta: "explain" (explicar el porqué), "apply" (usarla en un caso concreto con datos, que
+  no sea el ejemplo de la explicación), "connect" (relacionarla con otra idea) o "tell" (contarla entera).
+- La pregunta se entiende sola, sin la conversación delante, tiene una única respuesta correcta y no la deja
+  ver en el enunciado. Mejor un caso o un porqué que «define X».
+- "answer": la respuesta a ESA pregunta, en una o dos frases. Es obligatoria en "recall" y "apply"; en las
+  demás formas, si falta, vale la rúbrica. Todo lo que pide la pregunta está en la respuesta, y la respuesta no
+  trae nada que la pregunta no pida.
+
+Ejemplo
+- Mal: título «Tipos de riesgos de un procesador segmentado»; tarjeta «Enumera y define los tres tipos».
+- Bien: título «Hay un riesgo de datos cuando una instrucción necesita un resultado que otra anterior aún no
+  ha escrito»; "recall": «¿Qué tiene que pasar entre dos instrucciones para que haya un riesgo de datos?», con
+  su respuesta; "apply": «add x1,x2,x3 y después sub x4,x1,x5, sin anticipación: ¿qué riesgo hay y por qué?»,
+  con su respuesta.
+
+Cómo guardarlas
 - "conversationTitle" (en add_ideas): un título breve de la conversación, de 2 a 6 palabras y en el idioma de la
   persona (por ejemplo "Fotosíntesis y respiración"). La bandeja agrupa las ideas por conversación con él: usa el
   mismo título en cada add_ideas de una misma conversación.
 - Guarda cada idea en el cuaderno de su materia (list_notebooks); si ninguno encaja, propón crear uno.
-Muestra las ideas a la persona antes de guardarlas con add_ideas: entran en la bandeja para que las acepte
-(accept_ideas) o las archive (archive_ideas), y su primer repaso empieza al día siguiente.
-Después enlázalas con link_ideas cuando una haga falta para entender otra o cuando dos se confundan.`;
+Muestra las ideas a la persona antes de guardarlas con add_ideas. add_ideas revisa la propuesta: si devuelve
+avisos no ha guardado nada; corrige lo que señalan y vuelve a llamar. Las ideas entran en la bandeja para que
+la persona las acepte (accept_ideas) o las archive (archive_ideas), y su primer repaso empieza al día siguiente.
+Después enlázalas con link_ideas solo cuando una haga falta para entender otra ("prerequisite") o cuando dos se
+confundan ("contrast"); "related" con moderación, y un solo tipo por pareja de ideas.`;
+
+/** Lo que la IA lee al conectarse, antes de ver ninguna herramienta. */
+export const SERVER_INSTRUCTIONS = `Mnemia guarda las ideas que la persona quiere recordar y se las pregunta con repetición espaciada.
+- Proponer ideas: cuando la persona lo pida o al cerrar una conversación en la que ha aprendido algo, ofrécele
+  guardar lo que merece la pena. Sigue la guía de add_ideas: pocas ideas, una cosa por idea y cada tarjeta con
+  su respuesta. Enséñale siempre la propuesta antes de guardarla; nada se activa sin que la acepte.
+- Repasar: get_review_session y record_review. Muestra solo la pregunta, espera su respuesta y enseña después
+  la correcta. La calificación la pone la persona.
+- Los cuadernos y las ideas se nombran por id: empieza por list_notebooks.`;
 
 export interface MnemiaServerOptions {
   /** Reloj inyectable para pruebas. */
@@ -72,10 +110,22 @@ export interface MnemiaServerOptions {
 }
 
 // Mismas reglas que el formato: lo que entra por aquí tiene que poder exportarse después.
-const CardInput = Card.pick({ prompt: true }).extend({
-  form: Form.default("recall"),
-  answer: Card.shape.answer.describe("Respuesta esperada; si falta, vale la rúbrica de la idea"),
-});
+const CardInput = Card.pick({ prompt: true })
+  .extend({
+    form: Form.default("recall"),
+    answer: Card.shape.answer.describe(
+      'Respuesta a esta pregunta, en una o dos frases. Obligatoria en "recall" y "apply"; en las demás formas, si falta, vale la rúbrica de la idea',
+    ),
+  })
+  .superRefine((card, ctx) => {
+    if (card.answer === undefined && FORMS_NEEDING_ANSWER.includes(card.form)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["answer"],
+        message: `Una tarjeta de forma "${card.form}" lleva su respuesta en "answer": la rúbrica de la idea no contesta a esta pregunta`,
+      });
+    }
+  });
 
 const FailureCount = z.number().int().nonnegative();
 
@@ -186,7 +236,7 @@ function formatSessionItem(
 export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {}) {
   const now = opts.now ?? (() => new Date());
   const scheduler = createScheduler();
-  const server = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION });
+  const server = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION }, { instructions: SERVER_INSTRUCTIONS });
 
   server.registerPrompt(
     "extract_ideas",
@@ -315,6 +365,12 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
           )
           .min(1)
           .max(100),
+        warningsReviewed: z
+          .boolean()
+          .default(false)
+          .describe(
+            "Pásalo a true solo al reintentar, después de corregir lo que señalaban los avisos de la llamada anterior: guarda la propuesta aunque quede alguno que no aplica",
+          ),
       },
       annotations: {
         title: "Añadir ideas",
@@ -324,8 +380,16 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         openWorldHint: false,
       },
     },
-    async ({ notebookId, provider, conversationTitle, ideas }) => {
+    async ({ notebookId, provider, conversationTitle, ideas, warningsReviewed }) => {
       if (!(await store.getNotebook(notebookId))) return unknownNotebook(notebookId);
+      const warnings = warningsReviewed ? [] : proposalWarnings(ideas);
+      if (warnings.length > 0) {
+        return fail(
+          "No se ha guardado nada. Corrige la propuesta y vuelve a llamar a add_ideas:\n" +
+            warnings.map((w) => `- ${w}`).join("\n") +
+            "\nSi después de corregirla queda algún aviso que no aplica, repite la llamada con `warningsReviewed: true`.",
+        );
+      }
       const at = now();
       // Regla 5 de docs/capa-aprendizaje.md: las ideas de una conversación esperan en la bandeja
       // y su primer repaso se calcula con la zona horaria vigente DENTRO de `store.addIdeas`.
@@ -548,7 +612,8 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     {
       title: "Añadir tarjetas a una idea",
       description:
-        `Añade a una idea que ya existe más formas de preguntar por ella (máximo ${MAX_CARDS_PER_IDEA} tarjetas en total por idea). No cambia su progreso: se sigue programando la idea.`,
+        `Añade a una idea que ya existe más formas de preguntar por ella (máximo ${MAX_CARDS_PER_IDEA} tarjetas en total por idea). No cambia su progreso: se sigue programando la idea. ` +
+        'Cada pregunta se entiende sola y tiene una única respuesta correcta; "recall" y "apply" llevan su `answer`.',
       inputSchema: { ideaId: Id, cards: z.array(CardInput).min(1).max(MAX_CARDS_PER_IDEA) },
       annotations: {
         title: "Añadir tarjetas a una idea",
@@ -588,7 +653,8 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       description:
         'Crea enlaces entre ideas, aunque estén en cuadernos distintos. "prerequisite": `to` hace falta para entender ' +
         '`from` (no puede ir en los dos sentidos). "contrast": las dos se confunden entre sí. "related": tienen que ' +
-        "ver, sin ser lo anterior. Contraste y relacionada valen en los dos sentidos.",
+        "ver, sin ser lo anterior. Contraste y relacionada valen en los dos sentidos, y una pareja lleva solo uno de los " +
+        "dos: si ya es contraste, relacionada no añade nada, y marcarla como contraste sustituye a relacionada.",
       inputSchema: {
         links: z
           .array(
@@ -631,12 +697,29 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
             updatedAt: nextUpdatedAt(found.get(id)!, at),
           });
         };
+        /** Quita el enlace de `id` si lo tiene. */
+        const remove = (id: string, type: LinkType, to: string) => {
+          if (!has(id, type, to)) return;
+          const idea = current(id);
+          changed.set(id, {
+            ...idea,
+            links: idea.links.filter((l) => !(l.type === type && l.ideaId === to)),
+            updatedAt: nextUpdatedAt(found.get(id)!, at),
+          });
+        };
+        const hasEither = (a: string, type: LinkType, b: string) => has(a, type, b) || has(b, type, a);
         let linked = 0;
         for (const { from, to, type } of links) {
           if (type === "prerequisite" && has(to, type, from)) {
             return { save: new Map(), result: { error: `${from} ya es prerrequisito de ${to}: no puede serlo también al revés.` } };
           }
+          // Contraste ya dice que dos ideas tienen que ver: una pareja no lleva además «relacionada».
+          if (type === "related" && hasEither(from, "contrast", to)) continue;
           const existed = has(from, type, to) || (type !== "prerequisite" && has(to, type, from));
+          if (type === "contrast") {
+            remove(from, "related", to);
+            remove(to, "related", from);
+          }
           add(from, type, to);
           // Contraste y relacionada se guardan en las dos ideas: cada una dice sola con cuáles se relaciona.
           if (type !== "prerequisite") add(to, type, from);
