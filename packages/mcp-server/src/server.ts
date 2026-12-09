@@ -136,12 +136,14 @@ const CardInput = z.union(
 const CardKeptId = Id.optional().describe(
   "Id de la tarjeta que ya existe (de get_ideas) para conservarla con este texto; sin él se crea una tarjeta nueva",
 );
-// `strictObject` no vale para la que solo trae su id: sus claves de más no abortan y, al ser la única opción
-// sin abortar, la unión devolvería ese fallo («claves no reconocidas») para cualquier tarjeta mal escrita.
+// La que solo trae su id no admite nada más: con una clave mal escrita («question») la tarjeta se quedaría
+// igual sin avisar. Las claves de más de un objeto estricto no abortan, y la unión devolvería ese fallo
+// («claves no reconocidas») para cualquier tarjeta mal escrita por ser la única opción sin abortar: por eso
+// las de una tarjeta con texto se declaran aquí como ausentes, que sí aborta.
 const Absent = z.never().optional();
 const CardEditInput = z.union(
   [
-    z.object({
+    z.strictObject({
       id: Id.describe("Id de una tarjeta de la idea que se queda como está"),
       form: Absent,
       prompt: Absent,
@@ -989,6 +991,8 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       const ids = [...new Set(links.flatMap((l) => [l.from, l.to]))];
       const outcome = await store.updateIdeas<{ error: string } | { unlinked: number }>(ids, (found) => {
         const { changed, remove } = linkChanges(found, now());
+        const had = (id: string, type: LinkType, to: string) =>
+          found.get(id)?.links.some((l) => l.type === type && l.ideaId === to) === true;
         const missing = new Set<string>();
         let unlinked = 0;
         for (const { from, to, type } of links) {
@@ -996,8 +1000,11 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
           // Contraste y relacionada están en las dos ideas, y en datos antiguos puede faltar un lado.
           const removedBack = type !== "prerequisite" && found.has(to) && remove(to, type, from);
           if (removed || removedBack) unlinked += 1;
-          // Un enlace a una idea que ya no existe se puede quitar; si no había nada que quitar, es un id equivocado.
-          else for (const id of [from, to]) if (!found.has(id)) missing.add(id);
+          // Un enlace a una idea que ya no existe se puede quitar. Si nunca lo hubo, es un id equivocado; si lo
+          // quitó otra entrada de esta misma llamada, solo está repetido.
+          else if (!had(from, type, to) && !(type !== "prerequisite" && had(to, type, from))) {
+            for (const id of [from, to]) if (!found.has(id)) missing.add(id);
+          }
         }
         if (missing.size > 0) {
           return { save: new Map(), result: { error: `No existen estas ideas: ${[...missing].join(", ")}.` } };

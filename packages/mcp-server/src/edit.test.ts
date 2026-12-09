@@ -81,7 +81,7 @@ describe("update_idea", () => {
     expect(schema.required).toEqual(["ideaId"]);
     const [same, needs, free] = schema.properties.cards.items.anyOf;
     // Solo el id: la tarjeta se queda como está.
-    expect(same.required).toEqual(["id"]);
+    expect(same).toMatchObject({ required: ["id"], additionalProperties: false });
     for (const key of ["form", "prompt", "answer"]) expect(same.properties[key]).toEqual({ not: {} });
     expect(needs.required).toEqual(expect.arrayContaining(["prompt", "form", "answer"]));
     expect(needs.properties.form.enum).toEqual(["recall", "apply"]);
@@ -196,6 +196,10 @@ describe("update_idea", () => {
     expect((await attempt([{ id: "de-otra-idea", ...RECALL }])).data).toContain("no tiene ninguna tarjeta");
     expect((await attempt([{ id: "de-otra-idea" }])).data).toContain("no tiene ninguna tarjeta");
     expect((await attempt([{ id: recall.id }, { id: recall.id }])).data).toContain("repetida");
+    // Una clave mal escrita no deja la tarjeta como estaba haciendo ver que se ha cambiado.
+    const typo = await attempt([{ id: recall.id, question: "¿Qué es un riesgo de datos?" }]);
+    expect(typo.isError).toBe(true);
+    expect(typo.data).toContain("question");
     // Sin la versión leída no se cambian las tarjetas: podría retirar una añadida mientras tanto.
     const blind = await tool("update_idea", { ideaId: id, cards: [{ id: recall.id }], warningsReviewed: true });
     expect(blind.isError).toBe(true);
@@ -316,5 +320,46 @@ describe("unlink_ideas", () => {
     });
     expect(result.data).toEqual({ unlinked: 2, notLinked: 0 });
     expect((await whole("suelta")).links).toEqual([]);
+  });
+
+  it("un enlace suelto repetido en la llamada cuenta como ya quitado y no anula el resto", async () => {
+    const { tool, store, notebook, add, whole } = await connect();
+    const [b] = (await add({ title: "B", rubric: ["b"], cards: [{ prompt: "¿B?", answer: "b" }] })) as [string];
+    await store.addIdeas([
+      {
+        idea: {
+          id: "suelta",
+          notebookId: notebook.id,
+          title: "A",
+          rubric: ["a"],
+          topics: [],
+          links: [{ type: "related", ideaId: "borrada" }],
+          cards: [{ id: "c", form: "recall", prompt: "¿A?", answer: "a", media: [] }],
+          createdAt: "2026-12-01T09:00:00.000Z",
+        },
+      },
+    ]);
+    await tool("link_ideas", { links: [{ from: "suelta", to: b, type: "contrast" }] });
+    const result = await tool("unlink_ideas", {
+      links: [
+        { from: "suelta", to: b, type: "contrast" },
+        { from: "suelta", to: "borrada", type: "related" },
+        { from: "borrada", to: "suelta", type: "related" },
+      ],
+    });
+    expect(result.data).toEqual({ unlinked: 2, notLinked: 1 });
+    expect((await whole("suelta")).links).toEqual([]);
+    expect((await whole(b)).links).toEqual([]);
+
+    // Con un id equivocado de verdad no se quita nada de la llamada.
+    await tool("link_ideas", { links: [{ from: "suelta", to: b, type: "contrast" }] });
+    const wrong = await tool("unlink_ideas", {
+      links: [
+        { from: "suelta", to: b, type: "contrast" },
+        { from: "suelta", to: "nunca-existio", type: "related" },
+      ],
+    });
+    expect(wrong.isError).toBe(true);
+    expect((await whole(b)).links).toEqual([{ type: "contrast", ideaId: "suelta" }]);
   });
 });
