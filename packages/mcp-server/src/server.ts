@@ -58,6 +58,10 @@ Sigue los principios de "Make It Stick":
 - "explanation": el porqué de la idea con un ejemplo concreto, en pocas frases.
 - "topics": de 1 a 3 temas, para que el repaso pueda intercalarlos.
 - "excerpt": la frase de la conversación de la que sale la idea.
+- "conversationTitle" (en add_ideas): un título breve de la conversación, de 2 a 6 palabras y en el idioma de la
+  persona (por ejemplo "Fotosíntesis y respiración"). La bandeja agrupa las ideas por conversación con él: usa el
+  mismo título en cada add_ideas de una misma conversación.
+- Guarda cada idea en el cuaderno de su materia (list_notebooks); si ninguno encaja, propón crear uno.
 Muestra las ideas a la persona antes de guardarlas con add_ideas: entran en la bandeja para que las acepte
 (accept_ideas) o las archive (archive_ideas), y su primer repaso empieza al día siguiente.
 Después enlázalas con link_ideas cuando una haga falta para entender otra o cuando dos se confundan.`;
@@ -292,6 +296,11 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       inputSchema: {
         notebookId: Id,
         provider: SourceProvider.default("manual").describe("IA desde la que se crean las ideas"),
+        conversationTitle: z
+          .string()
+          .max(200)
+          .optional()
+          .describe("Título breve de la conversación (2 a 6 palabras); la bandeja agrupa las ideas por él"),
         ideas: z
           .array(
             z.object({
@@ -314,7 +323,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         openWorldHint: false,
       },
     },
-    async ({ notebookId, provider, ideas }) => {
+    async ({ notebookId, provider, conversationTitle, ideas }) => {
       if (!(await store.getNotebook(notebookId))) return unknownNotebook(notebookId);
       const at = now();
       // Regla 5 de docs/capa-aprendizaje.md: las ideas de una conversación esperan en la bandeja
@@ -325,7 +334,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
           id: randomUUID(),
           notebookId,
           cards: cards.map((c) => ({ ...c, id: randomUUID() })),
-          source: { provider, ...(excerpt ? { excerpt } : {}) },
+          source: { provider, ...(excerpt ? { excerpt } : {}), ...(conversationTitle ? { conversationTitle } : {}) },
           createdAt: at.toISOString(),
         }),
         status: "inbox" as const,
@@ -378,6 +387,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
           explanation: idea.explanation,
           topics: idea.topics,
           cards: idea.cards,
+          ...(idea.source?.conversationTitle ? { conversationTitle: idea.source.conversationTitle } : {}),
           createdAt: idea.createdAt,
           updatedAt: idea.updatedAt ?? null,
           firstReviewFrom: firstReviewFrom ?? state.due,

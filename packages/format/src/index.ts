@@ -102,6 +102,18 @@ export const Source = z.object({
   provider: SourceProvider,
   /** Id de la conversación en la IA de origen, si se conoce. */
   conversationId: z.string().optional(),
+  /**
+   * Título breve de la conversación, puesto por la IA. Las apps agrupan la
+   * bandeja por conversación con él. Si llega vacío se quita.
+   */
+  conversationTitle: z
+    .string()
+    .max(200)
+    .transform((s) => {
+      const trimmed = s.trim();
+      return trimmed.length > 0 ? trimmed : undefined;
+    })
+    .optional(),
   /** Fragmento de la conversación del que se sacó la idea. */
   excerpt: z.string().max(4000).optional(),
   /** Si la idea se importó: de qué colección, en qué versión y qué idea era allí. */
@@ -224,6 +236,11 @@ export const Notebook = z.object({
   description: z.string().optional(),
   /** Código BCP 47, por ejemplo "es" o "en-US". */
   language: z.string().default("es"),
+  /**
+   * URL de la imagen de portada (http o https). Es de la persona, no del
+   * contenido: no pasa a las colecciones.
+   */
+  cover: z.url({ protocol: /^https?$/ }).optional(),
   createdAt: Timestamp,
   updatedAt: Timestamp.optional(),
 });

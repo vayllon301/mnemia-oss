@@ -103,6 +103,25 @@ describe("servidor MCP", () => {
     });
   });
 
+  it("add_ideas guarda el título de la conversación en el origen y list_inbox lo devuelve; vacío se quita", async () => {
+    const { tool } = await connect();
+    const notebook = (await tool("create_notebook", { title: "Biología" })).data;
+    const titled = (
+      await tool("add_ideas", {
+        notebookId: notebook.id,
+        provider: "claude",
+        conversationTitle: "  Orgánulos de la célula ",
+        ideas: [mitocondria],
+      })
+    ).data;
+    const blank = (
+      await tool("add_ideas", { notebookId: notebook.id, provider: "claude", conversationTitle: "   ", ideas: [cloroplasto] })
+    ).data;
+    const inbox = (await tool("list_inbox")).data.ideas as { id: string; conversationTitle?: string }[];
+    expect(inbox.find((i) => i.id === titled.ids[0])?.conversationTitle).toBe("Orgánulos de la célula");
+    expect(inbox.find((i) => i.id === blank.ids[0])).not.toHaveProperty("conversationTitle");
+  });
+
   it("las ideas de conversación entran en bandeja, no se repasan hasta aceptarlas y empiezan al día siguiente", async () => {
     const store = memoryStore();
     await store.updateSettings({ timeZone: "Europe/Madrid" });

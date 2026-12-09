@@ -47,6 +47,18 @@ describe("formato", () => {
     expect(parsed.cards[0]?.media).toEqual([]);
   });
 
+  it("el cuaderno admite una portada http(s) y el origen un título de conversación que no se guarda vacío", () => {
+    const base = { id: "n1", title: "Arte", createdAt: now };
+    expect(Notebook.parse({ ...base, cover: "https://api.example/v1/covers/abc" }).cover).toBe("https://api.example/v1/covers/abc");
+    expect(Notebook.safeParse({ ...base, cover: "javascript:alert(1)" }).success).toBe(false);
+    expect(Notebook.safeParse({ ...base, cover: "data:image/png;base64,AAAA" }).success).toBe(false);
+    const withSource = (conversationTitle: string) =>
+      Idea.parse({ ...idea("i1"), notebookId: "n1", createdAt: now, source: { provider: "claude", conversationTitle } }).source;
+    expect(withSource("  Fotosíntesis ")?.conversationTitle).toBe("Fotosíntesis");
+    expect(withSource("   ")?.conversationTitle).toBeUndefined();
+    expect(Idea.safeParse({ ...idea("i1"), notebookId: "n1", createdAt: now, source: { provider: "claude", conversationTitle: "x".repeat(201) } }).success).toBe(false);
+  });
+
   it("los temas se guardan en forma canónica", () => {
     const parsed = Idea.parse({
       id: "i1",
