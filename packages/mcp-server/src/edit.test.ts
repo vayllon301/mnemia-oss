@@ -79,7 +79,10 @@ describe("update_idea", () => {
     const { client } = await connect();
     const schema = (await client.listTools()).tools.find((t) => t.name === "update_idea")!.inputSchema as any;
     expect(schema.required).toEqual(["ideaId"]);
-    const [needs, free] = schema.properties.cards.items.anyOf;
+    const [same, needs, free] = schema.properties.cards.items.anyOf;
+    // Solo el id: la tarjeta se queda como está.
+    expect(same.required).toEqual(["id"]);
+    for (const key of ["form", "prompt", "answer"]) expect(same.properties[key]).toEqual({ not: {} });
     expect(needs.required).toEqual(expect.arrayContaining(["prompt", "form", "answer"]));
     expect(needs.properties.form.enum).toEqual(["recall", "apply"]);
     expect(needs.properties.form.default).toBeUndefined();
@@ -181,7 +184,8 @@ describe("update_idea", () => {
     const [id] = await add(old);
     const before = await whole(id!);
     const [recall, explain] = before.cards as [Card, Card];
-    const attempt = (cards: object[]) => tool("update_idea", { ideaId: id, cards, warningsReviewed: true });
+    const attempt = (cards: object[]) =>
+      tool("update_idea", { ideaId: id, cards, expectedUpdatedAt: before.updatedAt, warningsReviewed: true });
 
     expect((await attempt([{ id: recall.id, form: "recall", prompt: "¿Qué es un riesgo de datos?" }])).data).toContain('"answer"');
     expect((await attempt([{ id: recall.id, prompt: "¿Qué es?", answer: "Eso." }])).data).toContain('"form"');
@@ -190,8 +194,48 @@ describe("update_idea", () => {
     expect(otherForm.data).toContain('es de forma "explain"');
     expect((await attempt([{ id: recall.id, ...RECALL }, { id: recall.id, ...RECALL }])).data).toContain("repetida");
     expect((await attempt([{ id: "de-otra-idea", ...RECALL }])).data).toContain("no tiene ninguna tarjeta");
+    expect((await attempt([{ id: "de-otra-idea" }])).data).toContain("no tiene ninguna tarjeta");
+    expect((await attempt([{ id: recall.id }, { id: recall.id }])).data).toContain("repetida");
+    // Sin la versión leída no se cambian las tarjetas: podría retirar una añadida mientras tanto.
+    const blind = await tool("update_idea", { ideaId: id, cards: [{ id: recall.id }], warningsReviewed: true });
+    expect(blind.isError).toBe(true);
+    expect(blind.data).toContain("expectedUpdatedAt");
     expect((await attempt([])).isError).toBe(true);
     expect(await whole(id!)).toEqual(before);
+  });
+
+  it("una tarjeta que solo trae su id se queda como está, aunque no tenga respuesta; la que trae texto se sustituye entera", async () => {
+    const { tool, store, notebook, whole } = await connect();
+    // Como las crea la app: recordar sin respuesta propia (vale la rúbrica) y explicar con la suya.
+    await store.addIdeas([
+      {
+        idea: {
+          id: "idea-app",
+          notebookId: notebook.id,
+          title: "La mitocondria produce el ATP de la célula",
+          rubric: ["Produce ATP"],
+          topics: [],
+          links: [],
+          cards: [
+            { id: "c-recall", form: "recall", prompt: "¿Qué produce la mitocondria?", media: [{ kind: "image", url: "https://example.com/m.png" }] },
+            { id: "c-explain", form: "explain", prompt: "¿Por que el musculo tiene tantas?", answer: "Porque gasta mucho ATP.", media: [] },
+          ],
+          createdAt: "2026-12-01T09:00:00.000Z",
+        },
+      },
+    ]);
+    const before = await whole("idea-app");
+    const fixed = await tool("update_idea", {
+      ideaId: "idea-app",
+      cards: [{ id: "c-recall" }, { id: "c-explain", form: "explain", prompt: "¿Por qué el músculo tiene tantas?" }],
+      expectedUpdatedAt: before.updatedAt,
+    });
+    expect(fixed.isError).toBe(false);
+    expect(fixed.data.retiredCards).toBe(0);
+    const after = await whole("idea-app");
+    expect(after.cards[0]).toEqual(before.cards[0]);
+    // El texto nuevo sustituye a la tarjeta entera: la respuesta que no se repite se quita.
+    expect(after.cards[1]).toEqual({ id: "c-explain", form: "explain", prompt: "¿Por qué el músculo tiene tantas?", media: [] });
   });
 
   it("dice qué falta cuando no hay nada que cambiar o la idea no existe", async () => {
@@ -239,5 +283,38 @@ describe("unlink_ideas", () => {
     const missing = await tool("unlink_ideas", { links: [{ from: a, to: "no-existe", type: "related" }] });
     expect(missing.isError).toBe(true);
     expect(missing.data).toContain("no-existe");
+  });
+
+  it("quita un enlace a una idea que ya no existe", async () => {
+    const { tool, store, notebook, whole } = await connect();
+    await store.addIdeas([
+      {
+        idea: {
+          id: "suelta",
+          notebookId: notebook.id,
+          title: "A",
+          rubric: ["a"],
+          topics: [],
+          links: [
+            { type: "related", ideaId: "borrada" },
+            { type: "prerequisite", ideaId: "borrada" },
+          ],
+          cards: [{ id: "c", form: "recall", prompt: "¿A?", answer: "a", media: [] }],
+          createdAt: "2026-12-01T09:00:00.000Z",
+        },
+      },
+    ]);
+    // Desde cualquiera de los dos lados en un enlace simétrico; el prerrequisito, solo desde quien lo tiene.
+    const wrong = await tool("unlink_ideas", { links: [{ from: "borrada", to: "suelta", type: "prerequisite" }] });
+    expect(wrong.isError).toBe(true);
+    expect(wrong.data).toContain("borrada");
+    const result = await tool("unlink_ideas", {
+      links: [
+        { from: "borrada", to: "suelta", type: "related" },
+        { from: "suelta", to: "borrada", type: "prerequisite" },
+      ],
+    });
+    expect(result.data).toEqual({ unlinked: 2, notLinked: 0 });
+    expect((await whole("suelta")).links).toEqual([]);
   });
 });

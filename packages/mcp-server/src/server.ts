@@ -130,14 +130,31 @@ const CardInput = z.union(
   },
 );
 
-// Al editar, cada tarjeta dice su forma (la de una tarjeta que ya existe no cambia) y puede traer su `id`.
+// Al editar, una tarjeta que solo trae su `id` se queda como está (también las que no tienen respuesta
+// propia, que se crean así en la app). La que trae texto dice su forma, que en una tarjeta que ya existe
+// no cambia, y sustituye a la guardada.
 const CardKeptId = Id.optional().describe(
   "Id de la tarjeta que ya existe (de get_ideas) para conservarla con este texto; sin él se crea una tarjeta nueva",
 );
-const CardEditInput = z.union([CardNeedingAnswer.extend({ id: CardKeptId }), CardOtherForm.extend({ id: CardKeptId })], {
-  error:
-    'Tarjeta no válida: lleva un "prompt" con texto, su forma en "form" y, si es "recall" o "apply", su respuesta en "answer"',
-});
+// `strictObject` no vale para la que solo trae su id: sus claves de más no abortan y, al ser la única opción
+// sin abortar, la unión devolvería ese fallo («claves no reconocidas») para cualquier tarjeta mal escrita.
+const Absent = z.never().optional();
+const CardEditInput = z.union(
+  [
+    z.object({
+      id: Id.describe("Id de una tarjeta de la idea que se queda como está"),
+      form: Absent,
+      prompt: Absent,
+      answer: Absent,
+    }),
+    CardNeedingAnswer.extend({ id: CardKeptId }),
+    CardOtherForm.extend({ id: CardKeptId }),
+  ],
+  {
+    error:
+      'Tarjeta no válida: o solo su "id" para dejarla como está, o un "prompt" con texto, su forma en "form" y, si es "recall" o "apply", su respuesta en "answer"',
+  },
+);
 
 /** Texto con el que una herramienta devuelve los avisos de una propuesta sin guardarla. */
 const warningsFailure = (tool: string, warnings: readonly string[]) =>
@@ -754,10 +771,13 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       description:
         "Corrige una idea que ya existe: su título, rúbrica, explicación, temas o tarjetas. Lo que no pases se queda como " +
         "está, y la idea conserva su progreso y sus enlaces. Léela antes con get_ideas, sigue la guía de add_ideas, enseña " +
-        "a la persona cómo era y cómo queda, y llama solo cuando lo apruebe. `cards` sustituye la lista entera: las " +
-        "tarjetas que traen su `id` se conservan con el texto nuevo, las que no lo traen se crean y las que falten se " +
-        "retiran. Si una idea junta varias cosas, déjala en una sola y propón las demás con add_ideas. Revisa el " +
-        "resultado igual que add_ideas: si devuelve avisos no ha guardado nada.",
+        "a la persona cómo era y cómo queda, y llama solo cuando lo apruebe. Pasa siempre en `expectedUpdatedAt` la " +
+        "versión que leíste: si la idea cambió mientras tanto no se guarda nada; vuelve a leerla y enseña de nuevo el " +
+        "cambio. `cards` sustituye la lista entera: una tarjeta que solo trae su `id` se queda como está; una que trae " +
+        "su `id` y texto se conserva con ese texto (que la sustituye entero: repite su `answer` si la tenía y quieres " +
+        "conservarla); las que no traen `id` se crean y las que falten se retiran. Si una idea junta varias cosas, " +
+        "déjala en una sola y propón las demás con add_ideas. Revisa el resultado igual que add_ideas: si devuelve " +
+        "avisos no ha guardado nada.",
       inputSchema: {
         ideaId: Id,
         title: z.string().min(1).optional(),
@@ -768,7 +788,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         expectedUpdatedAt: Timestamp.nullable()
           .optional()
           .describe(
-            "Versión de la idea vista en get_ideas (`updatedAt`, o null si no tenía): si la idea cambió después, no se guarda nada",
+            "Versión de la idea vista en get_ideas (`updatedAt`, o null si no tenía): si la idea cambió después, no se guarda nada. Obligatoria al cambiar las tarjetas",
           ),
         warningsReviewed: WarningsReviewed,
       },
@@ -784,36 +804,54 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       if ([title, rubric, explanation, topics, cards].every((field) => field === undefined)) {
         return fail("No has indicado nada que cambiar: pasa title, rubric, explanation, topics o cards.");
       }
+      // `cards` sustituye la lista: sin la versión leída, retiraría una tarjeta añadida mientras la persona decidía.
+      if (cards !== undefined && expectedUpdatedAt === undefined) {
+        return fail(
+          "Para cambiar las tarjetas pasa en `expectedUpdatedAt` la versión de la idea que leíste con get_ideas (su `updatedAt`, o null si no tenía).",
+        );
+      }
       type Outcome = { error: string } | { warnings: string[] } | { idea: Idea; retired: number };
       const outcome = await store.updateIdeas<Outcome>([ideaId], (found) => {
         const stop = (result: Outcome) => ({ save: new Map<string, Idea>(), result });
         const idea = found.get(ideaId);
         if (!idea) return stop({ error: `No existe la idea ${ideaId}.` });
         if (expectedUpdatedAt !== undefined && !matchesExpectedUpdatedAt(idea.updatedAt, expectedUpdatedAt)) {
-          return stop({ error: `La idea ${ideaId} ha cambiado desde que la leíste: vuelve a leerla con get_ideas.` });
+          return stop({
+            error: `La idea ${ideaId} ha cambiado desde que la leíste: vuelve a leerla con get_ideas y enseña de nuevo el cambio a la persona.`,
+          });
         }
         let nextCards: Card[] = idea.cards;
         if (cards !== undefined) {
           const existing = new Map(idea.cards.map((c) => [c.id, c]));
           const kept = new Set<string>();
           nextCards = [];
-          for (const { id, form, prompt, answer } of cards) {
-            const content = { form, prompt, ...(answer !== undefined ? { answer } : {}) };
+          for (const input of cards) {
+            const { id } = input;
+            const content =
+              input.prompt !== undefined
+                ? { form: input.form, prompt: input.prompt, ...(input.answer !== undefined ? { answer: input.answer } : {}) }
+                : undefined;
             if (id === undefined) {
-              nextCards.push({ ...content, id: randomUUID(), media: [] });
+              nextCards.push({ ...content!, id: randomUUID(), media: [] });
               continue;
             }
             const card = existing.get(id);
             if (!card) {
-              return stop({ error: `La idea no tiene ninguna tarjeta ${id}: quítale el "id" para crearla como nueva.` });
-            }
-            if (kept.has(id)) return stop({ error: `La tarjeta ${id} está repetida.` });
-            if (card.form !== form) {
               return stop({
-                error: `La tarjeta ${id} es de forma "${card.form}" y la forma de una tarjeta no cambia: quítale el "id" para crear otra en "${form}".`,
+                error: `La idea no tiene ninguna tarjeta ${id}: para crear una tarjeta nueva no le pongas "id".`,
               });
             }
+            if (kept.has(id)) return stop({ error: `La tarjeta ${id} está repetida.` });
             kept.add(id);
+            if (!content) {
+              nextCards.push(card);
+              continue;
+            }
+            if (card.form !== content.form) {
+              return stop({
+                error: `La tarjeta ${id} es de forma "${card.form}" y la forma de una tarjeta no cambia: quítale el "id" para crear otra en "${content.form}".`,
+              });
+            }
             // La IA no ve ni envía los adjuntos: los de una tarjeta que se conserva siguen con ella.
             nextCards.push({ ...content, id, media: card.media });
           }
@@ -950,15 +988,19 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     async ({ links }) => {
       const ids = [...new Set(links.flatMap((l) => [l.from, l.to]))];
       const outcome = await store.updateIdeas<{ error: string } | { unlinked: number }>(ids, (found) => {
-        const missing = ids.filter((id) => !found.has(id));
-        if (missing.length > 0) return { save: new Map(), result: { error: `No existen estas ideas: ${missing.join(", ")}.` } };
         const { changed, remove } = linkChanges(found, now());
+        const missing = new Set<string>();
         let unlinked = 0;
         for (const { from, to, type } of links) {
-          const removed = remove(from, type, to);
+          const removed = found.has(from) && remove(from, type, to);
           // Contraste y relacionada están en las dos ideas, y en datos antiguos puede faltar un lado.
-          const removedBack = type !== "prerequisite" && remove(to, type, from);
+          const removedBack = type !== "prerequisite" && found.has(to) && remove(to, type, from);
           if (removed || removedBack) unlinked += 1;
+          // Un enlace a una idea que ya no existe se puede quitar; si no había nada que quitar, es un id equivocado.
+          else for (const id of [from, to]) if (!found.has(id)) missing.add(id);
+        }
+        if (missing.size > 0) {
+          return { save: new Map(), result: { error: `No existen estas ideas: ${[...missing].join(", ")}.` } };
         }
         return { save: changed, result: { unlinked } };
       });
