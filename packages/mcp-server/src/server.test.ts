@@ -1664,7 +1664,8 @@ describe("servidor MCP", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
+    // Arranca varios procesos de Node: en una máquina lenta tarda más que los 5 s por defecto.
+  }, 30_000);
 
   it("record_review rechaza bridge: true con pace: light, reconcilia la cola en una sola lectura y valida Id en todas las herramientas", async () => {
     const base = memoryStore(undefined, { now: () => clock });
