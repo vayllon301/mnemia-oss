@@ -89,6 +89,7 @@ describe("update_idea", () => {
     expect(free.required).toEqual(expect.arrayContaining(["prompt", "form"]));
     expect(free.required).not.toContain("answer");
     for (const branch of [needs, free]) {
+      expect(branch.additionalProperties).toBe(false);
       expect(branch.properties.id).toBeDefined();
       expect(branch.required).not.toContain("id");
     }
@@ -200,6 +201,12 @@ describe("update_idea", () => {
     const typo = await attempt([{ id: recall.id, question: "¿Qué es un riesgo de datos?" }]);
     expect(typo.isError).toBe(true);
     expect(typo.data).toContain("question");
+    // Ni crea una tarjeta nueva retirando la que se quería conservar.
+    for (const card of [RECALL, { form: "explain", prompt: "¿Por qué aparece?" }]) {
+      const wrongKey = await attempt([{ cardId: recall.id, ...card }]);
+      expect(wrongKey.isError).toBe(true);
+      expect(wrongKey.data).toContain("cardId");
+    }
     // Sin la versión leída no se cambian las tarjetas: podría retirar una añadida mientras tanto.
     const blind = await tool("update_idea", { ideaId: id, cards: [{ id: recall.id }], warningsReviewed: true });
     expect(blind.isError).toBe(true);

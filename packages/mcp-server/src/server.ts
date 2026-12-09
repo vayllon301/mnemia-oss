@@ -136,10 +136,11 @@ const CardInput = z.union(
 const CardKeptId = Id.optional().describe(
   "Id de la tarjeta que ya existe (de get_ideas) para conservarla con este texto; sin él se crea una tarjeta nueva",
 );
-// La que solo trae su id no admite nada más: con una clave mal escrita («question») la tarjeta se quedaría
-// igual sin avisar. Las claves de más de un objeto estricto no abortan, y la unión devolvería ese fallo
-// («claves no reconocidas») para cualquier tarjeta mal escrita por ser la única opción sin abortar: por eso
-// las de una tarjeta con texto se declaran aquí como ausentes, que sí aborta.
+// Ninguna opción admite claves de más: con una mal escrita, la tarjeta que solo trae su id se quedaría igual
+// sin avisar («question») y la que trae texto se crearía como nueva, retirando la que se quería conservar
+// («cardId»). Las claves de más de un objeto estricto no abortan, y la unión devolvería ese fallo («claves no
+// reconocidas») para cualquier tarjeta mal escrita si fuera la única opción sin abortar: por eso las de una
+// tarjeta con texto se declaran en la primera opción como ausentes, que sí aborta.
 const Absent = z.never().optional();
 const CardEditInput = z.union(
   [
@@ -149,8 +150,8 @@ const CardEditInput = z.union(
       prompt: Absent,
       answer: Absent,
     }),
-    CardNeedingAnswer.extend({ id: CardKeptId }),
-    CardOtherForm.extend({ id: CardKeptId }),
+    CardNeedingAnswer.extend({ id: CardKeptId }).strict(),
+    CardOtherForm.extend({ id: CardKeptId }).strict(),
   ],
   {
     error:
