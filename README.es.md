@@ -42,6 +42,10 @@ que quieras conservar. Se repasan a partir del día siguiente: hasta entonces, u
 instalación nueva no tiene nada que repasar y la sesión dice cuándo toca la
 primera idea aceptada.
 
+Las descripciones y los mensajes del servidor están en inglés, porque quien los lee
+es la IA. Le piden que te hable en tu idioma y que escriba tus ideas en el de cada
+cuaderno, que puede ser cualquiera.
+
 ## Desarrollo
 
 Requisitos: Node 22.13+ y pnpm 10 (`corepack enable`).

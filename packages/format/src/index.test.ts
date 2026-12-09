@@ -59,6 +59,15 @@ describe("formato", () => {
     expect(Idea.safeParse({ ...idea("i1"), notebookId: "n1", createdAt: now, source: { provider: "claude", conversationTitle: "x".repeat(201) } }).success).toBe(false);
   });
 
+  it("sin idioma, un cuaderno o una colección están en inglés; el que se indica se respeta", () => {
+    const notebook = { id: "n1", title: "Arte", createdAt: now };
+    const { language, ...withoutLanguage } = collection;
+    expect(Notebook.parse(notebook).language).toBe("en");
+    expect(Notebook.parse({ ...notebook, language: "pt-BR" }).language).toBe("pt-BR");
+    expect(Collection.parse(withoutLanguage).language).toBe("en");
+    expect(Collection.parse({ ...withoutLanguage, language }).language).toBe("es");
+  });
+
   it("los temas se guardan en forma canónica", () => {
     const parsed = Idea.parse({
       id: "i1",
@@ -89,10 +98,10 @@ describe("formato", () => {
   it("rechaza tarjetas con el id repetido, enlaces repetidos o a la propia idea, y medios que no sean https", () => {
     const base = { id: "i1", notebookId: "n1", title: "t", rubric: ["x"], createdAt: now };
     const card = { id: "c1", form: "recall", prompt: "¿?" };
-    expect(() => Idea.parse({ ...base, cards: [card, card] })).toThrow(/tarjeta repetido/);
+    expect(() => Idea.parse({ ...base, cards: [card, card] })).toThrow(/Duplicate card id/);
     const link = { type: "related", ideaId: "i2" };
-    expect(() => Idea.parse({ ...base, cards: [card], links: [link, link] })).toThrow(/Enlace repetido/);
-    expect(() => Idea.parse({ ...base, cards: [card], links: [{ type: "related", ideaId: "i1" }] })).toThrow(/consigo misma/);
+    expect(() => Idea.parse({ ...base, cards: [card], links: [link, link] })).toThrow(/Duplicate link/);
+    expect(() => Idea.parse({ ...base, cards: [card], links: [{ type: "related", ideaId: "i1" }] })).toThrow(/cannot link to itself/);
     const media = (url: string) => Card.safeParse({ ...card, media: [{ kind: "image", url }] }).success;
     expect(media("https://ejemplo.org/foto.png")).toBe(true);
     expect(["javascript:alert(1)", "data:text/html,x", "file:///etc/passwd", "http://ejemplo.org/a.png"].some(media)).toBe(false);

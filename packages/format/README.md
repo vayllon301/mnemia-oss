@@ -45,8 +45,9 @@ const { ideas } = parseCollectionFile(JSON.parse(JSON.stringify(file)));
 console.log(ideas[0]?.title);
 ```
 
-`language` defaults to `"es"`, so set it if your content is in another language.
-Mnemia's own validation messages are in Spanish; the rest are Zod's defaults.
+`language` is a BCP 47 code. It defaults to `"en"`, so set it if your content is in
+another language. Files written by Mnemia always carry it. Validation messages are in
+English.
 
 A collection file carries `format: "mnemia.collection"` and a `version`
 (`FORMAT_VERSION`). Files with a different version are rejected.

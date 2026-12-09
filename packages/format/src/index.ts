@@ -12,6 +12,9 @@
  * Card → tarjeta, Form → forma, rubric → rúbrica, topics → temas,
  * Link → enlace, Review → repaso, Grade → calificación, Pace → ritmo,
  * Collection → colección.
+ *
+ * Los mensajes de validación van en inglés, como los de Zod: son para quien
+ * programa. Las apps dicen los suyos en el idioma de la persona.
  */
 import { z } from "zod";
 
@@ -71,7 +74,7 @@ export const Id = z
   .max(MAX_ID_LENGTH)
   .refine(
     (value) => isWellFormedUnicode(value) && !hasControlChars(value),
-    "El identificador debe ser texto Unicode válido sin sustitutos sueltos ni caracteres de control",
+    "The id must be well-formed Unicode text without lone surrogates or control characters",
   );
 
 /**
@@ -80,7 +83,7 @@ export const Id = z
  */
 export const Timestamp = z.iso
   .datetime()
-  .refine((s) => !/\.\d{4,}/.test(s), "La fecha admite milisegundos como mucho");
+  .refine((s) => !/\.\d{4,}/.test(s), "Timestamps allow millisecond precision at most");
 
 /** Texto obligatorio: no vale vacío ni solo espacios. */
 const Text = z.string().trim().min(1);
@@ -194,14 +197,14 @@ function checkIdea(
   if (idea.explanation === undefined) delete idea.explanation;
   const cards = new Set<string>();
   idea.cards.forEach((card, i) => {
-    if (cards.has(card.id)) ctx.addIssue({ code: "custom", message: `Id de tarjeta repetido: ${card.id}`, path: ["cards", i, "id"] });
+    if (cards.has(card.id)) ctx.addIssue({ code: "custom", message: `Duplicate card id: ${card.id}`, path: ["cards", i, "id"] });
     cards.add(card.id);
   });
   const links = new Set<string>();
   idea.links.forEach((link, i) => {
     const key = `${link.type}:${link.ideaId}`;
-    if (link.ideaId === idea.id) ctx.addIssue({ code: "custom", message: "Una idea no se enlaza consigo misma", path: ["links", i] });
-    if (links.has(key)) ctx.addIssue({ code: "custom", message: `Enlace repetido: ${key}`, path: ["links", i] });
+    if (link.ideaId === idea.id) ctx.addIssue({ code: "custom", message: "An idea cannot link to itself", path: ["links", i] });
+    if (links.has(key)) ctx.addIssue({ code: "custom", message: `Duplicate link: ${key}`, path: ["links", i] });
     links.add(key);
   });
 }
@@ -233,7 +236,7 @@ export const Notebook = z.object({
   title: Text,
   description: z.string().optional(),
   /** Código BCP 47, por ejemplo "es" o "en-US". */
-  language: z.string().default("es"),
+  language: z.string().default("en"),
   /**
    * URL de la imagen de portada (http o https). Es de la persona, no del
    * contenido: no pasa a las colecciones.
@@ -331,9 +334,9 @@ export function alignReview<T extends { cardId?: string | undefined; form?: Form
       retiredCards && Object.hasOwn(retiredCards, review.cardId) ? retiredCards[review.cardId] : undefined;
     const retiredForm = typeof retired === "string" ? retired : retired?.form;
     if (retiredForm) return { ok: true, review: { ...review, form: retiredForm } };
-    return { ok: false, reason: `La tarjeta ${review.cardId} no es de la idea ${idea.id}` };
+    return { ok: false, reason: `Card ${review.cardId} does not belong to idea ${idea.id}` };
   }
-  if (!review.form) return { ok: false, reason: "Indica la tarjeta (cardId) o la forma (form) con la que se preguntó" };
+  if (!review.form) return { ok: false, reason: "Provide the card (cardId) or the form (form) used to ask the question" };
   return { ok: true, review: { ...review, form: review.form } };
 }
 
@@ -342,7 +345,7 @@ export const Collection = z.object({
   id: Id,
   title: Text,
   description: z.string().optional(),
-  language: z.string().default("es"),
+  language: z.string().default("en"),
   author: z.string().optional(),
   /** Licencia SPDX del contenido, por ejemplo "CC-BY-4.0". */
   license: z.string().optional(),
@@ -364,7 +367,7 @@ export const CollectionFile = z
   .superRefine((file, ctx) => {
     const ids = new Set<string>();
     file.ideas.forEach((idea, i) => {
-      if (ids.has(idea.id)) ctx.addIssue({ code: "custom", message: `Id de idea repetido: ${idea.id}`, path: ["ideas", i, "id"] });
+      if (ids.has(idea.id)) ctx.addIssue({ code: "custom", message: `Duplicate idea id: ${idea.id}`, path: ["ideas", i, "id"] });
       ids.add(idea.id);
     });
     file.ideas.forEach((idea, i) => {
@@ -372,7 +375,7 @@ export const CollectionFile = z
         if (!ids.has(link.ideaId)) {
           ctx.addIssue({
             code: "custom",
-            message: `El enlace apunta a una idea que no está en la colección: ${link.ideaId}`,
+            message: `The link points to an idea that is not in the collection: ${link.ideaId}`,
             path: ["ideas", i, "links", j, "ideaId"],
           });
         }

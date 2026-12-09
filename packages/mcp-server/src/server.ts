@@ -46,66 +46,78 @@ const json = (value: unknown) => ({ content: [{ type: "text" as const, text: JSO
 const fail = (message: string) => ({ content: [{ type: "text" as const, text: message }], isError: true });
 
 const unknownNotebook = (id: string) =>
-  fail(`No existe el cuaderno ${id}. Hace falta su id, no su título: usa list_notebooks o create_notebook.`);
+  fail(`Notebook ${id} does not exist. Pass its id, not its title: use list_notebooks or create_notebook.`);
 
+// Todo lo que lee la IA va en inglés, sea cual sea el idioma de la persona. Por eso dice en qué idioma hablarle y
+// en cuál escribir lo que se guarda: sin ello, la IA tiende a escribir en el de las instrucciones.
 /** Guía para que la IA saque buenas ideas de la conversación. */
-export const EXTRACT_IDEAS_GUIDE = `Convierte lo aprendido en esta conversación en ideas de Mnemia.
-Sigue "Make It Stick": se aprende recuperando la idea, no reconociéndola.
+export const EXTRACT_IDEAS_GUIDE = `Turn what was learned in this conversation into Mnemia ideas.
+Follow "Make It Stick": people learn by recalling an idea, not by recognizing it.
 
-Qué proponer
-- Pocas y buenas: lo que la persona no sabía, le costó entender o dijo que quiere recordar. Lo normal son entre
-  3 y 10 por conversación. Deja fuera lo trivial, lo que ya sabía y los datos que se consultan (cifras sueltas,
-  catálogos). Di qué has dejado fuera; si la persona pide más, añádelas.
-- Una idea es UNA cosa. Si contestarla obliga a enumerar (tipos, pasos, ventajas), no hagas una tarjeta
-  «enumera los N»: haz una idea por cada elemento que merezca la pena, o una sobre el criterio que los ordena,
-  y enlázalas.
-- No dupliques: mira antes list_ideas. Escribe en el idioma del cuaderno.
+Language
+- This guide is in English, but it does not set the language you use. Talk to the person in their own language.
+- Write everything you save (titles, rubrics, explanations, topics and cards) in the language of the notebook:
+  its "language" in list_notebooks or, if the ideas it already has are in another language, the language of those ideas. For a new
+  notebook, use the language of the conversation and pass its code to create_notebook.
 
-Cada idea
-- "title": la idea como afirmación completa en una frase («X hace Y porque Z»), no un rótulo («Tipos de X»).
-- "rubric": de 1 a 3 puntos que debe tener una respuesta correcta. Si hacen falta más, son varias ideas.
-- "explanation": el porqué de la idea con un ejemplo concreto, en pocas frases.
-- "topics": de 1 a 3 temas, para que el repaso pueda intercalarlos.
-- "excerpt": la frase de la conversación de la que sale la idea.
+What to propose
+- Few and good: what the person did not know, found hard to understand or said they want to remember. Between 3 and
+  10 per conversation is normal. Leave out trivial things, what they already knew and facts people look up (isolated
+  figures, catalogs). Say what you left out; if the person asks for more, add it.
+- An idea is ONE thing. If answering it means enumerating (types, steps, advantages), do not make a "list the N"
+  card: make one idea for each item worth remembering, or one about the criterion that organizes them, and link
+  them.
+- Do not create duplicates: check list_ideas first.
 
-Cada tarjeta ("cards")
-- Pon primero una de forma "recall" (recordar) cuya respuesta sea la idea del título. Añade otra, en una forma
-  distinta, solo si aporta: "explain" (explicar el porqué), "apply" (usarla en un caso concreto con datos, que
-  no sea el ejemplo de la explicación), "connect" (relacionarla con otra idea) o "tell" (contarla entera).
-- La pregunta se entiende sola, sin la conversación delante, tiene una única respuesta correcta y no la deja
-  ver en el enunciado. Mejor un caso o un porqué que «define X».
-- "answer": la respuesta a ESA pregunta, en una o dos frases. Es obligatoria en "recall" y "apply"; en las
-  demás formas, ponla si la rúbrica no contesta a esa pregunta. Todo lo que pide la pregunta está en la respuesta, y la respuesta no
-  trae nada que la pregunta no pida.
+Each idea
+- "title": the idea as a complete statement in one sentence ("X does Y because Z"), not a label ("Types of X").
+- "rubric": 1 to 3 points that a correct answer must have. If it needs more, it is several ideas.
+- "explanation": the reason behind the idea with a concrete example, in a few sentences.
+- "topics": 1 to 3 topics, so that reviews can interleave them.
+- "excerpt": the sentence in the conversation that the idea comes from, as it was written.
 
-Ejemplo
-- Mal: título «Tipos de riesgos de un procesador segmentado»; tarjeta «Enumera y define los tres tipos».
-- Bien: título «Hay un riesgo de datos cuando una instrucción necesita un resultado que otra anterior aún no
-  ha escrito»; "recall": «¿Qué tiene que pasar entre dos instrucciones para que haya un riesgo de datos?», con
-  su respuesta; "apply": «add x1,x2,x3 y después sub x4,x1,x5, sin anticipación: ¿qué riesgo hay y por qué?»,
-  con su respuesta.
+Each card ("cards")
+- Put first a card in the "recall" form whose answer is the idea in the title. Add another, in a different form,
+  only if it contributes something: "explain" (explain the reason), "apply" (use it in a concrete case with data,
+  other than the example in the explanation), "connect" (relate it to another idea) or "tell" (tell the whole idea).
+- The question makes sense on its own, without the conversation in view, has a single correct answer and does not
+  give it away in its wording. A case or a "why" is better than "define X".
+- "answer": the answer to THAT question, in one or two sentences. It is required in "recall" and "apply"; in the
+  other forms, include it if the rubric does not answer that question. Everything the question asks for is in the
+  answer, and the answer contains nothing that the question does not ask for.
 
-Cómo guardarlas
-- "conversationTitle" (en add_ideas): un título breve de la conversación, de 2 a 6 palabras y en el idioma de la
-  persona (por ejemplo "Fotosíntesis y respiración"). La bandeja agrupa las ideas por conversación con él: usa el
-  mismo título en cada add_ideas de una misma conversación.
-- Guarda cada idea en el cuaderno de su materia (list_notebooks); si ninguno encaja, propón crear uno.
-Muestra las ideas a la persona antes de guardarlas con add_ideas. add_ideas revisa la propuesta: si devuelve
-avisos no ha guardado nada; corrige lo que señalan y vuelve a llamar. Las ideas entran en la bandeja para que
-la persona las acepte (accept_ideas) o las archive (archive_ideas), y su primer repaso empieza al día siguiente.
-Después enlázalas con link_ideas solo cuando una haga falta para entender otra ("prerequisite") o cuando dos se
-confundan ("contrast"); "related" con moderación. Una pareja es contraste o relacionada, no las dos.`;
+Example
+- Bad: title "Types of hazards in a pipelined processor"; card "List and define the three types".
+- Good: title "There is a data hazard when an instruction needs a result that an earlier one has not written yet";
+  "recall": "What has to happen between two instructions for there to be a data hazard?", with its answer;
+  "apply": "add x1,x2,x3 and then sub x4,x1,x5, without forwarding: which hazard is there, and why?", with its
+  answer.
+
+How to save them
+- "conversationTitle" (in add_ideas): a short title for the conversation, 2 to 6 words in the person's language (for
+  example "Photosynthesis and respiration"). The inbox groups ideas by conversation with it: use the same title in
+  every add_ideas call of the same conversation.
+- Save each idea in the notebook for its subject (list_notebooks); if none fits, suggest creating one.
+Show the ideas to the person before saving them with add_ideas. add_ideas checks the proposal: if it returns
+warnings, it has saved nothing; fix what they point out and call it again. Ideas go to the inbox for the person to
+accept (accept_ideas) or archive (archive_ideas), and their first review is from the next day on.
+Then link them with link_ideas only when one is needed to understand another ("prerequisite") or when two are easily
+confused ("contrast"); use "related" sparingly. A pair is either contrast or related, not both.`;
 
 /** Lo que la IA lee al conectarse, antes de ver ninguna herramienta. */
-export const SERVER_INSTRUCTIONS = `Mnemia guarda las ideas que la persona quiere recordar y se las pregunta con repetición espaciada.
-- Proponer ideas: cuando la persona lo pida o al cerrar una conversación en la que ha aprendido algo, ofrécele
-  guardar lo que merece la pena. Sigue la guía de add_ideas: pocas ideas, una cosa por idea y cada tarjeta con
-  su respuesta. Enséñale siempre la propuesta antes de guardarla; nada se activa sin que la acepte.
-- Mejorar ideas que ya existen: léelas enteras con get_ideas y corrígelas con update_idea, con la misma guía.
-  Enséñale el cambio antes de guardarlo. La idea conserva su progreso.
-- Repasar: get_review_session y record_review. Muestra solo la pregunta, espera su respuesta y enseña después
-  la correcta. La calificación la pone la persona.
-- Los cuadernos y las ideas se nombran por id: empieza por list_notebooks.`;
+export const SERVER_INSTRUCTIONS = `Mnemia stores the ideas a person wants to remember and asks about them with spaced repetition.
+- Language: these instructions and the tools are in English, but that does not set the language you use. Always talk
+  to the person in their own language. Write ideas and cards in the language of the notebook (its "language" in
+  list_notebooks or, if the ideas it already has are in another language, the language of those ideas) and, for a new notebook, in the
+  language of the conversation.
+- Propose ideas: when the person asks for it, or at the end of a conversation in which they learned something, offer
+  to save what is worth keeping. Follow the guide in add_ideas: few ideas, one thing per idea and every card with
+  its answer. Always show them the proposal before saving it; nothing becomes active until they accept it.
+- Improve existing ideas: read them in full with get_ideas and correct them with update_idea, following the same
+  guide. Show the person the change before saving it. The idea keeps its progress.
+- Review: get_review_session and record_review. Show only the question, wait for their answer and then show the
+  correct one. The person decides the grade.
+- Notebooks and ideas are referred to by id: start with list_notebooks.`;
 
 export interface MnemiaServerOptions {
   /** Reloj inyectable para pruebas. */
@@ -114,20 +126,20 @@ export interface MnemiaServerOptions {
 
 // Mismas reglas que el formato: lo que entra por aquí tiene que poder exportarse después.
 // Una unión, y no una comprobación aparte, para que el esquema que ve la IA diga cuándo hace falta `answer`.
-const ANSWER_HELP = "Respuesta a esta pregunta, en una o dos frases";
+const ANSWER_HELP = "Answer to this question, in one or two sentences";
 const CardNeedingAnswer = Card.pick({ prompt: true }).extend({
   form: Form.extract(FORMS_NEEDING_ANSWER),
-  answer: Card.shape.answer.unwrap().describe(`${ANSWER_HELP}. Obligatoria en esta forma`),
+  answer: Card.shape.answer.unwrap().describe(`${ANSWER_HELP}. Required in this form`),
 });
 const CardOtherForm = Card.pick({ prompt: true }).extend({
   form: Form.exclude(FORMS_NEEDING_ANSWER),
-  answer: Card.shape.answer.describe(`${ANSWER_HELP}. Ponla si la rúbrica de la idea no contesta a esta pregunta`),
+  answer: Card.shape.answer.describe(`${ANSWER_HELP}. Include it if the idea's rubric does not answer this question`),
 });
 const CardInput = z.union(
   [CardNeedingAnswer.extend({ form: Form.extract(FORMS_NEEDING_ANSWER).default("recall") }), CardOtherForm],
   {
     error:
-      'Tarjeta no válida: lleva un "prompt" con texto, una forma conocida y, si es "recall" (la forma por defecto) o "apply", su respuesta en "answer"',
+      'Invalid card: it needs a "prompt" with text, a known form and, if that is "recall" (the default form) or "apply", its answer in "answer"',
   },
 );
 
@@ -135,7 +147,7 @@ const CardInput = z.union(
 // propia, que se crean así en la app). La que trae texto dice su forma, que en una tarjeta que ya existe
 // no cambia, y sustituye a la guardada.
 const CardKeptId = Id.optional().describe(
-  "Id de la tarjeta que ya existe (de get_ideas) para conservarla con este texto; sin él se crea una tarjeta nueva",
+  "Id of the existing card (from get_ideas) to keep it with this text; without it, a new card is created",
 );
 // Ninguna opción admite claves de más: con una mal escrita, la tarjeta que solo trae su id se quedaría igual
 // sin avisar («question») y la que trae texto se crearía como nueva, retirando la que se quería conservar
@@ -146,7 +158,7 @@ const Absent = z.never().optional();
 const CardEditInput = z.union(
   [
     z.strictObject({
-      id: Id.describe("Id de una tarjeta de la idea que se queda como está"),
+      id: Id.describe("Id of a card of the idea that stays as it is"),
       form: Absent,
       prompt: Absent,
       answer: Absent,
@@ -156,7 +168,7 @@ const CardEditInput = z.union(
   ],
   {
     error:
-      'Tarjeta no válida: o solo su "id" para dejarla como está, o un "prompt" con texto, su forma en "form" y, si es "recall" o "apply", su respuesta en "answer"',
+      'Invalid card: either just its "id" to leave it as it is, or a "prompt" with text, its form in "form" and, if that is "recall" or "apply", its answer in "answer"',
   },
 );
 
@@ -173,16 +185,16 @@ function whyEmpty(ideas: readonly StoredIdea[]) {
 /** Texto con el que una herramienta devuelve los avisos de una propuesta sin guardarla. */
 const warningsFailure = (tool: string, warnings: readonly string[]) =>
   fail(
-    `No se ha guardado nada. Corrige la propuesta y vuelve a llamar a ${tool}:\n` +
+    `Nothing was saved. Fix the proposal and call ${tool} again:\n` +
       warnings.map((w) => `- ${w}`).join("\n") +
-      "\nSi después de corregirla queda algún aviso que no aplica, repite la llamada con `warningsReviewed: true`.",
+      "\nIf a warning that does not apply remains after fixing it, repeat the call with `warningsReviewed: true`.",
   );
 
 const WarningsReviewed = z
   .boolean()
   .default(false)
   .describe(
-    "Pásalo a true solo al reintentar, después de corregir lo que señalaban los avisos de la llamada anterior: guarda la propuesta aunque quede alguno que no aplica",
+    "Set it to true only when retrying, after fixing what the warnings of the previous call pointed out: it saves the proposal even if a warning that does not apply remains",
   );
 
 const FailureCount = z.number().int().nonnegative();
@@ -201,11 +213,11 @@ const FailuresRecord = z
   .unknown()
   .superRefine((val, ctx) => {
     if (typeof val !== "object" || val === null || Array.isArray(val)) {
-      ctx.addIssue({ code: "custom", message: "Se esperaba un objeto de fallos por id de idea" });
+      ctx.addIssue({ code: "custom", message: "Expected an object with failures by idea id" });
       return;
     }
     if (Object.keys(val).length > MAX_INPUT_ENTRIES) {
-      ctx.addIssue({ code: "custom", message: `Como mucho ${MAX_INPUT_ENTRIES} ideas` });
+      ctx.addIssue({ code: "custom", message: `At most ${MAX_INPUT_ENTRIES} ideas` });
       return;
     }
     for (const [k, v] of Object.entries(val)) {
@@ -243,11 +255,11 @@ const ExpectedUpdatedAtMap = z
   .unknown()
   .superRefine((val, ctx) => {
     if (typeof val !== "object" || val === null || Array.isArray(val)) {
-      ctx.addIssue({ code: "custom", message: "Se esperaba un objeto de id de idea a updatedAt o null" });
+      ctx.addIssue({ code: "custom", message: "Expected an object from idea id to updatedAt or null" });
       return;
     }
     if (Object.keys(val).length > MAX_INPUT_ENTRIES) {
-      ctx.addIssue({ code: "custom", message: `Como mucho ${MAX_INPUT_ENTRIES} ideas` });
+      ctx.addIssue({ code: "custom", message: `At most ${MAX_INPUT_ENTRIES} ideas` });
       return;
     }
     for (const [k, v] of Object.entries(val)) {
@@ -285,7 +297,7 @@ function missingExpectedVersions(
   return missing;
 }
 
-const TimeZoneInput = z.string().refine(isValidTimeZone, "Zona horaria IANA no válida");
+const TimeZoneInput = z.string().refine(isValidTimeZone, "Invalid IANA time zone");
 
 const REPEAT_GAP = 3;
 
@@ -341,18 +353,30 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
 
   server.registerPrompt(
     "extract_ideas",
-    { title: "Sacar ideas de la conversación", description: "Guía para convertir la conversación en ideas para repasar" },
+    { title: "Extract ideas from the conversation", description: "Guide to turn the conversation into ideas to review" },
     () => ({ messages: [{ role: "user", content: { type: "text", text: EXTRACT_IDEAS_GUIDE } }] }),
   );
 
   server.registerTool(
     "create_notebook",
     {
-      title: "Crear cuaderno",
-      description: "Crea un cuaderno: el contenedor de las ideas de la persona. Puede tratar varios temas.",
-      inputSchema: { title: Notebook.shape.title, description: z.string().optional(), language: z.string().default("es") },
+      title: "Create notebook",
+      description:
+        "Creates a notebook: the container for the person's ideas. It can cover several topics. " +
+        "Write its title and description in the language the person is learning in, and pass that language in `language`.",
+      inputSchema: {
+        title: Notebook.shape.title,
+        description: z.string().optional(),
+        language: z
+          .string()
+          .trim()
+          .min(1)
+          .describe(
+            'BCP 47 code of the language the person is learning in (the language of the conversation, not of these instructions), for example "en", "es", "pt-BR", "fr" or "de". The ideas in the notebook are written in it',
+          ),
+      },
       annotations: {
-        title: "Crear cuaderno",
+        title: "Create notebook",
         readOnlyHint: false,
         destructiveHint: false,
         idempotentHint: false,
@@ -375,11 +399,11 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
   server.registerTool(
     "list_notebooks",
     {
-      title: "Listar cuadernos",
-      description: "Lista los cuadernos con cuántas ideas activas tienen, cuántas tocan hoy y cuántas esperan en la bandeja.",
+      title: "List notebooks",
+      description: "Lists the notebooks with the language their ideas are written in (`language`), how many active ideas they have, how many are due today and how many are waiting in the inbox.",
       inputSchema: {},
       annotations: {
-        title: "Listar cuadernos",
+        title: "List notebooks",
         readOnlyHint: true,
         destructiveHint: false,
         idempotentHint: true,
@@ -396,7 +420,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
           const due = active.filter((i) => i.state.phase !== "new" && new Date(i.state.due).getTime() <= t).length;
           const fresh = active.filter((i) => i.state.phase === "new" && new Date(i.state.due).getTime() <= t).length;
           const inbox = own.filter((i) => i.status === "inbox").length;
-          return { id: n.id, title: n.title, ideas: active.length, due, new: fresh, inbox };
+          return { id: n.id, title: n.title, language: n.language, ideas: active.length, due, new: fresh, inbox };
         }),
       );
     },
@@ -405,12 +429,12 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
   server.registerTool(
     "list_ideas",
     {
-      title: "Listar ideas",
+      title: "List ideas",
       description:
-        "Lista las ideas guardadas (sin las preguntas), para no duplicarlas y para enlazarlas. Se puede filtrar por cuaderno, tema y situación.",
+        "Lists the saved ideas (without the questions), to avoid duplicates and to link them. It can be filtered by notebook, topic and status.",
       inputSchema: { notebookId: Id.optional(), topic: Topic.optional(), status: IdeaStatus.optional() },
       annotations: {
-        title: "Listar ideas",
+        title: "List ideas",
         readOnlyHint: true,
         destructiveHint: false,
         idempotentHint: true,
@@ -442,14 +466,14 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
   server.registerTool(
     "get_ideas",
     {
-      title: "Ver ideas enteras",
+      title: "View full ideas",
       description:
-        "Devuelve ideas enteras por su id (los da list_ideas): rúbrica, explicación, tarjetas con su id y su respuesta, " +
-        "enlaces, situación y versión (`updatedAt`, o `null` si aún no se ha editado). Sirve para revisarlas y corregirlas " +
-        "con update_idea. No la uses para repasar: enseña las respuestas.",
+        "Returns full ideas by id (list_ideas gives the ids): rubric, explanation, cards with their id and answer, links, " +
+        "status and version (`updatedAt`, or `null` if it has not been edited yet). Use it to check them and correct them " +
+        "with update_idea. Do not use it for reviews: it shows the answers.",
       inputSchema: { ideaIds: z.array(Id).min(1).max(50) },
       annotations: {
-        title: "Ver ideas enteras",
+        title: "View full ideas",
         readOnlyHint: true,
         destructiveHint: false,
         idempotentHint: true,
@@ -484,17 +508,17 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
   server.registerTool(
     "add_ideas",
     {
-      title: "Añadir ideas",
-      description: `Guarda ideas en la bandeja de un cuaderno, cada una con sus tarjetas. ${EXTRACT_IDEAS_GUIDE}`,
+      title: "Add ideas",
+      description: `Saves ideas in the inbox of a notebook, each with its cards. ${EXTRACT_IDEAS_GUIDE}`,
       inputSchema: {
         notebookId: Id,
-        provider: SourceProvider.default("manual").describe("IA desde la que se crean las ideas"),
+        provider: SourceProvider.default("manual").describe("AI the ideas are created from"),
         conversationTitle: z
           .string()
           .trim()
           .max(200)
           .optional()
-          .describe("Título breve de la conversación (2 a 6 palabras); la bandeja agrupa las ideas por él"),
+          .describe("Short title of the conversation (2 to 6 words, in the person's language); the inbox groups ideas by it"),
         ideas: z
           .array(
             z.object({
@@ -511,7 +535,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         warningsReviewed: WarningsReviewed,
       },
       annotations: {
-        title: "Añadir ideas",
+        title: "Add ideas",
         readOnlyHint: false,
         destructiveHint: false,
         idempotentHint: false,
@@ -541,7 +565,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       try {
         saved = await store.addIdeas(created);
       } catch (err) {
-        if (err instanceof Error && err.message === `No existe el cuaderno ${notebookId}`) {
+        if (err instanceof Error && err.message === `Notebook ${notebookId} does not exist`) {
           return unknownNotebook(notebookId);
         }
         throw err;
@@ -558,12 +582,12 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
   server.registerTool(
     "list_inbox",
     {
-      title: "Ver bandeja",
+      title: "View inbox",
       description:
-        "Muestra las ideas que esperan en la bandeja por orden de llegada, con su rúbrica, tarjetas y versión (`updatedAt`, o `null` si aún no se ha editado), para que la persona decida cuáles aceptar (accept_ideas) y cuáles archivar (archive_ideas). Pasa esas versiones en `expectedUpdatedAt` al aceptar o archivar para no activar ni archivar una propuesta modificada en otra sesión sin verla.",
+        "Shows the ideas waiting in the inbox in order of arrival, with their rubric, cards and version (`updatedAt`, or `null` if it has not been edited yet), so that the person decides which to accept (accept_ideas) and which to archive (archive_ideas). Pass those versions in `expectedUpdatedAt` when accepting or archiving, so that a proposal changed in another session is not activated or archived unseen.",
       inputSchema: { notebookId: Id.optional() },
       annotations: {
-        title: "Ver bandeja",
+        title: "View inbox",
         readOnlyHint: true,
         destructiveHint: false,
         idempotentHint: true,
@@ -596,17 +620,17 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
   server.registerTool(
     "accept_ideas",
     {
-      title: "Aceptar ideas de la bandeja",
+      title: "Accept ideas from the inbox",
       description:
-        "Acepta ideas de la bandeja para que pasen a activas y entren en futuras sesiones de repaso. Llama solo después de que la persona las haya visto y aprobado. Pasa `expectedUpdatedAt` con el mapa de cada id de `ideaIds` al `updatedAt` visto en `list_inbox` (`null` si no tenía): si alguna cambió en otra sesión, no se acepta y vuelve en `stale` para volver a mostrarla antes de aceptar.",
+        "Accepts ideas from the inbox so that they become active and enter future review sessions. Call it only after the person has seen and approved them. Pass `expectedUpdatedAt` with a map from each id in `ideaIds` to the `updatedAt` seen in `list_inbox` (`null` if it had none): if one changed in another session, it is not accepted and comes back in `stale`, to be shown again before accepting it.",
       inputSchema: {
         ideaIds: z.array(Id).min(1).max(100),
         expectedUpdatedAt: ExpectedUpdatedAtMap.optional().describe(
-          "Mapa opcional `id -> updatedAt | null` con la versión vista en list_inbox (si se pasa, debe cubrir todos los ideaIds)",
+          "Optional map `id -> updatedAt | null` with the version seen in list_inbox (if passed, it must cover every id in ideaIds)",
         ),
       },
       annotations: {
-        title: "Aceptar ideas de la bandeja",
+        title: "Accept ideas from the inbox",
         readOnlyHint: false,
         destructiveHint: false,
         idempotentHint: true,
@@ -616,7 +640,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     async ({ ideaIds, expectedUpdatedAt }) => {
       const missing = missingExpectedVersions(ideaIds, expectedUpdatedAt);
       if (missing.length > 0) {
-        return fail(`Falta expectedUpdatedAt para estas ideas: ${missing.join(", ")}.`);
+        return fail(`expectedUpdatedAt is missing for these ideas: ${missing.join(", ")}.`);
       }
       const { changed, stale } = await store.setIdeaStatusChecked(ideaIds, "active", {
         onlyFrom: "inbox",
@@ -630,20 +654,20 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
   server.registerTool(
     "archive_ideas",
     {
-      title: "Archivar ideas",
+      title: "Archive ideas",
       description:
-        "Archiva ideas (desde la bandeja o activas) para que no entren en sesiones. Conservan su historial si ya tenían repasos. Llama solo después de que la persona lo haya pedido o confirmado. Al archivar propuestas vistas en `list_inbox`, pasa `expectedUpdatedAt` (con el `updatedAt` visto, o `null` si no tenía) y `expectedStatus: \"inbox\"`: si alguna cambió de contenido o ya salió de la bandeja en otra sesión, no se archiva y vuelve en `stale`.",
+        "Archives ideas (from the inbox or active) so that they do not enter sessions. They keep their history if they already had reviews. Call it only after the person has asked for it or confirmed it. When archiving proposals seen in `list_inbox`, pass `expectedUpdatedAt` (with the `updatedAt` seen, or `null` if it had none) and `expectedStatus: \"inbox\"`: if the content of one changed or it already left the inbox in another session, it is not archived and comes back in `stale`.",
       inputSchema: {
         ideaIds: z.array(Id).min(1).max(100),
         expectedUpdatedAt: ExpectedUpdatedAtMap.optional().describe(
-          "Mapa opcional `id -> updatedAt | null` con la versión vista (si se pasa, debe cubrir todos los ideaIds)",
+          "Optional map `id -> updatedAt | null` with the version seen (if passed, it must cover every id in ideaIds)",
         ),
         expectedStatus: ArchivedFrom.optional().describe(
-          'Situación esperada antes de archivar ("inbox" o "active"); si alguna idea ya está en otra situación, sale en `stale` sin archivarse',
+          'Status expected before archiving ("inbox" or "active"); an idea that already has another status comes back in `stale` without being archived',
         ),
       },
       annotations: {
-        title: "Archivar ideas",
+        title: "Archive ideas",
         readOnlyHint: false,
         destructiveHint: true,
         idempotentHint: true,
@@ -653,7 +677,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     async ({ ideaIds, expectedUpdatedAt, expectedStatus }) => {
       const missing = missingExpectedVersions(ideaIds, expectedUpdatedAt);
       if (missing.length > 0) {
-        return fail(`Falta expectedUpdatedAt para estas ideas: ${missing.join(", ")}.`);
+        return fail(`expectedUpdatedAt is missing for these ideas: ${missing.join(", ")}.`);
       }
       const { changed, stale } = await store.setIdeaStatusChecked(ideaIds, "archived", {
         at: now().toISOString(),
@@ -667,12 +691,12 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
   server.registerTool(
     "restore_ideas",
     {
-      title: "Restaurar ideas archivadas",
+      title: "Restore archived ideas",
       description:
-        "Restaura ideas archivadas devolviendo cada una a la situación desde la que se archivó (`active` si ya se había aceptado, `inbox` si se archivó desde la bandeja). Devuelve `restored` y `status` indicando adónde volvió cada idea. Llama solo después de que la persona lo haya pedido o confirmado.",
+        "Restores archived ideas, returning each one to the status it was archived from (`active` if it had already been accepted, `inbox` if it was archived from the inbox). Returns `restored` and `status`, which says where each idea went back to. Call it only after the person has asked for it or confirmed it.",
       inputSchema: { ideaIds: z.array(Id).min(1).max(100) },
       annotations: {
-        title: "Restaurar ideas archivadas",
+        title: "Restore archived ideas",
         readOnlyHint: false,
         destructiveHint: false,
         idempotentHint: true,
@@ -697,12 +721,12 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
   server.registerTool(
     "get_settings",
     {
-      title: "Ver ajustes",
+      title: "View settings",
       description:
-        "Devuelve los ajustes actuales de la persona: zona horaria IANA (`timeZone`, necesaria para la racha y el primer repaso al día siguiente) y tamaño de sesión ligera (`sessionSize`).",
+        "Returns the person's current settings: IANA time zone (`timeZone`, needed for the streak and for the first review on the next day) and light session size (`sessionSize`).",
       inputSchema: {},
       annotations: {
-        title: "Ver ajustes",
+        title: "View settings",
         readOnlyHint: true,
         destructiveHint: false,
         idempotentHint: true,
@@ -715,15 +739,15 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
   server.registerTool(
     "update_settings",
     {
-      title: "Cambiar ajustes",
+      title: "Change settings",
       description:
-        'Actualiza los ajustes de la persona: zona horaria IANA (`timeZone`, por ejemplo "Europe/Madrid", o `null` para quitarla) y/o tamaño de sesión ligera (`sessionSize`, entero entre 1 y 100).',
+        'Updates the person\'s settings: IANA time zone (`timeZone`, for example "Europe/Madrid", or `null` to remove it) and/or light session size (`sessionSize`, an integer between 1 and 100).',
       inputSchema: {
-        timeZone: TimeZoneInput.nullable().optional().describe('Zona horaria IANA (p. ej. "Europe/Madrid") o null'),
-        sessionSize: z.number().int().min(1).max(100).optional().describe("Ideas por sesión ligera (1 a 100)"),
+        timeZone: TimeZoneInput.nullable().optional().describe('IANA time zone (e.g. "Europe/Madrid") or null'),
+        sessionSize: z.number().int().min(1).max(100).optional().describe("Ideas per light session (1 to 100)"),
       },
       annotations: {
-        title: "Cambiar ajustes",
+        title: "Change settings",
         readOnlyHint: false,
         destructiveHint: true,
         idempotentHint: true,
@@ -742,13 +766,13 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
   server.registerTool(
     "add_cards",
     {
-      title: "Añadir tarjetas a una idea",
+      title: "Add cards to an idea",
       description:
-        `Añade a una idea que ya existe más formas de preguntar por ella (máximo ${MAX_CARDS_PER_IDEA} tarjetas en total por idea). No cambia su progreso: se sigue programando la idea. ` +
-        'Cada pregunta se entiende sola y tiene una única respuesta correcta; "recall" y "apply" llevan su `answer`.',
+        `Adds more ways of asking about an existing idea (at most ${MAX_CARDS_PER_IDEA} cards per idea in total). It does not change its progress: what is scheduled is still the idea. ` +
+        'Each question makes sense on its own and has a single correct answer; "recall" and "apply" carry their `answer`. Write the cards in the language of the idea.',
       inputSchema: { ideaId: Id, cards: z.array(CardInput).min(1).max(MAX_CARDS_PER_IDEA) },
       annotations: {
-        title: "Añadir tarjetas a una idea",
+        title: "Add cards to an idea",
         readOnlyHint: false,
         destructiveHint: false,
         idempotentHint: false,
@@ -768,10 +792,10 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         const updated = { ...idea, cards: [...idea.cards, ...added], updatedAt: nextUpdatedAt(idea, now()) };
         return { save: new Map([[ideaId, updated]]), result: { status: "ok", total: updated.cards.length } };
       });
-      if (outcome.status === "missing") return fail(`No existe la idea ${ideaId}.`);
+      if (outcome.status === "missing") return fail(`Idea ${ideaId} does not exist.`);
       if (outcome.status === "too_many") {
         return fail(
-          `La idea ${ideaId} ya tiene ${outcome.current} tarjetas y el máximo es ${MAX_CARDS_PER_IDEA} (no caben ${added.length} más).`,
+          `Idea ${ideaId} already has ${outcome.current} cards and the maximum is ${MAX_CARDS_PER_IDEA} (there is no room for ${added.length} more).`,
         );
       }
       return json({ ideaId, added: added.length, ids: added.map((c) => c.id), cards: outcome.total });
@@ -781,33 +805,33 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
   server.registerTool(
     "update_idea",
     {
-      title: "Corregir una idea",
+      title: "Correct an idea",
       description:
-        "Corrige una idea que ya existe: su título, rúbrica, explicación, temas o tarjetas. Lo que no pases se queda como " +
-        "está, y la idea conserva su progreso y sus enlaces. Léela antes con get_ideas, sigue la guía de add_ideas, enseña " +
-        "a la persona cómo era y cómo queda, y llama solo cuando lo apruebe. Pasa siempre en `expectedUpdatedAt` la " +
-        "versión que leíste: si la idea cambió mientras tanto no se guarda nada; vuelve a leerla y enseña de nuevo el " +
-        "cambio. `cards` sustituye la lista entera: una tarjeta que solo trae su `id` se queda como está; una que trae " +
-        "su `id` y texto se conserva con ese texto (que la sustituye entero: repite su `answer` si la tenía y quieres " +
-        "conservarla); las que no traen `id` se crean y las que falten se retiran. Si una idea junta varias cosas, " +
-        "déjala en una sola y propón las demás con add_ideas. Revisa el resultado igual que add_ideas: si devuelve " +
-        "avisos no ha guardado nada.",
+        "Corrects an existing idea: its title, rubric, explanation, topics or cards. Whatever you do not pass stays as it " +
+        "is, and the idea keeps its progress and its links. Read it first with get_ideas, follow the guide in add_ideas, " +
+        "keep the language the idea is written in unless the person asks to change it, show the person how it was and how " +
+        "it will be, and call this only once they approve it. Always pass the version you read in `expectedUpdatedAt`: if " +
+        "the idea changed in the meantime, nothing is saved; read it again and show the change again. `cards` replaces the " +
+        "whole list: a card with only its `id` stays as it is; one with its `id` and text is kept with that text (which " +
+        "replaces it entirely: repeat its `answer` if it had one and you want to keep it); cards without an `id` are created " +
+        "and missing ones are retired. If an idea combines several things, leave just one in it and propose the others with " +
+        "add_ideas. It checks the result just like add_ideas: if it returns warnings, it has saved nothing.",
       inputSchema: {
         ideaId: Id,
         title: z.string().min(1).optional(),
         rubric: z.array(z.string().min(1)).min(1).max(MAX_RUBRIC_POINTS).optional(),
-        explanation: z.string().nullable().optional().describe("El porqué de la idea; null la quita"),
+        explanation: z.string().nullable().optional().describe("The reason behind the idea; null removes it"),
         topics: z.array(Topic).max(MAX_TOPICS).optional(),
         cards: z.array(CardEditInput).min(1).max(MAX_CARDS_PER_IDEA).optional(),
         expectedUpdatedAt: Timestamp.nullable()
           .optional()
           .describe(
-            "Versión de la idea vista en get_ideas (`updatedAt`, o null si no tenía): si la idea cambió después, no se guarda nada. Obligatoria al cambiar las tarjetas",
+            "Version of the idea seen in get_ideas (`updatedAt`, or null if it had none): if the idea changed afterwards, nothing is saved. Required when changing the cards",
           ),
         warningsReviewed: WarningsReviewed,
       },
       annotations: {
-        title: "Corregir una idea",
+        title: "Correct an idea",
         readOnlyHint: false,
         destructiveHint: true,
         idempotentHint: false,
@@ -816,22 +840,22 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     },
     async ({ ideaId, title, rubric, explanation, topics, cards, expectedUpdatedAt, warningsReviewed }) => {
       if ([title, rubric, explanation, topics, cards].every((field) => field === undefined)) {
-        return fail("No has indicado nada que cambiar: pasa title, rubric, explanation, topics o cards.");
+        return fail("There is nothing to change: pass title, rubric, explanation, topics or cards.");
       }
       // `cards` sustituye la lista: sin la versión leída, retiraría una tarjeta añadida mientras la persona decidía.
       if (cards !== undefined && expectedUpdatedAt === undefined) {
         return fail(
-          "Para cambiar las tarjetas pasa en `expectedUpdatedAt` la versión de la idea que leíste con get_ideas (su `updatedAt`, o null si no tenía).",
+          "To change the cards, pass in `expectedUpdatedAt` the version of the idea you read with get_ideas (its `updatedAt`, or null if it had none).",
         );
       }
       type Outcome = { error: string } | { warnings: string[] } | { idea: Idea; retired: number };
       const outcome = await store.updateIdeas<Outcome>([ideaId], (found) => {
         const stop = (result: Outcome) => ({ save: new Map<string, Idea>(), result });
         const idea = found.get(ideaId);
-        if (!idea) return stop({ error: `No existe la idea ${ideaId}.` });
+        if (!idea) return stop({ error: `Idea ${ideaId} does not exist.` });
         if (expectedUpdatedAt !== undefined && !matchesExpectedUpdatedAt(idea.updatedAt, expectedUpdatedAt)) {
           return stop({
-            error: `La idea ${ideaId} ha cambiado desde que la leíste: vuelve a leerla con get_ideas y enseña de nuevo el cambio a la persona.`,
+            error: `Idea ${ideaId} has changed since you read it: read it again with get_ideas and show the person the change again.`,
           });
         }
         let nextCards: Card[] = idea.cards;
@@ -852,10 +876,10 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
             const card = existing.get(id);
             if (!card) {
               return stop({
-                error: `La idea no tiene ninguna tarjeta ${id}: para crear una tarjeta nueva no le pongas "id".`,
+                error: `The idea has no card ${id}: to create a new card, leave out its "id".`,
               });
             }
-            if (kept.has(id)) return stop({ error: `La tarjeta ${id} está repetida.` });
+            if (kept.has(id)) return stop({ error: `Card ${id} is repeated.` });
             kept.add(id);
             if (!content) {
               nextCards.push(card);
@@ -863,7 +887,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
             }
             if (card.form !== content.form) {
               return stop({
-                error: `La tarjeta ${id} es de forma "${card.form}" y la forma de una tarjeta no cambia: quítale el "id" para crear otra en "${content.form}".`,
+                error: `Card ${id} has the form "${card.form}", and the form of a card does not change: remove its "id" to create another one in "${content.form}".`,
               });
             }
             // La IA no ve ni envía los adjuntos: los de una tarjeta que se conserva siguen con ella.
@@ -882,7 +906,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
           updatedAt: nextUpdatedAt(idea, now()),
         });
         if (!parsed.success) {
-          return stop({ error: `La idea no queda válida: ${parsed.error.issues.map((i) => i.message).join("; ")}.` });
+          return stop({ error: `The resulting idea is not valid: ${parsed.error.issues.map((i) => i.message).join("; ")}.` });
         }
         // Los avisos miran la idea como queda, pero solo si el cambio toca lo que revisan.
         if (!warningsReviewed && (title !== undefined || rubric !== undefined || cards !== undefined)) {
@@ -909,18 +933,18 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
   server.registerTool(
     "link_ideas",
     {
-      title: "Enlazar ideas",
+      title: "Link ideas",
       description:
-        'Crea enlaces entre ideas, aunque estén en cuadernos distintos. "prerequisite": `to` hace falta para entender ' +
-        '`from` (no puede ir en los dos sentidos). "contrast": las dos se confunden entre sí. "related": tienen que ' +
-        "ver, sin ser lo anterior. Contraste y relacionada valen en los dos sentidos, y una pareja lleva solo uno de los " +
-        "dos: si ya es contraste, relacionada no añade nada, y marcarla como contraste sustituye a relacionada.",
+        'Creates links between ideas, even in different notebooks. "prerequisite": `to` is needed to understand `from` ' +
+        '(it cannot go both ways). "contrast": the two are easily confused with each other. "related": they have to do with ' +
+        "each other, without being either of the above. Contrast and related work both ways, and a pair has only one of the " +
+        "two: if it is already contrast, related adds nothing, and marking it as contrast replaces related.",
       inputSchema: {
         links: z
           .array(
             z.object({
-              from: Id.describe("Id de la idea que enlaza. En un prerrequisito, la que NECESITA a la otra"),
-              to: Id.describe("Id de la idea enlazada. En un prerrequisito, la que hay que saber ANTES"),
+              from: Id.describe("Id of the idea that has the link. In a prerequisite, the one that NEEDS the other"),
+              to: Id.describe("Id of the linked idea. In a prerequisite, the one to know FIRST"),
               type: LinkType,
             }),
           )
@@ -928,7 +952,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
           .max(100),
       },
       annotations: {
-        title: "Enlazar ideas",
+        title: "Link ideas",
         readOnlyHint: false,
         destructiveHint: false,
         idempotentHint: true,
@@ -936,12 +960,12 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       },
     },
     async ({ links }) => {
-      if (links.some((l) => l.from === l.to)) return fail("Una idea no se puede enlazar consigo misma.");
+      if (links.some((l) => l.from === l.to)) return fail("An idea cannot be linked to itself.");
       const ids = [...new Set(links.flatMap((l) => [l.from, l.to]))];
       // Todo en una sola operación del almacén: dos llamadas a la vez no duplican un enlace.
       const outcome = await store.updateIdeas<{ error: string } | { linked: number }>(ids, (found) => {
         const missing = ids.filter((id) => !found.has(id));
-        if (missing.length > 0) return { save: new Map(), result: { error: `No existen estas ideas: ${missing.join(", ")}.` } };
+        if (missing.length > 0) return { save: new Map(), result: { error: `These ideas do not exist: ${missing.join(", ")}.` } };
         const { changed, has, add, remove } = linkChanges(found, now());
         const hasEither = (a: string, type: LinkType, b: string) => has(a, type, b) || has(b, type, a);
         const pair = (a: string, b: string) => (a < b ? `${a}\n${b}` : `${b}\n${a}`);
@@ -951,7 +975,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         let linked = 0;
         for (const { from, to, type } of links) {
           if (type === "prerequisite" && has(to, type, from)) {
-            return { save: new Map(), result: { error: `${from} ya es prerrequisito de ${to}: no puede serlo también al revés.` } };
+            return { save: new Map(), result: { error: `${from} is already a prerequisite of ${to}: it cannot also go the other way round.` } };
           }
           if (type === "related" && (contrasted.has(pair(from, to)) || hasEither(from, "contrast", to))) continue;
           const existed = has(from, type, to) || (type !== "prerequisite" && has(to, type, from));
@@ -974,17 +998,17 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
   server.registerTool(
     "unlink_ideas",
     {
-      title: "Quitar enlaces entre ideas",
+      title: "Remove links between ideas",
       description:
-        "Quita enlaces entre ideas, con el mismo `from`, `to` y `type` con que se crearon en link_ideas (los da get_ideas " +
-        'o list_ideas). "contrast" y "related" se quitan de las dos ideas. Llama solo después de que la persona lo haya ' +
-        "pedido o confirmado.",
+        "Removes links between ideas, with the same `from`, `to` and `type` they were created with in link_ideas (get_ideas " +
+        'or list_ideas give them). "contrast" and "related" are removed from both ideas. Call it only after the person has ' +
+        "asked for it or confirmed it.",
       inputSchema: {
         links: z
           .array(
             z.object({
-              from: Id.describe("Id de la idea que tiene el enlace. En un prerrequisito, la que NECESITA a la otra"),
-              to: Id.describe("Id de la idea enlazada"),
+              from: Id.describe("Id of the idea that has the link. In a prerequisite, the one that NEEDS the other"),
+              to: Id.describe("Id of the linked idea"),
               type: LinkType,
             }),
           )
@@ -992,7 +1016,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
           .max(100),
       },
       annotations: {
-        title: "Quitar enlaces entre ideas",
+        title: "Remove links between ideas",
         readOnlyHint: false,
         destructiveHint: true,
         idempotentHint: true,
@@ -1019,7 +1043,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
           }
         }
         if (missing.size > 0) {
-          return { save: new Map(), result: { error: `No existen estas ideas: ${[...missing].join(", ")}.` } };
+          return { save: new Map(), result: { error: `These ideas do not exist: ${[...missing].join(", ")}.` } };
         }
         return { save: changed, result: { unlinked } };
       });
@@ -1031,30 +1055,31 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
   server.registerTool(
     "get_review_session",
     {
-      title: "Sesión de repaso",
+      title: "Review session",
       description:
-        "Devuelve las ideas activas que tocan ahora, ordenadas por probabilidad de recuerdo e intercaladas por tema, " +
-        "cada una con su tarjeta, la cola inicial de la sesión (`queue`) y (en ritmo `light`) una tarjeta puente opcional (`bridge`) " +
-        "reservada fuera de `items` y de `queue` solo para ideas asentadas en recordar que vencieron después del último repaso de la cuenta " +
-        "(si la persona la acepta, llama a record_review con `pace: \"deep\"`, `bridge: true` y sin `queue`: es un único repaso y la sesión " +
-        "termina tras guardarlo, también con `again`; si repasa otras ideas y la salta, " +
-        "sigue vencida, ya no vuelve a reservarse como puente y pasará a `items` en forma `recall` cuando le toque por probabilidad de recuerdo). " +
-        "Muestra solo la pregunta, deja que la persona responda (y si quieres, que diga su confianza de 0 a 1) antes " +
-        "de enseñar la respuesta, y luego llama a record_review con ideaId, card.id, pace y la cola (`queue`). " +
-        "La cola se reconcilia con las ideas que siguen activas en cada paso: si alguna se archivó o borró a mitad de sesión, sale sola y la respuesta indica cuál y por qué. " +
-        "Sigue el `feedback` de record_review (repetir lo fallado, mostrar la explicación o preguntar el porqué). " +
-        "Ritmo `light`: recordar, respuesta mental y pocos minutos (tope: el menor entre `limit` y `sessionSize` de los ajustes). " +
-        "Ritmo `deep`: cambia la forma de preguntar y pide una respuesta escrita (50 ideas por defecto, 100 como máximo); " +
-        "puedes crear tú una pregunta nueva sobre la idea y comparar la respuesta con su rúbrica. " +
-        "Si no toca nada, `items` viene vacío y `empty` dice por qué: ideas activas que esperan su fecha (`scheduled`), " +
-        "cuándo toca la primera (`nextDue`) e ideas sin aceptar en la bandeja (`inbox`). Cuéntaselo a la persona.",
+        "Returns the active ideas that are due now, ordered by probability of recall and interleaved by topic, " +
+        "each with its card, the initial session queue (`queue`) and (in `light` pace) an optional bridge card (`bridge`) " +
+        "kept out of `items` and `queue`, only for ideas settled in recall that became due after the account's last review " +
+        "(if the person accepts it, call record_review with `pace: \"deep\"`, `bridge: true` and no `queue`: it is a single review and the session " +
+        "ends once it is saved, also with `again`; if they review other ideas and skip it, " +
+        "it stays due, is not kept as a bridge again and will move to `items` in the `recall` form when its turn comes by probability of recall). " +
+        "Show only the question, let the person answer (and, if you like, state their confidence from 0 to 1) before " +
+        "showing the answer, and then call record_review with ideaId, card.id, pace and the queue (`queue`). " +
+        "Talk to the person in their own language, and ask each question in the language of its card. " +
+        "The queue is reconciled at every step with the ideas that are still active: if one was archived or deleted mid-session, it leaves on its own and the response says which one and why. " +
+        "Follow the `feedback` from record_review (repeat what was missed, show the explanation or ask for the reason). " +
+        "`light` pace: recall, a mental answer and a few minutes (limit: the lower of `limit` and `sessionSize` in the settings). " +
+        "`deep` pace: the form of the question changes and you ask for a written answer (50 ideas by default, 100 at most); " +
+        "you can create a new question about the idea yourself and compare the answer with its rubric. " +
+        "If nothing is due, `items` is empty and `empty` says why: active ideas waiting for their date (`scheduled`), " +
+        "when the first one is due (`nextDue`) and ideas in the inbox not accepted yet (`inbox`). Tell the person.",
       inputSchema: {
         notebookId: Id.optional(),
         limit: z.number().int().min(1).max(100).optional(),
         pace: Pace.default("light"),
       },
       annotations: {
-        title: "Sesión de repaso",
+        title: "Review session",
         readOnlyHint: true,
         destructiveHint: false,
         idempotentHint: true,
@@ -1105,35 +1130,35 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
   server.registerTool(
     "record_review",
     {
-      title: "Registrar repaso",
+      title: "Record review",
       description:
-        "Registra cómo le fue a la persona con una idea activa y la reprograma con FSRS. La calificación la decide la persona. " +
-        "Una idea en la bandeja, archivada o borrada no admite repasos. " +
-        "Acepta un `reviewId` opcional para reintentos: debe ser un identificador único por repaso (por ejemplo un UUID), nunca un contador como r1 o r2. " +
-        "Repetir el mismo repaso (mismo `reviewId`, misma idea, misma tarjeta o forma y misma calificación) no guarda nada y devuelve `duplicate: true` con el `reviewedAt` original; " +
-        "el `feedback` de esa respuesta se calcula con el estado de la idea en ese momento y con el `bridge` que traiga la llamada. " +
-        "Si el `reviewId` ya se usó para otro repaso distinto falla y hay que usar uno nuevo. Un fallo previo (por ejemplo, idea en bandeja, archivada o temprana) no queda bloqueado si después cambia la situación o llega la fecha. " +
-        "Si pasas `queue`, primero se reconcilia con las ideas que siguen activas (quitando las archivadas, borradas o devueltas a bandeja y avisando en `removedFromQueue`), su cabeza debe coincidir con `ideaId` y devuelve la cola actualizada y la siguiente idea. " +
-        "Cuando respondes a la tarjeta puente ofrecida al final de una sesión ligera, pasa `bridge: true` (y `pace: \"deep\"` o sin `pace`, nunca `pace: \"light\"`, y sin `queue`): es un solo repaso, `repeatInSession` es siempre `false` y la sesión termina (`sessionFinished: true`), también con `again`. " +
-        "Devuelve `feedback` para guiar lo que sigue: si `showExplanation` es true muestra la explicación; si `repeatInSession` " +
-        "es true vuelve a preguntar la idea más tarde en esta sesión (con unas 3 ideas por medio) hasta acertarla; si `askWhy` " +
-        "es true pide a la persona que explique el porqué.",
+        "Records how the person did with an active idea and reschedules it with FSRS. The person decides the grade. " +
+        "An idea that is in the inbox, archived or deleted does not accept reviews. " +
+        "Takes an optional `reviewId` for retries: it must be an identifier unique to each review (for example a UUID), never a counter such as r1 or r2. " +
+        "Repeating the same review (same `reviewId`, same idea, same card or form and same grade) saves nothing and returns `duplicate: true` with the original `reviewedAt`; " +
+        "the `feedback` in that response is computed from the state of the idea at that moment and the `bridge` passed in the call. " +
+        "If the `reviewId` was already used for a different review, it fails and you have to use a new one. An earlier failure (for example, an idea in the inbox, archived or too early) does not stay blocked if its status changes later or its date arrives. " +
+        "If you pass `queue`, it is first reconciled with the ideas that are still active (removing those archived, deleted or returned to the inbox and reporting them in `removedFromQueue`), its head must match `ideaId`, and the updated queue and the next idea are returned. " +
+        "When the answer is to the bridge card offered at the end of a light session, pass `bridge: true` (and `pace: \"deep\"` or no `pace`, never `pace: \"light\"`, and no `queue`): it is a single review, `repeatInSession` is always `false` and the session ends (`sessionFinished: true`), also with `again`. " +
+        "Returns `feedback` to guide what comes next: if `showExplanation` is true, show the explanation; if `repeatInSession` " +
+        "is true, ask about the idea again later in this session (with about 3 ideas in between) until they get it right; if `askWhy` " +
+        "is true, ask the person to explain the reason.",
       inputSchema: {
-        reviewId: Id.optional().describe("Id único por repaso (por ejemplo un UUID, nunca un contador como r1/r2) para reintentos idempotentes"),
+        reviewId: Id.optional().describe("Id unique to each review (for example a UUID, never a counter such as r1/r2) for idempotent retries"),
         ideaId: Id,
-        cardId: Id.optional().describe("Tarjeta con la que se preguntó; omítelo si creaste tú la pregunta"),
-        form: Form.optional().describe("Forma en la que se preguntó; obligatoria si no se usó una tarjeta guardada"),
-        pace: Pace.optional().describe("Ritmo de la sesión en la que se preguntó"),
-        grade: Grade.describe("again: no la sabía; hard: con esfuerzo; good: bien; easy: sin pensar"),
-        confidence: z.number().min(0).max(1).optional().describe("Confianza declarada antes de ver la respuesta, de 0 a 1"),
-        queue: QueueInput.optional().describe("Cola de la sesión devuelta por get_review_session o por el repaso anterior"),
+        cardId: Id.optional().describe("Card used to ask the question; leave it out if you created the question yourself"),
+        form: Form.optional().describe("Form the question was asked in; required if no saved card was used"),
+        pace: Pace.optional().describe("Pace of the session the question was asked in"),
+        grade: Grade.describe("The person's own grade. again: did not know it; hard: with effort; good: well; easy: without thinking"),
+        confidence: z.number().min(0).max(1).optional().describe("Confidence stated before seeing the answer, from 0 to 1"),
+        queue: QueueInput.optional().describe("Session queue returned by get_review_session or by the previous review"),
         bridge: z
           .boolean()
           .optional()
-          .describe("Marca este repaso como respuesta a la tarjeta puente de una sesión ligera (único repaso; termina la sesión también con again)"),
+          .describe("Marks this review as the answer to the bridge card of a light session (a single review; it ends the session, also with again)"),
       },
       annotations: {
-        title: "Registrar repaso",
+        title: "Record review",
         readOnlyHint: false,
         destructiveHint: false,
         idempotentHint: false,
@@ -1144,12 +1169,12 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       const isBridge = bridge === true;
       if (isBridge && pace === "light") {
         return fail(
-          'La tarjeta puente siempre usa ritmo profundo: pasa `pace: "deep"` u omite `pace` (no `pace: "light"`).',
+          'The bridge card always uses the deep pace: pass `pace: "deep"` or leave `pace` out (not `pace: "light"`).',
         );
       }
       if (isBridge && queue !== undefined && !isFinished(queue)) {
         return fail(
-          "La tarjeta puente va al final de la sesión y fuera de la cola: omite `queue` o termina antes las ideas pendientes.",
+          "The bridge card goes at the end of the session and outside the queue: leave `queue` out or finish the pending ideas first.",
         );
       }
 
@@ -1190,12 +1215,12 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
           const expected = currentIdeaId(activeQueue);
           const removedNote =
             removedFromQueue.length > 0
-              ? ` (salieron de la cola por no estar activas: ${removedFromQueue.map((r) => `${r.ideaId} [${r.reason}]`).join(", ")})`
+              ? ` (these left the queue because they are not active: ${removedFromQueue.map((r) => `${r.ideaId} [${r.reason}]`).join(", ")})`
               : "";
           return fail(
             expected === undefined
-              ? `La cola de sesión ya está terminada y no corresponde a la idea ${ideaId}${removedNote}.`
-              : `La idea ${ideaId} no es la actual en la cola de sesión (toca ${expected})${removedNote}.`,
+              ? `The session queue is already finished and does not correspond to idea ${ideaId}${removedNote}.`
+              : `Idea ${ideaId} is not the current one in the session queue (${expected} is next)${removedNote}.`,
           );
         }
       }
@@ -1232,25 +1257,25 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
             });
           }
         }
-        if (outcome.reason === "not_found") return fail(`No existe la idea ${ideaId}.`);
+        if (outcome.reason === "not_found") return fail(`Idea ${ideaId} does not exist.`);
         if (outcome.reason === "before_idea") {
-          return fail(`La fecha del repaso es anterior a la creación de la idea ${ideaId}.`);
+          return fail(`The date of the review is earlier than the creation of idea ${ideaId}.`);
         }
         if (outcome.reason === "not_active") {
           return fail(
             outcome.status === "inbox"
-              ? `La idea ${ideaId} está en la bandeja: hay que aceptarla antes de repasarla.`
-              : `La idea ${ideaId} está archivada: hay que restaurarla antes de repasarla.`,
+              ? `Idea ${ideaId} is in the inbox: it has to be accepted before it can be reviewed.`
+              : `Idea ${ideaId} is archived: it has to be restored before it can be reviewed.`,
           );
         }
         if (outcome.reason === "too_early") {
           return fail(
-            `La idea ${ideaId} viene de una conversación y su primer repaso es a partir de ${outcome.firstReviewFrom}: todavía no toca repasarla.`,
+            `Idea ${ideaId} comes from a conversation and its first review is from ${outcome.firstReviewFrom} on: it is not time to review it yet.`,
           );
         }
         if (outcome.reason === "card_mismatch") return fail(`${outcome.message}.`);
         return fail(
-          `El reviewId ${review.id} ya se usó para otro repaso (idea ${outcome.existingIdeaId}, ${outcome.existingReviewedAt}): usa un reviewId nuevo y único (por ejemplo un UUID).`,
+          `The reviewId ${review.id} was already used for another review (idea ${outcome.existingIdeaId}, ${outcome.existingReviewedAt}): use a new, unique reviewId (for example a UUID).`,
         );
       }
       const effectiveGrade = outcome.review.grade;
@@ -1306,11 +1331,11 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
   server.registerTool(
     "get_stats",
     {
-      title: "Estadísticas",
-      description: "Resumen del progreso, racha (si hay zona horaria en ajustes), retención y calibración.",
+      title: "Stats",
+      description: "Summary of progress, streak (if there is a time zone in the settings), retention and calibration.",
       inputSchema: {},
       annotations: {
-        title: "Estadísticas",
+        title: "Stats",
         readOnlyHint: true,
         destructiveHint: false,
         idempotentHint: true,

@@ -25,7 +25,7 @@ async function connect() {
     const text = (r.content as { type: string; text: string }[])[0]!.text;
     return { isError: r.isError === true, data: r.isError ? text : JSON.parse(text) };
   };
-  const notebook = (await tool("create_notebook", { title: "Arquitectura" })).data as { id: string };
+  const notebook = (await tool("create_notebook", { title: "Arquitectura", language: "es" })).data as { id: string };
   return { client, tool, store, notebook };
 }
 
@@ -44,12 +44,12 @@ describe("avisos de una propuesta", () => {
       { ...good, cards: [{ form: "recall", prompt: "¿Qué es?", answer: "x".repeat(MAX_ANSWER_LENGTH + 1) }] },
     ]);
     expect(warnings).toHaveLength(6);
-    expect(warnings[0]).toMatch(/^Idea 1 .*rúbrica tiene 4 puntos/);
-    expect(warnings[1]).toMatch(/^Idea 2 .*más de una tarjeta de forma "recall"/);
-    expect(warnings[2]).toMatch(/^Idea 3 .*falta una tarjeta de forma "recall"/);
-    expect(warnings[3]).toMatch(/^Idea 4 .*pide enumerar/);
-    expect(warnings[4]).toMatch(/^Idea 5 .*pide enumerar/);
-    expect(warnings[5]).toMatch(/^Idea 6 .*respuesta tiene 301 caracteres/);
+    expect(warnings[0]).toMatch(/^Idea 1 .*rubric has 4 points/);
+    expect(warnings[1]).toMatch(/^Idea 2 .*more than one card in the form "recall"/);
+    expect(warnings[2]).toMatch(/^Idea 3 .*no card in the "recall" form/);
+    expect(warnings[3]).toMatch(/^Idea 4 .*asks for a list/);
+    expect(warnings[4]).toMatch(/^Idea 5 .*asks for a list/);
+    expect(warnings[5]).toMatch(/^Idea 6 .*answer has 301 characters/);
   });
 
   it("no toma por enumeración una pregunta que solo contiene el verbo, y avisa de un lote grande", () => {
@@ -73,6 +73,28 @@ describe("preguntas que piden una lista", () => {
     "¿Cuáles son los tres tipos de riesgo?",
     "What are the 3 Cs of cache misses?",
     "Nombra dos ventajas de los registros.",
+    "Name at least three advantages of caching.",
+    "Name each of the three branches of government.",
+    "Name and briefly define all four stages.",
+    "“List all the stages of mitosis.”",
+    "Cite dos causas de la guerra.",
+    "Enumere as fases da mitose.",
+    "Liste os tipos de memória.",
+    "Cite três vantagens do cache.",
+    "Quais são as duas condições para a convergência?",
+    "Nomeie e explique os 3 tipos de rocha.",
+    "Énumère les phases de la mitose.",
+    "E\u0301nume\u0301rez les phases de la mitose.",
+    "Listez les types de mémoire.",
+    "Quelles sont les trois lois de Newton ?",
+    "Citez au moins deux causes de la crise.",
+    "Zähle die Phasen der Mitose auf.",
+    "Zählen Sie die Phasen auf und erklären Sie eine.",
+    "Liste die Speicherarten auf.",
+    "Nenne drei Vorteile von Caches.",
+    "Wie heißen die fünf größten Seen?",
+    "Was sind die 3 Arten von Gestein?",
+    "„Welche zwei Bedingungen braucht die Konvergenz?“",
   ])("avisa: %s", (prompt) => expect(asksForList(prompt)).toBe(true));
 
   it.each([
@@ -85,6 +107,25 @@ describe("preguntas que piden una lista", () => {
     "¿Qué lista usa el planificador?",
     "Namespaces: ¿para qué sirven?",
     "¿Cuántos ciclos cuesta un salto tomado que se resuelve en EX?",
+    "What are the consequences of the 1929 crash?",
+    "What are the symptoms of type 2 diabetes?",
+    "What are 10% of the users seeing?",
+    "List as a data type: when is it better than a tuple?",
+    "Cite o papel dos plasmídeos na resistência a antibióticos.",
+    "Mencione o efeito dos juros altos no investimento.",
+    "Quais são as consequências de uma falha de cache?",
+    "Lista encadeada: quanto custa inserir no início?",
+    "Liste chaînée : combien coûte une insertion au début ?",
+    "Cite un exemple de pont neuf.",
+    "Nomme l'organite qui fait la photosynthèse.",
+    "Quelles sont les conséquences d'un défaut de cache ?",
+    "Zähle die Elektronen auf der äußeren Schale: wie viele hat Kohlenstoff?",
+    "Liste, die sich selbst enthält: ist das möglich?",
+    "Nenne das Organell, das die Photosynthese macht.",
+    "Was sind die Vorteile beim Sieben von Mehl?",
+    "Welche Achtung verlangt Kant?",
+    "Nimm acht: was bedeutet das?",
+    "Elenca i tre tipi di roccia.",
   ])("no avisa: %s", (prompt) => expect(asksForList(prompt)).toBe(false));
 });
 
@@ -132,7 +173,7 @@ describe("add_ideas revisa la propuesta", () => {
     const lista = { ...good, cards: [{ form: "recall", prompt: "Enumera los tres tipos de riesgo.", answer: "Estructural, de datos y de control." }] };
     const first = await tool("add_ideas", { notebookId: notebook.id, ideas: [good, lista] });
     expect(first.isError).toBe(true);
-    expect(first.data).toContain("No se ha guardado nada");
+    expect(first.data).toContain("Nothing was saved");
     expect(first.data).toContain("Idea 2");
     expect(first.data).not.toContain("Idea 1");
     expect((await tool("list_inbox")).data.ideas).toEqual([]);

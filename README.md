@@ -39,8 +39,9 @@ ideas you want to keep. They can be reviewed from the next day: until then, a ne
 install has nothing to review, and the session says when the first accepted idea
 is due.
 
-The server's tool descriptions and messages are in Spanish for now. Assistants
-can use them in any language, and your ideas can be in any language.
+The server's tool descriptions and messages are in English, because the assistant
+is the one who reads them. It is told to talk to you in your language and to write
+your ideas in the language of each notebook, which can be any.
 
 ## Build on it
 

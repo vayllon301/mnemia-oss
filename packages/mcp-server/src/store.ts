@@ -400,14 +400,14 @@ export function applySettingsPatch(current: Settings, patch: Partial<Settings>):
   let timeZone = current.timeZone;
   if (patch.timeZone !== undefined) {
     if (patch.timeZone !== null && !isValidTimeZone(patch.timeZone)) {
-      throw new RangeError(`Zona horaria IANA no válida: ${patch.timeZone}`);
+      throw new RangeError(`Invalid IANA time zone: ${patch.timeZone}`);
     }
     timeZone = patch.timeZone;
   }
   let sessionSize = current.sessionSize;
   if (patch.sessionSize !== undefined) {
     if (!Number.isInteger(patch.sessionSize) || patch.sessionSize < 1 || patch.sessionSize > 100) {
-      throw new RangeError("El tamaño de sesión debe ser un entero entre 1 y 100");
+      throw new RangeError("The session size must be an integer between 1 and 100");
     }
     sessionSize = patch.sessionSize;
   }
@@ -538,7 +538,7 @@ function documentStore(
       if (expectedMap !== undefined) {
         for (const id of uniqueIds) {
           if (!Object.hasOwn(expectedMap, id)) {
-            throw new RangeError(`Falta expectedUpdatedAt para la idea ${id}`);
+            throw new RangeError(`expectedUpdatedAt is missing for idea ${id}`);
           }
         }
       }
@@ -572,7 +572,7 @@ function documentStore(
     createNotebook: (notebook) =>
       runWrite((d) => {
         if (d.notebooks.some((n) => n.id === notebook.id)) {
-          throw new Error(`Ya existe el cuaderno ${notebook.id}`);
+          throw new Error(`Notebook ${notebook.id} already exists`);
         }
         d.notebooks.push(notebook);
         return [undefined, true];
@@ -601,14 +601,14 @@ function documentStore(
         const batchIds = new Set<string>();
         for (const item of items) {
           if (!notebookIds.has(item.idea.notebookId)) {
-            throw new Error(`No existe el cuaderno ${item.idea.notebookId}`);
+            throw new Error(`Notebook ${item.idea.notebookId} does not exist`);
           }
           const id = item.idea.id;
           if (batchIds.has(id) || existingIds.has(id)) {
-            throw new Error(`Ya existe la idea ${id}`);
+            throw new Error(`Idea ${id} already exists`);
           }
           if (getOwn(d.deletedIdeas, id) !== undefined) {
-            throw new Error(`No se puede reutilizar el id de una idea borrada: ${id}`);
+            throw new Error(`The id of a deleted idea cannot be reused: ${id}`);
           }
           batchIds.add(id);
         }
@@ -653,7 +653,7 @@ function documentStore(
           const merged = mergeRetiredCards(current.cards, updated.cards, getOwn(d.retiredCards, id), at);
           if (!merged.ok) {
             throw new Error(
-              `La forma de la tarjeta ${merged.cardId} no puede cambiar (${merged.expectedForm} → ${merged.receivedForm}): crea otra tarjeta`,
+              `The form of card ${merged.cardId} cannot change (${merged.expectedForm} → ${merged.receivedForm}): create another card`,
             );
           }
           pending.push({ index: d.ideas.indexOf(current), id, idea: updated, retiredCards: merged.retiredCards });
@@ -839,7 +839,7 @@ export async function linkLockFile(
     if (code === "EEXIST") return false;
     if (code === "EPERM" || code === "ENOTSUP" || code === "EOPNOTSUPP" || code === "ENOSYS") {
       throw new Error(
-        `El sistema de archivos de ${dirname(targetPath)} no admite enlaces duros (por ejemplo exFAT o FAT), necesarios para el bloqueo seguro ${targetPath}. Mueve el archivo de datos a un sistema de archivos local compatible (APFS, ext4, NTFS, etc.).`,
+        `The file system of ${dirname(targetPath)} does not support hard links (for example exFAT or FAT), which the lock ${targetPath} needs to be safe. Move the data file to a compatible local file system (APFS, ext4, NTFS, etc.).`,
         { cause: err },
       );
     }
@@ -905,7 +905,7 @@ async function withFileLock<T>(
       }
       if (Date.now() >= deadline) {
         throw new Error(
-          `No se pudo obtener el bloqueo ${lockPath} en ${lockTimeoutMs} ms: lo tiene el proceso con PID ${seen.meta!.pid}, que sigue vivo. Si no hay ningún servidor de Mnemia escribiendo (o ese PID es ya de otro programa), para los servidores de Mnemia que usen ${dataPath} y borra ${lockPath}.`,
+          `Could not get the lock ${lockPath} in ${lockTimeoutMs} ms: the process with PID ${seen.meta!.pid} holds it and is still alive. If no Mnemia server is writing (or that PID now belongs to another program), stop the Mnemia servers that use ${dataPath} and delete ${lockPath}.`,
         );
       }
       const delay = Math.min(50, lockRetryMs * (1 + Math.min(attempt, 4))) * (0.5 + Math.random());
@@ -947,7 +947,7 @@ export function jsonFileStore(path: string, opts: JsonFileStoreOptions = {}): St
       }
       if (!raw.trim()) {
         throw new Error(
-          `El archivo de datos ${path} está vacío y no se puede leer. Restaura una copia o muévelo para empezar de cero.`,
+          `The data file ${path} is empty and cannot be read. Restore a copy, or move it away to start over.`,
         );
       }
       let parsed: unknown;
@@ -955,19 +955,19 @@ export function jsonFileStore(path: string, opts: JsonFileStoreOptions = {}): St
         parsed = JSON.parse(raw);
       } catch {
         throw new Error(
-          `El archivo de datos ${path} está truncado o no es JSON válido. Restaura una copia o muévelo para empezar de cero.`,
+          `The data file ${path} is truncated or is not valid JSON. Restore a copy, or move it away to start over.`,
         );
       }
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
         throw new Error(
-          `El archivo de datos ${path} no tiene un formato válido. Restaura una copia o muévelo para empezar de cero.`,
+          `The data file ${path} does not have a valid format. Restore a copy, or move it away to start over.`,
         );
       }
       const saved = parsed as Partial<StoreData> & { version?: number };
       // Los archivos de otra versión (los primeros no llevaban número) no se convierten solos.
       if (saved.version !== STORE_VERSION) {
         throw new Error(
-          `${path} es de otra versión de Mnemia (${saved.version ?? 1}; esta usa la ${STORE_VERSION}). Muévelo para empezar de cero.`,
+          `${path} is from another version of Mnemia (${saved.version ?? 1}; this one uses ${STORE_VERSION}). Move it away to start over.`,
         );
       }
       return { ...empty(), ...saved, settings: { ...defaultSettings(), ...saved.settings } };
@@ -983,7 +983,7 @@ export function jsonFileStore(path: string, opts: JsonFileStoreOptions = {}): St
           await fh.close();
         }
         if (!(await owned())) {
-          throw new Error(`Se perdió el bloqueo ${path}.lock antes de guardar: no se sobrescribió ${path}.`);
+          throw new Error(`The lock ${path}.lock was lost before saving: ${path} was not overwritten.`);
         }
         await rename(tmp, path);
       } catch (err) {

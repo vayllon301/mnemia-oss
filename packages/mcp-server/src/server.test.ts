@@ -56,7 +56,7 @@ async function seeded(timeZone: string | null = "Europe/Madrid") {
   const store = memoryStore();
   if (timeZone) await store.updateSettings({ timeZone });
   const ctx = await connect(store);
-  const notebook = (await ctx.tool("create_notebook", { title: "Biología" })).data;
+  const notebook = (await ctx.tool("create_notebook", { title: "Biología", language: "es" })).data;
   const { ids } = (await ctx.tool("add_ideas", { notebookId: notebook.id, provider: "claude", ideas: [mitocondria, cloroplasto] })).data;
   await ctx.tool("accept_ideas", { ideaIds: ids });
   // Regla 5: primer repaso al día siguiente.
@@ -91,7 +91,7 @@ describe("servidor MCP", () => {
       "update_settings",
     ]);
     const byName = new Map(tools.map((t) => [t.name, t]));
-    expect(byName.get("archive_ideas")?.description).toMatch(/persona|confirm/i);
+    expect(byName.get("archive_ideas")?.description).toMatch(/only after the person has asked for it or confirmed it/i);
     // El detalle de las anotaciones de todas las herramientas está en annotations.test.ts.
     expect(byName.get("get_settings")).toMatchObject({
       title: expect.any(String),
@@ -109,7 +109,7 @@ describe("servidor MCP", () => {
 
   it("add_ideas guarda el título de la conversación en el origen y list_inbox lo devuelve; vacío se quita", async () => {
     const { tool } = await connect();
-    const notebook = (await tool("create_notebook", { title: "Biología" })).data;
+    const notebook = (await tool("create_notebook", { title: "Biología", language: "es" })).data;
     const titled = (
       await tool("add_ideas", {
         notebookId: notebook.id,
@@ -130,14 +130,14 @@ describe("servidor MCP", () => {
     const store = memoryStore();
     await store.updateSettings({ timeZone: "Europe/Madrid" });
     const { tool } = await connect(store);
-    const notebook = (await tool("create_notebook", { title: "Biología" })).data;
+    const notebook = (await tool("create_notebook", { title: "Biología", language: "es" })).data;
     const added = (await tool("add_ideas", { notebookId: notebook.id, provider: "claude", ideas: [mitocondria, cloroplasto] })).data;
     expect(added.status).toBe("inbox");
     // 09:00 UTC del 7 dic son las 10:00 en Madrid → siguiente día: 8 dic 00:00 CET = 7 dic 23:00 UTC.
     expect(added.firstReviewFrom).toBe("2026-12-07T23:00:00.000Z");
 
     // Mientras están en bandeja no entran en sesión ni aceptan repasos.
-    expect((await tool("list_notebooks")).data).toEqual([{ id: notebook.id, title: "Biología", ideas: 0, due: 0, new: 0, inbox: 2 }]);
+    expect((await tool("list_notebooks")).data).toEqual([{ id: notebook.id, title: "Biología", language: "es", ideas: 0, due: 0, new: 0, inbox: 2 }]);
     const beforeAccepting = (await tool("get_review_session")).data;
     expect(beforeAccepting.items).toEqual([]);
     expect(beforeAccepting.empty).toEqual({ scheduled: 0, nextDue: null, inbox: 2 });
@@ -160,10 +160,10 @@ describe("servidor MCP", () => {
     const sameDay = (await tool("get_review_session")).data;
     expect(sameDay.items).toEqual([]);
     expect(sameDay.empty).toEqual({ scheduled: 1, nextDue: "2026-12-07T23:00:00.000Z", inbox: 0 });
-    expect((await tool("list_notebooks")).data).toEqual([{ id: notebook.id, title: "Biología", ideas: 1, due: 0, new: 0, inbox: 0 }]);
+    expect((await tool("list_notebooks")).data).toEqual([{ id: notebook.id, title: "Biología", language: "es", ideas: 1, due: 0, new: 0, inbox: 0 }]);
     const tooEarly = await tool("record_review", { ideaId: added.ids[0], form: "recall", grade: "good" });
     expect(tooEarly.isError).toBe(true);
-    expect(tooEarly.data).toMatch(/primer repaso|mañana|todavía|a partir de/i);
+    expect(tooEarly.data).toMatch(/first review is from .* on: it is not time/i);
 
     // Un minuto después ya es día siguiente en Madrid (00:00 CET = 23:00 UTC): entra la aceptada, no la archivada.
     clock = new Date("2026-12-07T23:00:00.000Z");
@@ -174,7 +174,7 @@ describe("servidor MCP", () => {
 
   it("crea ideas, las repasa y programa la idea, no la tarjeta", async () => {
     const { tool, notebook } = await seeded();
-    expect((await tool("list_notebooks")).data).toEqual([{ id: notebook.id, title: "Biología", ideas: 2, due: 0, new: 2, inbox: 0 }]);
+    expect((await tool("list_notebooks")).data).toEqual([{ id: notebook.id, title: "Biología", language: "es", ideas: 2, due: 0, new: 2, inbox: 0 }]);
 
     const session = (await tool("get_review_session")).data;
     expect(session.pace).toBe("light");
@@ -467,7 +467,8 @@ describe("servidor MCP", () => {
     const { tool, ids } = await seeded();
     expect((await tool("add_cards", { ideaId: ids[0], cards: [{ prompt: "   ", answer: "R" }] })).isError).toBe(true);
     expect((await tool("add_ideas", { notebookId: "x", ideas: [{ ...mitocondria, cards: [{ prompt: " ", answer: "R" }] }] })).isError).toBe(true);
-    expect((await tool("create_notebook", { title: "   " })).isError).toBe(true);
+    expect((await tool("create_notebook", { title: "   ", language: "es" })).isError).toBe(true);
+    expect((await tool("create_notebook", { title: "Química", language: " " })).isError).toBe(true);
     expect((await tool("list_ideas", { notebookId: "" })).isError).toBe(true);
     expect((await tool("get_review_session", { notebookId: "" })).isError).toBe(true);
     expect((await tool("record_review", { ideaId: ids[0], cardId: "", form: "recall", grade: "good" })).isError).toBe(true);
@@ -562,7 +563,7 @@ describe("servidor MCP", () => {
 
       const old = join(dir, "antiguo.json");
       writeFileSync(old, JSON.stringify({ version: STORE_VERSION - 1, notebooks: [], ideas: [], states: {}, reviews: [] }));
-      await expect(jsonFileStore(old).listNotebooks()).rejects.toThrow(/otra versión/);
+      await expect(jsonFileStore(old).listNotebooks()).rejects.toThrow(/another version/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -623,8 +624,8 @@ describe("servidor MCP", () => {
       grade: "again",
     });
     expect(wrongGrade.isError).toBe(true);
-    expect(wrongGrade.data).toMatch(/ya se usó para otro repaso/i);
-    expect(wrongGrade.data).toMatch(/nuevo|UUID/i);
+    expect(wrongGrade.data).toMatch(/was already used for another review/i);
+    expect(wrongGrade.data).toMatch(/new, unique reviewId.*UUID/i);
 
     // Reutilizar el mismo reviewId con otra tarjeta o forma sobre la misma idea también falla.
     const wrongCard = await tool("record_review", {
@@ -634,7 +635,7 @@ describe("servidor MCP", () => {
       grade: "good",
     });
     expect(wrongCard.isError).toBe(true);
-    expect(wrongCard.data).toMatch(/ya se usó para otro repaso/i);
+    expect(wrongCard.data).toMatch(/was already used for another review/i);
 
     // Reutilizar el mismo reviewId para otra idea se rechaza.
     const conflict = await tool("record_review", {
@@ -644,7 +645,7 @@ describe("servidor MCP", () => {
       grade: "good",
     });
     expect(conflict.isError).toBe(true);
-    expect(conflict.data).toMatch(/ya se usó para otro repaso/i);
+    expect(conflict.data).toMatch(/was already used for another review/i);
     expect(await store.listReviews()).toHaveLength(1);
   });
 
@@ -654,12 +655,12 @@ describe("servidor MCP", () => {
     const byName = new Map(tools.map((t) => [t.name, t]));
     const rec = byName.get("record_review");
     expect(rec?.description).toMatch(/UUID/i);
-    expect(rec?.description).toMatch(/contador/i);
+    expect(rec?.description).toMatch(/never a counter/i);
     expect(rec?.description).toMatch(/duplicate/i);
     const reviewIdSchema = (rec?.inputSchema as { properties?: Record<string, { description?: string }> })?.properties?.reviewId;
     expect(reviewIdSchema?.description).toMatch(/UUID/i);
     const sess = byName.get("get_review_session");
-    expect(sess?.description).toMatch(/último repaso/i);
+    expect(sess?.description).toMatch(/account's last review/i);
     expect(sess?.description).toMatch(/items/i);
   });
 
@@ -720,7 +721,7 @@ describe("servidor MCP", () => {
     const store = memoryStore(undefined, { now: () => clock });
     const { tool } = await connect(store);
     await store.updateSettings({ timeZone: "Europe/Madrid" });
-    const nb = (await tool("create_notebook", { title: "Historia" })).data;
+    const nb = (await tool("create_notebook", { title: "Historia", language: "es" })).data;
     const { ids } = (await tool("add_ideas", { notebookId: nb.id, provider: "claude", ideas: [mitocondria] })).data;
     await tool("accept_ideas", { ideaIds: ids });
     const cardId = (await store.getIdea(ids[0]))!.idea.cards[0]!.id;
@@ -739,10 +740,10 @@ describe("servidor MCP", () => {
     // Un repaso nuevo falla como idea inexistente aunque su fecha sea anterior al borrado.
     clock = new Date("2026-12-08T15:30:00.000Z");
     const beforeDel = await tool("record_review", { reviewId: "rev-antes", ideaId: ids[0], cardId, grade: "good" });
-    expect(beforeDel).toEqual({ isError: true, data: `No existe la idea ${ids[0]}.` });
+    expect(beforeDel).toEqual({ isError: true, data: `Idea ${ids[0]} does not exist.` });
     clock = new Date("2026-12-08T17:00:00.000Z");
     const afterDel = await tool("record_review", { reviewId: "rev-despues", ideaId: ids[0], cardId, grade: "good" });
-    expect(afterDel).toEqual({ isError: true, data: `No existe la idea ${ids[0]}.` });
+    expect(afterDel).toEqual({ isError: true, data: `Idea ${ids[0]} does not exist.` });
     expect(await store.review({ id: "rev-store", ideaId: ids[0], cardId, grade: "good", reviewedAt: "2026-12-08T15:45:00.000Z" })).toEqual({
       ok: false,
       reason: "not_found",
@@ -774,7 +775,7 @@ describe("servidor MCP", () => {
       timeZone: "Europe/Madrid",
       sessionSize: 8,
     });
-    const nb = (await tool("create_notebook", { title: "Geografía" })).data;
+    const nb = (await tool("create_notebook", { title: "Geografía", language: "es" })).data;
     clock = new Date("2026-12-07T22:30:00.000Z");
     const { ids } = (await tool("add_ideas", { notebookId: nb.id, provider: "claude", ideas: [mitocondria] })).data;
     await tool("accept_ideas", { ideaIds: ids });
@@ -801,7 +802,7 @@ describe("servidor MCP", () => {
   it("add_ideas calcula la primera fecha dentro de la operación atómica frente a un cambio concurrente de zona horaria", async () => {
     const store = memoryStore(undefined, { now: () => clock });
     const { tool } = await connect(store);
-    const nb = (await tool("create_notebook", { title: "Historia" })).data;
+    const nb = (await tool("create_notebook", { title: "Historia", language: "es" })).data;
     clock = new Date("2026-12-07T15:00:00.000Z");
     const [added] = await Promise.all([
       tool("add_ideas", { notebookId: nb.id, provider: "claude", ideas: [mitocondria] }),
@@ -885,7 +886,7 @@ describe("servidor MCP", () => {
             idea.cards = [{ id: "i1-c1", form: "explain", prompt: "¿?", media: [] }];
             return { save: new Map([["i1", idea]]), result: undefined };
           }),
-        ).rejects.toThrow(/forma/i);
+        ).rejects.toThrow(/the form of card .* cannot change/i);
         await store.updateIdeas(["i1"], (found) => {
           const idea = found.get("i1")!;
           idea.cards = [{ id: "i1-c2", form: "explain", prompt: "¿Por qué?", media: [] }];
@@ -988,7 +989,7 @@ describe("servidor MCP", () => {
         }
         await expect(
           store.addIdeas([{ idea: mkIdea("i1"), state: newSchedulingState(clock), status: "active" }]),
-        ).rejects.toThrow(/borrada|existe/i);
+        ).rejects.toThrow(/deleted idea/i);
 
         // En get_stats: los repasos guardados de i1 cuentan para reviews/racha, no para retención.
         const { tool } = await connect(store);
@@ -1074,7 +1075,7 @@ describe("servidor MCP", () => {
               status: "active",
             },
           ]),
-        ).rejects.toThrow(/No existe el cuaderno nb-temp/);
+        ).rejects.toThrow(/Notebook nb-temp does not exist/);
         // Al fallar el lote no queda insertada la primera idea.
         expect(await store.getIdea("i-ok-batch")).toBeUndefined();
 
@@ -1120,8 +1121,8 @@ describe("servidor MCP", () => {
       const totalPerClient = 20;
       const calls: Promise<{ isError: boolean; data: { id: string; title: string } }>[] = [];
       for (let i = 0; i < totalPerClient; i += 1) {
-        calls.push(ctxA.tool("create_notebook", { title: `A-${i}` }));
-        calls.push(ctxB.tool("create_notebook", { title: `B-${i}` }));
+        calls.push(ctxA.tool("create_notebook", { title: `A-${i}`, language: "es" }));
+        calls.push(ctxB.tool("create_notebook", { title: `B-${i}`, language: "es" }));
       }
       const results = await Promise.all(calls);
       expect(results.every((r) => !r.isError)).toBe(true);
@@ -1141,7 +1142,7 @@ describe("servidor MCP", () => {
         `${file}.lock`,
         JSON.stringify({ pid: deadPid, token: "dead-token", createdAt: Date.now() }),
       );
-      const afterDeadLock = await ctxA.tool("create_notebook", { title: "Tras proceso muerto" });
+      const afterDeadLock = await ctxA.tool("create_notebook", { title: "Tras proceso muerto", language: "es" });
       expect(afterDeadLock.isError).toBe(false);
       expect((await reader.listNotebooks()).some((n) => n.id === afterDeadLock.data.id)).toBe(true);
 
@@ -1156,12 +1157,12 @@ describe("servidor MCP", () => {
         );
         const fastTimeoutStore = jsonFileStore(file, { lockTimeoutMs: 120, lockRetryMs: 10 });
         const ctxTimeout = await connect(fastTimeoutStore);
-        const blocked = await ctxTimeout.tool("create_notebook", { title: "Bloqueado" });
+        const blocked = await ctxTimeout.tool("create_notebook", { title: "Bloqueado", language: "es" });
         expect(blocked.isError).toBe(true);
         // Un único mensaje con el archivo de bloqueo, el PID y la salida.
         expect(blocked.data).toContain(`${file}.lock`);
         expect(blocked.data).toContain(`PID ${livePid}`);
-        expect(blocked.data).toMatch(/para los servidores de Mnemia que usen .* y borra/);
+        expect(blocked.data).toMatch(/stop the Mnemia servers that use .* and delete/);
         expect(readFileSync(file, "utf8")).toBe(beforeRaw);
         expect(JSON.parse(readFileSync(`${file}.lock`, "utf8"))).toMatchObject({ pid: livePid, token: "live-token" });
         await ctxTimeout.client.close();
@@ -1185,7 +1186,7 @@ describe("servidor MCP", () => {
       ]) {
         const { tool, client } = await connect(store);
         clock = new Date("2026-12-07T10:00:00.000Z");
-        const nb = (await tool("create_notebook", { title: "Física" })).data;
+        const nb = (await tool("create_notebook", { title: "Física", language: "es" })).data;
         const { ids } = (
           await tool("add_ideas", { notebookId: nb.id, provider: "claude", ideas: [mitocondria, cloroplasto] })
         ).data;
@@ -1216,7 +1217,7 @@ describe("servidor MCP", () => {
         clock = new Date("2026-12-09T12:00:00.000Z");
         expect(await tool("record_review", { ideaId: ideaA, form: "recall", grade: "good" })).toEqual({
           isError: true,
-          data: `La idea ${ideaA} está archivada: hay que restaurarla antes de repasarla.`,
+          data: `Idea ${ideaA} is archived: it has to be restored before it can be reviewed.`,
         });
 
         // A las 13:00 restauramos ambas: A vuelve a active, B vuelve a inbox (nunca se aceptó).
@@ -1235,7 +1236,7 @@ describe("servidor MCP", () => {
         expect((await store.getIdea(ideaB))?.status).toBe("inbox");
         expect(await tool("record_review", { ideaId: ideaB, form: "recall", grade: "good" })).toEqual({
           isError: true,
-          data: `La idea ${ideaB} está en la bandeja: hay que aceptarla antes de repasarla.`,
+          data: `Idea ${ideaB} is in the inbox: it has to be accepted before it can be reviewed.`,
         });
 
         // Aceptado a propósito: ya activa, entra un repaso fechado mientras estuvo archivada.
@@ -1260,7 +1261,7 @@ describe("servidor MCP", () => {
   it("reconcilia la cola de sesión en record_review si una idea se archiva o borra a mitad de sesión (también en cabeza)", async () => {
     const store = memoryStore(undefined, { now: () => clock });
     const { tool } = await connect(store);
-    const nb = (await tool("create_notebook", { title: "Cola" })).data;
+    const nb = (await tool("create_notebook", { title: "Cola", language: "es" })).data;
     const mk = (label: string) => ({
       title: `Idea ${label}`,
       rubric: [label],
@@ -1414,7 +1415,7 @@ describe("servidor MCP", () => {
     const store = memoryStore(undefined, { now: () => clock });
     await store.updateSettings({ timeZone: "Europe/Madrid" });
     const { tool } = await connect(store);
-    const nb = (await tool("create_notebook", { title: "Historia" })).data;
+    const nb = (await tool("create_notebook", { title: "Historia", language: "es" })).data;
     const { ids } = (await tool("add_ideas", { notebookId: nb.id, provider: "claude", ideas: [mitocondria] })).data;
     const ideaId = ids[0] as string;
 
@@ -1427,7 +1428,7 @@ describe("servidor MCP", () => {
       grade: "good",
     });
     expect(whileInbox.isError).toBe(true);
-    expect(whileInbox.data).toMatch(/bandeja/i);
+    expect(whileInbox.data).toMatch(/is in the inbox/i);
 
     await tool("accept_ideas", { ideaIds: [ideaId] });
 
@@ -1439,7 +1440,7 @@ describe("servidor MCP", () => {
       grade: "good",
     });
     expect(early.isError).toBe(true);
-    expect(early.data).toMatch(/primer repaso|a partir de/i);
+    expect(early.data).toMatch(/first review is from .* on/i);
 
     // Al día siguiente, reenviar exactamente la misma llamada con el mismo reviewId SÍ se aplica.
     clock = new Date("2026-12-08T10:00:00.000Z");
@@ -1460,7 +1461,7 @@ describe("servidor MCP", () => {
       grade: "good",
     });
     expect(whileArchived.isError).toBe(true);
-    expect(whileArchived.data).toMatch(/archivada/i);
+    expect(whileArchived.data).toMatch(/is archived/i);
 
     await tool("restore_ideas", { ideaIds: [ideaId] });
     const afterRestore = await tool("record_review", {
@@ -1589,8 +1590,8 @@ describe("servidor MCP", () => {
         expect(contenderRes.code).toBe(2);
         // `toContain`: las primeras versiones de Node 22 avisan antes de que ejecutan TypeScript.
         expect(contenderRes.stderr).toContain(
-          `No se pudo obtener el bloqueo ${file}.lock en 180 ms: lo tiene el proceso con PID ${holder.pid}, que sigue vivo. ` +
-            `Si no hay ningún servidor de Mnemia escribiendo (o ese PID es ya de otro programa), para los servidores de Mnemia que usen ${file} y borra ${file}.lock.`,
+          `Could not get the lock ${file}.lock in 180 ms: the process with PID ${holder.pid} holds it and is still alive. ` +
+            `If no Mnemia server is writing (or that PID now belongs to another program), stop the Mnemia servers that use ${file} and delete ${file}.lock.`,
         );
       } finally {
         holder.kill("SIGCONT");
@@ -1628,7 +1629,7 @@ describe("servidor MCP", () => {
       }
       const fencedRes = await waitOutput(fenced);
       expect(fencedRes.code).not.toBe(0);
-      expect(fencedRes.stderr).toContain(`Se perdió el bloqueo ${file}.lock antes de guardar: no se sobrescribió ${file}.`);
+      expect(fencedRes.stderr).toContain(`The lock ${file}.lock was lost before saving: ${file} was not overwritten.`);
       expect((await baseStore.getIdea("idea-1"))?.idea.title).toBe("Ganador real");
       expect(readdirSync(dir).filter((f) => f.endsWith(".tmp"))).toEqual([]);
       unlinkSync(go2);
@@ -1684,11 +1685,11 @@ describe("servidor MCP", () => {
       // 5) Archivo vacío o JSON truncado: error claro nombrando la ruta del archivo.
       const emptyFile = join(dir, "empty.json");
       writeFileSync(emptyFile, "   \n");
-      await expect(jsonFileStore(emptyFile).listNotebooks()).rejects.toThrow(new RegExp(`${emptyFile.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}.*vacío`, "i"));
+      await expect(jsonFileStore(emptyFile).listNotebooks()).rejects.toThrow(new RegExp(`${emptyFile.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}.*is empty`, "i"));
       const corruptFile = join(dir, "corrupt.json");
       writeFileSync(corruptFile, '{"version": 7, "notebooks": [');
       await expect(jsonFileStore(corruptFile).listNotebooks()).rejects.toThrow(
-        new RegExp(`${corruptFile.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}.*truncado|JSON válido`, "i"),
+        new RegExp(`${corruptFile.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}.*(?:truncated|valid JSON)`, "i"),
       );
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -1713,7 +1714,7 @@ describe("servidor MCP", () => {
       },
     };
     const { tool } = await connect(spied);
-    const nb = (await tool("create_notebook", { title: "Química" })).data;
+    const nb = (await tool("create_notebook", { title: "Química", language: "es" })).data;
     const batch = Array.from({ length: 12 }, (_, i) => ({
       title: `Idea ${i}`,
       rubric: [`Punto ${i}`],
@@ -1736,7 +1737,7 @@ describe("servidor MCP", () => {
       bridge: true,
     });
     expect(badBridge.isError).toBe(true);
-    expect(badBridge.data).toMatch(/profundo|light/i);
+    expect(badBridge.data).toMatch(/always uses the deep pace/i);
     expect(await base.listReviews()).toHaveLength(0);
 
     // Con una cola de 10 ideas pendientes (tope de nuevas por sesión), record_review hace una única lectura listIdeas() y cero getIdea().
@@ -1779,7 +1780,7 @@ describe("servidor MCP", () => {
       ]) {
         const { tool, client } = await connect(store);
         clock = new Date("2026-12-07T10:00:00.000Z");
-        const nb = (await tool("create_notebook", { title: "Física" })).data;
+        const nb = (await tool("create_notebook", { title: "Física", language: "es" })).data;
         const { ids } = (
           await tool("add_ideas", { notebookId: nb.id, provider: "claude", ideas: [mitocondria, cloroplasto] })
         ).data;
@@ -1910,7 +1911,7 @@ describe("servidor MCP", () => {
       //    almacén: está vivo, no se roba; se espera a que lo suelte y, si no lo suelta, falla con el mensaje de siempre.
       writeFileSync(lockPath, JSON.stringify({ pid: process.pid, token: "otro-hilo", createdAt: Date.now() }));
       await expect(store.createNotebook(notebook("nb-hilo"))).rejects.toThrow(
-        `No se pudo obtener el bloqueo ${lockPath} en 500 ms: lo tiene el proceso con PID ${process.pid}, que sigue vivo.`,
+        `Could not get the lock ${lockPath} in 500 ms: the process with PID ${process.pid} holds it and is still alive.`,
       );
       expect(JSON.parse(readFileSync(lockPath, "utf8")).token).toBe("otro-hilo");
       expect((await store.listNotebooks()).map((n) => n.id)).not.toContain("nb-hilo");
@@ -1953,7 +1954,7 @@ describe("servidor MCP", () => {
           err.code = code;
           throw err;
         };
-        await expect(linkLockFile(`${file}.cand`, lockPath, fakeLink)).rejects.toThrow(/enlaces duros.*exFAT o FAT/i);
+        await expect(linkLockFile(`${file}.cand`, lockPath, fakeLink)).rejects.toThrow(/hard links.*exFAT or FAT/i);
       }
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -1969,7 +1970,7 @@ describe("servidor MCP", () => {
       ]) {
         const { tool, client } = await connect(store);
         clock = new Date("2026-12-07T10:00:00.000Z");
-        const nb = (await tool("create_notebook", { title: "Historia" })).data;
+        const nb = (await tool("create_notebook", { title: "Historia", language: "es" })).data;
         const { ids } = (
           await tool("add_ideas", {
             notebookId: nb.id,

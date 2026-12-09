@@ -73,10 +73,10 @@ export async function handleMcpRequest(
   options: MnemiaServerOptions = {},
 ): Promise<Response> {
   // Sin sesiones no hay flujo de avisos que abrir con GET ni sesión que cerrar con DELETE.
-  if (request.method !== "POST") return jsonRpcError(405, "Método no permitido", { allow: "POST" });
+  if (request.method !== "POST") return jsonRpcError(405, "Method not allowed", { allow: "POST" });
   const text = await readText(request, MAX_MCP_BODY_BYTES);
-  if (text === undefined) return jsonRpcError(413, "El cuerpo de la petición supera el tamaño máximo");
-  if (exceedsJsonValues(text, MAX_MCP_BODY_VALUES)) return jsonRpcError(400, "La petición tiene demasiados elementos");
+  if (text === undefined) return jsonRpcError(413, "The request body exceeds the maximum size");
+  if (exceedsJsonValues(text, MAX_MCP_BODY_VALUES)) return jsonRpcError(400, "The request has too many elements");
   const checked = new Request(request.url, { method: "POST", headers: request.headers, body: text });
   const server = createMnemiaServer(store, options);
   const transport = new WebStandardStreamableHTTPServerTransport({
@@ -123,17 +123,17 @@ export function createMcpFetchHandler(options: McpHttpOptions): (request: Reques
   const { store, token, allowedHosts, allowedOrigins = [], ...serverOptions } = options;
   return async (request) => {
     const url = new URL(request.url);
-    if (url.pathname !== path) return jsonRpcError(404, "No encontrado");
+    if (url.pathname !== path) return jsonRpcError(404, "Not found");
     if (allowedHosts && !allowedHosts.includes((request.headers.get("host") ?? "").toLowerCase())) {
-      return jsonRpcError(403, "Host no permitido");
+      return jsonRpcError(403, "Host not allowed");
     }
     const origin = request.headers.get("origin");
-    if (origin && !allowedOrigins.includes(origin)) return jsonRpcError(403, "Origen no permitido");
+    if (origin && !allowedOrigins.includes(origin)) return jsonRpcError(403, "Origin not allowed");
     if (token !== undefined) {
       const header = request.headers.get("authorization") ?? "";
       const given = header.startsWith("Bearer ") ? header.slice(7) : "";
       if (!given || !safeEqual(given, token)) {
-        return jsonRpcError(401, "Falta el token o no es válido", { "www-authenticate": 'Bearer realm="mnemia"' });
+        return jsonRpcError(401, "The token is missing or not valid", { "www-authenticate": 'Bearer realm="mnemia"' });
       }
     }
     return handleMcpRequest(request, store, serverOptions);

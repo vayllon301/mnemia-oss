@@ -8,15 +8,15 @@ import { createMcpFetchHandler, isLoopback, loopbackHosts } from "./http.js";
 import { createMnemiaServer } from "./server.js";
 import { jsonFileStore } from "./store.js";
 
-const USAGE = `Uso: mnemia-mcp [--http] [--host 127.0.0.1] [--port 3333]
+const USAGE = `Usage: mnemia-mcp [--http] [--host 127.0.0.1] [--port 3333]
 
-Sin opciones habla MCP por stdio (Claude Desktop, Claude Code...).
-Con --http sirve MCP por Streamable HTTP en http://<host>:<port>/mcp.
+Without options it speaks MCP over stdio (Claude Desktop, Claude Code...).
+With --http it serves MCP over Streamable HTTP at http://<host>:<port>/mcp.
 
-Variables de entorno:
-  MNEMIA_DATA_FILE        Archivo de datos (por defecto ~/.mnemia/store.json)
-  MNEMIA_TOKEN            Token Bearer exigido en modo HTTP (obligatorio fuera de localhost)
-  MNEMIA_ALLOWED_ORIGINS  Orígenes de navegador permitidos, separados por comas`;
+Environment variables:
+  MNEMIA_DATA_FILE        Data file (default: ~/.mnemia/store.json)
+  MNEMIA_TOKEN            Bearer token required in HTTP mode (mandatory outside localhost)
+  MNEMIA_ALLOWED_ORIGINS  Browser origins to accept, separated by commas`;
 
 // stdout es el canal MCP en modo stdio: todo el diagnóstico va a stderr.
 let args;
@@ -43,11 +43,11 @@ const store = jsonFileStore(dataFile);
 
 if (!args.http) {
   await createMnemiaServer(store).connect(new StdioServerTransport());
-  console.error(`Mnemia MCP listo por stdio (datos en ${dataFile})`);
+  console.error(`Mnemia MCP ready over stdio (data in ${dataFile})`);
 } else {
   const port = Number(args.port);
   if (!Number.isInteger(port) || port < 1 || port > 65_535) {
-    console.error(`Puerto no válido: ${args.port}`);
+    console.error(`Invalid port: ${args.port}`);
     process.exit(2);
   }
   const token = process.env.MNEMIA_TOKEN || undefined;
@@ -55,7 +55,7 @@ if (!args.http) {
   // Escucha en la dirección literal: no depende de a qué resuelva "localhost".
   const hostname = args.host === "localhost" ? "127.0.0.1" : args.host;
   if (!local && !token) {
-    console.error("Para escuchar fuera de localhost define MNEMIA_TOKEN.");
+    console.error("To listen outside localhost, set MNEMIA_TOKEN.");
     process.exit(2);
   }
   const allowedOrigins = (process.env.MNEMIA_ALLOWED_ORIGINS ?? "")
@@ -70,6 +70,6 @@ if (!args.http) {
   });
   serve({ fetch, port, hostname }, (info) => {
     const shownHost = info.family === "IPv6" ? `[${info.address}]` : info.address;
-    console.error(`Mnemia MCP en http://${shownHost}:${info.port}/mcp (datos en ${dataFile})`);
+    console.error(`Mnemia MCP at http://${shownHost}:${info.port}/mcp (data in ${dataFile})`);
   });
 }

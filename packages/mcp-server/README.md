@@ -37,8 +37,12 @@ By default it speaks MCP over stdio. With `--http` it serves Streamable HTTP at
 | `MNEMIA_TOKEN` | HTTP mode: if set, requests must carry it as a Bearer token. Optional on localhost, mandatory on any other host |
 | `MNEMIA_ALLOWED_ORIGINS` | HTTP mode: values of the `Origin` header to accept, separated by commas. Others are rejected. It does not add CORS headers |
 
-Tool descriptions and messages are in Spanish for now. Your ideas can be in any
-language.
+Tool descriptions and messages are in English, because the assistant reads them. They
+tell it to talk to the person in their language and to write ideas and cards in the
+language of the notebook. `create_notebook` requires that language (a BCP 47 code, such
+as `pt-BR`), and `list_notebooks` returns it. Your ideas can be in any language; the
+warning about questions that ask for a list only knows English, Spanish, Portuguese,
+French and German, and stays quiet in others.
 
 ## Tools
 

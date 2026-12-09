@@ -44,7 +44,7 @@ async function connect() {
     const text = (r.content as { type: string; text: string }[])[0]!.text;
     return { isError: r.isError === true, data: r.isError ? text : JSON.parse(text) };
   };
-  const notebook = (await tool("create_notebook", { title: "Arquitectura" })).data as { id: string };
+  const notebook = (await tool("create_notebook", { title: "Arquitectura", language: "es" })).data as { id: string };
   const add = async (...ideas: object[]) =>
     (await tool("add_ideas", { notebookId: notebook.id, ideas, warningsReviewed: true })).data.ids as string[];
   const whole = async (id: string) => ((await tool("get_ideas", { ideaIds: [id] })).data.ideas as Whole[])[0]!;
@@ -158,9 +158,9 @@ describe("update_idea", () => {
     // Cambiar solo el título deja la rúbrica de cinco puntos y la tarjeta que enumera.
     const first = await tool("update_idea", { ideaId: id, title: TITLE });
     expect(first.isError).toBe(true);
-    expect(first.data).toContain("No se ha guardado nada");
+    expect(first.data).toContain("Nothing was saved");
     expect(first.data).toContain("update_idea");
-    expect(first.data).toContain("5 puntos");
+    expect(first.data).toContain("5 points");
     expect(await whole(id!)).toEqual(before);
     const second = await tool("update_idea", { ideaId: id, title: TITLE, warningsReviewed: true });
     expect(second.isError).toBe(false);
@@ -174,7 +174,7 @@ describe("update_idea", () => {
     await tool("add_cards", { ideaId: id, cards: [{ form: "tell", prompt: "Cuéntala entera." }] });
     const stale = await tool("update_idea", { ideaId: id, topics: ["riesgos"], expectedUpdatedAt: seen.updatedAt });
     expect(stale.isError).toBe(true);
-    expect(stale.data).toContain("ha cambiado");
+    expect(stale.data).toContain("has changed");
     const current = await whole(id!);
     expect(current.topics).toEqual(old.topics);
     expect((await tool("update_idea", { ideaId: id, topics: ["riesgos"], expectedUpdatedAt: current.updatedAt })).isError).toBe(false);
@@ -192,11 +192,11 @@ describe("update_idea", () => {
     expect((await attempt([{ id: recall.id, prompt: "¿Qué es?", answer: "Eso." }])).data).toContain('"form"');
     const otherForm = await attempt([{ id: explain.id, ...RECALL }]);
     expect(otherForm.isError).toBe(true);
-    expect(otherForm.data).toContain('es de forma "explain"');
-    expect((await attempt([{ id: recall.id, ...RECALL }, { id: recall.id, ...RECALL }])).data).toContain("repetida");
-    expect((await attempt([{ id: "de-otra-idea", ...RECALL }])).data).toContain("no tiene ninguna tarjeta");
-    expect((await attempt([{ id: "de-otra-idea" }])).data).toContain("no tiene ninguna tarjeta");
-    expect((await attempt([{ id: recall.id }, { id: recall.id }])).data).toContain("repetida");
+    expect(otherForm.data).toContain('has the form "explain"');
+    expect((await attempt([{ id: recall.id, ...RECALL }, { id: recall.id, ...RECALL }])).data).toContain("is repeated");
+    expect((await attempt([{ id: "de-otra-idea", ...RECALL }])).data).toContain("has no card");
+    expect((await attempt([{ id: "de-otra-idea" }])).data).toContain("has no card");
+    expect((await attempt([{ id: recall.id }, { id: recall.id }])).data).toContain("is repeated");
     // Una clave mal escrita no deja la tarjeta como estaba haciendo ver que se ha cambiado.
     const typo = await attempt([{ id: recall.id, question: "¿Qué es un riesgo de datos?" }]);
     expect(typo.isError).toBe(true);
@@ -252,8 +252,8 @@ describe("update_idea", () => {
   it("dice qué falta cuando no hay nada que cambiar o la idea no existe", async () => {
     const { tool, add } = await connect();
     const [id] = await add(old);
-    expect((await tool("update_idea", { ideaId: id })).data).toContain("nada que cambiar");
-    expect((await tool("update_idea", { ideaId: "no-existe", topics: ["x"] })).data).toContain("No existe la idea no-existe");
+    expect((await tool("update_idea", { ideaId: id })).data).toContain("nothing to change");
+    expect((await tool("update_idea", { ideaId: "no-existe", topics: ["x"] })).data).toContain("Idea no-existe does not exist");
   });
 });
 
