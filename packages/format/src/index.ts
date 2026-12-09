@@ -108,11 +108,9 @@ export const Source = z.object({
    */
   conversationTitle: z
     .string()
+    .trim()
     .max(200)
-    .transform((s) => {
-      const trimmed = s.trim();
-      return trimmed.length > 0 ? trimmed : undefined;
-    })
+    .transform((s) => (s.length > 0 ? s : undefined))
     .optional(),
   /** Fragmento de la conversación del que se sacó la idea. */
   excerpt: z.string().max(4000).optional(),

@@ -298,6 +298,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         provider: SourceProvider.default("manual").describe("IA desde la que se crean las ideas"),
         conversationTitle: z
           .string()
+          .trim()
           .max(200)
           .optional()
           .describe("Título breve de la conversación (2 a 6 palabras); la bandeja agrupa las ideas por él"),
