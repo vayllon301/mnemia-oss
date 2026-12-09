@@ -6,6 +6,7 @@ import {
   createScheduler,
   newSchedulingState,
   pickCard,
+  planPractice,
   planSession,
   replayReviews,
   stateAfterReview,
@@ -105,6 +106,31 @@ describe("planificador", () => {
     const withAhead = planSession(pair, later, { ...bridgeOpts, ahead: true });
     expect(withAhead.bridge).toBeUndefined();
     expect(withAhead.items.map((i) => i.entry.idea.id)).toEqual(["asentada", "temprana"]);
+  });
+
+  it("practicar admite cualquier idea activa, también la nueva con fecha futura, y rota con cada práctica", () => {
+    const seen = scheduler.review(newSchedulingState(now), "good", now);
+    const at = new Date(now.getTime() + 60_000);
+    const items = [
+      { idea: idea("vista", "a"), state: seen },
+      { idea: idea("nueva-futura", "a", ["recall", "recall"]), state: newSchedulingState(new Date(now.getTime() + 86_400_000)) },
+      { idea: idea("archivada", "a"), state: seen, status: "archived" as const },
+      { idea: idea("bandeja", "a"), state: newSchedulingState(now), status: "inbox" as const },
+    ];
+    const opts = { retrievability: scheduler.retrievability };
+    expect(buildSession(items, at, { ...opts, ahead: true }).map((i) => i.idea.id)).toEqual(["vista"]);
+    const ids = (o: Parameters<typeof planPractice>[2]) => planPractice(items, at, { ...opts, ...o }).map((i) => i.entry.idea.id);
+    // Lo que peor se recuerda primero.
+    expect(ids({})).toEqual(["nueva-futura", "vista"]);
+    expect(ids({ limit: 1 })).toEqual(["nueva-futura"]);
+    expect(ids({ sessionSize: 1, limit: 5 })).toEqual(["nueva-futura"]);
+    // Ya practicada: le toca a la otra, y al volver a salir pregunta con su siguiente tarjeta.
+    const practiced = new Map([["nueva-futura", { count: 1, lastAt: at.toISOString() }]]);
+    expect(ids({ practiced, limit: 1 })).toEqual(["vista"]);
+    const again = planPractice(items, at, { ...opts, practiced });
+    expect(again.map((i) => i.card.id)).toEqual(["vista-0", "nueva-futura-1"]);
+    // El estado que se devuelve es el de la idea, sin tocar.
+    expect(again[1]!.entry).toBe(items[1]);
   });
 
   it("en ligero pregunta en forma recordar; en profundo rota por todas las tarjetas si la idea está asentada", () => {

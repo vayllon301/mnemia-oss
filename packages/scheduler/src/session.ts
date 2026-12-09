@@ -314,6 +314,13 @@ export interface PlannedSession {
   bridge?: PlannedSessionItem;
 }
 
+/** Tope de ideas de una sesión según su ritmo (ver `planSession`). */
+function limitFor(pace: Pace, sessionSize: number, limit: number | undefined): number {
+  return pace === "light"
+    ? Math.min(limit ?? sessionSize, sessionSize, MAX_SESSION_LIMIT)
+    : Math.min(limit ?? DEEP_SESSION_DEFAULT_LIMIT, MAX_SESSION_LIMIT);
+}
+
 /**
  * Arma la sesión completa con su ritmo, sus topes y (en ligero) su tarjeta
  * puente reservada fuera de `items`.
@@ -344,10 +351,7 @@ export function planSession(
     lastReviewedAt: lastReviewOpt,
   }: PlanSessionOptions = {},
 ): PlannedSession {
-  const effectiveLimit =
-    pace === "light"
-      ? Math.min(limit ?? sessionSize, sessionSize, MAX_SESSION_LIMIT)
-      : Math.min(limit ?? DEEP_SESSION_DEFAULT_LIMIT, MAX_SESSION_LIMIT);
+  const effectiveLimit = limitFor(pace, sessionSize, limit);
 
   const picked = buildSession(items, now, {
     limit: effectiveLimit,
@@ -383,4 +387,58 @@ export function planSession(
     items: ordered.map((entry) => ({ entry, card: pickCard(entry.idea, entry.state, pace) })),
     ...(bridgePick ? { bridge: { entry: bridgePick.item, card: bridgePick.card } } : {}),
   };
+}
+
+/** Lo que se ha practicado una idea: cuántas respuestas y cuándo fue la última. */
+export interface PracticeRecord {
+  count: number;
+  lastAt: string;
+}
+
+export interface PracticeOptions {
+  /** Ritmo elegido al empezar. Por defecto, `"light"`. */
+  pace?: Pace;
+  /** Tamaño de sesión ligera de los ajustes (por defecto `LIGHT_SESSION_SIZE`). */
+  sessionSize?: number;
+  limit?: number;
+  /** Probabilidad de recordar una idea ahora (la del planificador). */
+  retrievability?: (state: SchedulingState, now: Date) => number;
+  /** Prácticas anteriores, por id de idea. */
+  practiced?: ReadonlyMap<string, PracticeRecord>;
+}
+
+/**
+ * Arma una práctica (ADR 0004): ideas activas cuando la persona quiera, toquen
+ * o no, también las nuevas cuya primera fecha no ha llegado. Sus respuestas no
+ * son repasos: quien la use no debe pasarlas a `stateAfterReview`.
+ *
+ * Como practicar no mueve el progreso, elegir solo por probabilidad de recuerdo
+ * daría siempre las mismas ideas. Van primero las que nunca se han practicado y
+ * luego las que hace más que se practicaron; a igualdad, las de menor
+ * probabilidad de recuerdo. La tarjeta también rota con cada práctica. Es una
+ * hipótesis sin datos de uso detrás. Los topes son los de `planSession`, sin
+ * límite de nuevas ni tarjeta puente.
+ */
+export function planPractice(
+  items: ScheduledIdea[],
+  now: Date = new Date(),
+  { pace = "light", sessionSize = LIGHT_SESSION_SIZE, limit, retrievability, practiced }: PracticeOptions = {},
+): PlannedSessionItem[] {
+  const picked = items
+    .filter((i) => !i.status || i.status === "active")
+    .map((item) => {
+      const record = practiced?.get(item.idea.id);
+      return {
+        item,
+        last: record ? new Date(record.lastAt).getTime() : 0,
+        recall: retrievability ? retrievability(item.state, now) : 0,
+      };
+    })
+    .sort((a, b) => a.last - b.last || a.recall - b.recall)
+    .slice(0, limitFor(pace, sessionSize, limit))
+    .map(({ item }) => item);
+  return interleaveByTopic(picked).map((entry) => {
+    const reps = entry.state.reps + (practiced?.get(entry.idea.id)?.count ?? 0);
+    return { entry, card: pickCard(entry.idea, { ...entry.state, reps }, pace) };
+  });
 }
