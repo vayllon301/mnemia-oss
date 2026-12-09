@@ -36,10 +36,10 @@ import {
   type ReviewQueue,
 } from "@mnemia/scheduler";
 import { FORMS_NEEDING_ANSWER, proposalWarnings } from "./proposal.js";
-import { nextUpdatedAt, type Store, type StoredIdea, type StoreReviewInput } from "./store.js";
+import { matchesExpectedUpdatedAt, nextUpdatedAt, type Store, type StoredIdea, type StoreReviewInput } from "./store.js";
 
 export const SERVER_NAME = "mnemia";
-export const SERVER_VERSION = "0.4.0";
+export const SERVER_VERSION = "0.5.0";
 
 const json = (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] });
 const fail = (message: string) => ({ content: [{ type: "text" as const, text: message }], isError: true });
@@ -100,6 +100,8 @@ export const SERVER_INSTRUCTIONS = `Mnemia guarda las ideas que la persona quier
 - Proponer ideas: cuando la persona lo pida o al cerrar una conversación en la que ha aprendido algo, ofrécele
   guardar lo que merece la pena. Sigue la guía de add_ideas: pocas ideas, una cosa por idea y cada tarjeta con
   su respuesta. Enséñale siempre la propuesta antes de guardarla; nada se activa sin que la acepte.
+- Mejorar ideas que ya existen: léelas enteras con get_ideas y corrígelas con update_idea, con la misma guía.
+  Enséñale el cambio antes de guardarlo. La idea conserva su progreso.
 - Repasar: get_review_session y record_review. Muestra solo la pregunta, espera su respuesta y enseña después
   la correcta. La calificación la pone la persona.
 - Los cuadernos y las ideas se nombran por id: empieza por list_notebooks.`;
@@ -112,22 +114,45 @@ export interface MnemiaServerOptions {
 // Mismas reglas que el formato: lo que entra por aquí tiene que poder exportarse después.
 // Una unión, y no una comprobación aparte, para que el esquema que ve la IA diga cuándo hace falta `answer`.
 const ANSWER_HELP = "Respuesta a esta pregunta, en una o dos frases";
+const CardNeedingAnswer = Card.pick({ prompt: true }).extend({
+  form: Form.extract(FORMS_NEEDING_ANSWER),
+  answer: Card.shape.answer.unwrap().describe(`${ANSWER_HELP}. Obligatoria en esta forma`),
+});
+const CardOtherForm = Card.pick({ prompt: true }).extend({
+  form: Form.exclude(FORMS_NEEDING_ANSWER),
+  answer: Card.shape.answer.describe(`${ANSWER_HELP}. Ponla si la rúbrica de la idea no contesta a esta pregunta`),
+});
 const CardInput = z.union(
-  [
-    Card.pick({ prompt: true }).extend({
-      form: Form.extract(FORMS_NEEDING_ANSWER).default("recall"),
-      answer: Card.shape.answer.unwrap().describe(`${ANSWER_HELP}. Obligatoria en esta forma`),
-    }),
-    Card.pick({ prompt: true }).extend({
-      form: Form.exclude(FORMS_NEEDING_ANSWER),
-      answer: Card.shape.answer.describe(`${ANSWER_HELP}. Ponla si la rúbrica de la idea no contesta a esta pregunta`),
-    }),
-  ],
+  [CardNeedingAnswer.extend({ form: Form.extract(FORMS_NEEDING_ANSWER).default("recall") }), CardOtherForm],
   {
     error:
       'Tarjeta no válida: lleva un "prompt" con texto, una forma conocida y, si es "recall" (la forma por defecto) o "apply", su respuesta en "answer"',
   },
 );
+
+// Al editar, cada tarjeta dice su forma (la de una tarjeta que ya existe no cambia) y puede traer su `id`.
+const CardKeptId = Id.optional().describe(
+  "Id de la tarjeta que ya existe (de get_ideas) para conservarla con este texto; sin él se crea una tarjeta nueva",
+);
+const CardEditInput = z.union([CardNeedingAnswer.extend({ id: CardKeptId }), CardOtherForm.extend({ id: CardKeptId })], {
+  error:
+    'Tarjeta no válida: lleva un "prompt" con texto, su forma en "form" y, si es "recall" o "apply", su respuesta en "answer"',
+});
+
+/** Texto con el que una herramienta devuelve los avisos de una propuesta sin guardarla. */
+const warningsFailure = (tool: string, warnings: readonly string[]) =>
+  fail(
+    `No se ha guardado nada. Corrige la propuesta y vuelve a llamar a ${tool}:\n` +
+      warnings.map((w) => `- ${w}`).join("\n") +
+      "\nSi después de corregirla queda algún aviso que no aplica, repite la llamada con `warningsReviewed: true`.",
+  );
+
+const WarningsReviewed = z
+  .boolean()
+  .default(false)
+  .describe(
+    "Pásalo a true solo al reintentar, después de corregir lo que señalaban los avisos de la llamada anterior: guarda la propuesta aunque quede alguno que no aplica",
+  );
 
 const FailureCount = z.number().int().nonnegative();
 
@@ -251,6 +276,33 @@ function formatSessionItem(
   };
 }
 
+/**
+ * Cambios de enlaces sobre las ideas leídas en una operación del almacén. `changed` lleva las que hay
+ * que guardar, cada una con su `updatedAt` avanzado una sola vez.
+ */
+function linkChanges(found: ReadonlyMap<string, Idea>, at: Date) {
+  const changed = new Map<string, Idea>();
+  const current = (id: string) => changed.get(id) ?? found.get(id)!;
+  const has = (id: string, type: LinkType, to: string) =>
+    current(id).links.some((l) => l.type === type && l.ideaId === to);
+  const setLinks = (id: string, links: Idea["links"]) =>
+    changed.set(id, { ...current(id), links, updatedAt: nextUpdatedAt(found.get(id)!, at) });
+  /** Añade el enlace a `id` si no lo tiene. */
+  const add = (id: string, type: LinkType, to: string) => {
+    if (!has(id, type, to)) setLinks(id, [...current(id).links, { type, ideaId: to }]);
+  };
+  /** Quita el enlace de `id` si lo tiene, y dice si lo tenía. */
+  const remove = (id: string, type: LinkType, to: string) => {
+    if (!has(id, type, to)) return false;
+    setLinks(
+      id,
+      current(id).links.filter((l) => !(l.type === type && l.ideaId === to)),
+    );
+    return true;
+  };
+  return { changed, has, add, remove };
+}
+
 export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {}) {
   const now = opts.now ?? (() => new Date());
   const scheduler = createScheduler();
@@ -357,6 +409,48 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
   );
 
   server.registerTool(
+    "get_ideas",
+    {
+      title: "Ver ideas enteras",
+      description:
+        "Devuelve ideas enteras por su id (los da list_ideas): rúbrica, explicación, tarjetas con su id y su respuesta, " +
+        "enlaces, situación y versión (`updatedAt`, o `null` si aún no se ha editado). Sirve para revisarlas y corregirlas " +
+        "con update_idea. No la uses para repasar: enseña las respuestas.",
+      inputSchema: { ideaIds: z.array(Id).min(1).max(50) },
+      annotations: {
+        title: "Ver ideas enteras",
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async ({ ideaIds }) => {
+      const ids = [...new Set(ideaIds)];
+      const found = await Promise.all(ids.map((id) => store.getIdea(id)));
+      return json({
+        ideas: found
+          .filter((item) => item !== undefined)
+          .map(({ idea, state, status, archivedFrom }) => ({
+            id: idea.id,
+            notebookId: idea.notebookId,
+            title: idea.title,
+            rubric: idea.rubric,
+            explanation: idea.explanation,
+            topics: idea.topics,
+            cards: idea.cards,
+            links: idea.links,
+            status,
+            ...(archivedFrom !== undefined ? { archivedFrom } : {}),
+            phase: state.phase,
+            updatedAt: idea.updatedAt ?? null,
+          })),
+        missing: ids.filter((_, i) => found[i] === undefined),
+      });
+    },
+  );
+
+  server.registerTool(
     "add_ideas",
     {
       title: "Añadir ideas",
@@ -383,12 +477,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
           )
           .min(1)
           .max(100),
-        warningsReviewed: z
-          .boolean()
-          .default(false)
-          .describe(
-            "Pásalo a true solo al reintentar, después de corregir lo que señalaban los avisos de la llamada anterior: guarda la propuesta aunque quede alguno que no aplica",
-          ),
+        warningsReviewed: WarningsReviewed,
       },
       annotations: {
         title: "Añadir ideas",
@@ -401,13 +490,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     async ({ notebookId, provider, conversationTitle, ideas, warningsReviewed }) => {
       if (!(await store.getNotebook(notebookId))) return unknownNotebook(notebookId);
       const warnings = warningsReviewed ? [] : proposalWarnings(ideas);
-      if (warnings.length > 0) {
-        return fail(
-          "No se ha guardado nada. Corrige la propuesta y vuelve a llamar a add_ideas:\n" +
-            warnings.map((w) => `- ${w}`).join("\n") +
-            "\nSi después de corregirla queda algún aviso que no aplica, repite la llamada con `warningsReviewed: true`.",
-        );
-      }
+      if (warnings.length > 0) return warningsFailure("add_ideas", warnings);
       const at = now();
       // Regla 5 de docs/capa-aprendizaje.md: las ideas de una conversación esperan en la bandeja
       // y su primer repaso se calcula con la zona horaria vigente DENTRO de `store.addIdeas`.
@@ -665,6 +748,113 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
   );
 
   server.registerTool(
+    "update_idea",
+    {
+      title: "Corregir una idea",
+      description:
+        "Corrige una idea que ya existe: su título, rúbrica, explicación, temas o tarjetas. Lo que no pases se queda como " +
+        "está, y la idea conserva su progreso y sus enlaces. Léela antes con get_ideas, sigue la guía de add_ideas, enseña " +
+        "a la persona cómo era y cómo queda, y llama solo cuando lo apruebe. `cards` sustituye la lista entera: las " +
+        "tarjetas que traen su `id` se conservan con el texto nuevo, las que no lo traen se crean y las que falten se " +
+        "retiran. Si una idea junta varias cosas, déjala en una sola y propón las demás con add_ideas. Revisa el " +
+        "resultado igual que add_ideas: si devuelve avisos no ha guardado nada.",
+      inputSchema: {
+        ideaId: Id,
+        title: z.string().min(1).optional(),
+        rubric: z.array(z.string().min(1)).min(1).max(MAX_RUBRIC_POINTS).optional(),
+        explanation: z.string().nullable().optional().describe("El porqué de la idea; null la quita"),
+        topics: z.array(Topic).max(MAX_TOPICS).optional(),
+        cards: z.array(CardEditInput).min(1).max(MAX_CARDS_PER_IDEA).optional(),
+        expectedUpdatedAt: Timestamp.nullable()
+          .optional()
+          .describe(
+            "Versión de la idea vista en get_ideas (`updatedAt`, o null si no tenía): si la idea cambió después, no se guarda nada",
+          ),
+        warningsReviewed: WarningsReviewed,
+      },
+      annotations: {
+        title: "Corregir una idea",
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    async ({ ideaId, title, rubric, explanation, topics, cards, expectedUpdatedAt, warningsReviewed }) => {
+      if ([title, rubric, explanation, topics, cards].every((field) => field === undefined)) {
+        return fail("No has indicado nada que cambiar: pasa title, rubric, explanation, topics o cards.");
+      }
+      type Outcome = { error: string } | { warnings: string[] } | { idea: Idea; retired: number };
+      const outcome = await store.updateIdeas<Outcome>([ideaId], (found) => {
+        const stop = (result: Outcome) => ({ save: new Map<string, Idea>(), result });
+        const idea = found.get(ideaId);
+        if (!idea) return stop({ error: `No existe la idea ${ideaId}.` });
+        if (expectedUpdatedAt !== undefined && !matchesExpectedUpdatedAt(idea.updatedAt, expectedUpdatedAt)) {
+          return stop({ error: `La idea ${ideaId} ha cambiado desde que la leíste: vuelve a leerla con get_ideas.` });
+        }
+        let nextCards: Card[] = idea.cards;
+        if (cards !== undefined) {
+          const existing = new Map(idea.cards.map((c) => [c.id, c]));
+          const kept = new Set<string>();
+          nextCards = [];
+          for (const { id, form, prompt, answer } of cards) {
+            const content = { form, prompt, ...(answer !== undefined ? { answer } : {}) };
+            if (id === undefined) {
+              nextCards.push({ ...content, id: randomUUID(), media: [] });
+              continue;
+            }
+            const card = existing.get(id);
+            if (!card) {
+              return stop({ error: `La idea no tiene ninguna tarjeta ${id}: quítale el "id" para crearla como nueva.` });
+            }
+            if (kept.has(id)) return stop({ error: `La tarjeta ${id} está repetida.` });
+            if (card.form !== form) {
+              return stop({
+                error: `La tarjeta ${id} es de forma "${card.form}" y la forma de una tarjeta no cambia: quítale el "id" para crear otra en "${form}".`,
+              });
+            }
+            kept.add(id);
+            // La IA no ve ni envía los adjuntos: los de una tarjeta que se conserva siguen con ella.
+            nextCards.push({ ...content, id, media: card.media });
+          }
+        }
+        const { explanation: currentExplanation, ...rest } = idea;
+        const nextExplanation = explanation === undefined ? currentExplanation : (explanation ?? undefined);
+        const parsed = Idea.safeParse({
+          ...rest,
+          ...(title !== undefined ? { title } : {}),
+          ...(rubric !== undefined ? { rubric } : {}),
+          ...(topics !== undefined ? { topics } : {}),
+          ...(nextExplanation !== undefined ? { explanation: nextExplanation } : {}),
+          cards: nextCards,
+          updatedAt: nextUpdatedAt(idea, now()),
+        });
+        if (!parsed.success) {
+          return stop({ error: `La idea no queda válida: ${parsed.error.issues.map((i) => i.message).join("; ")}.` });
+        }
+        // Los avisos miran la idea como queda, pero solo si el cambio toca lo que revisan.
+        if (!warningsReviewed && (title !== undefined || rubric !== undefined || cards !== undefined)) {
+          const warnings = proposalWarnings([parsed.data]);
+          if (warnings.length > 0) return stop({ warnings });
+        }
+        const nextIds = new Set(parsed.data.cards.map((c) => c.id));
+        return {
+          save: new Map([[ideaId, parsed.data]]),
+          result: { idea: parsed.data, retired: idea.cards.filter((c) => !nextIds.has(c.id)).length },
+        };
+      });
+      if ("error" in outcome) return fail(outcome.error);
+      if ("warnings" in outcome) return warningsFailure("update_idea", outcome.warnings);
+      return json({
+        ideaId,
+        updatedAt: outcome.idea.updatedAt,
+        cards: outcome.idea.cards.map((c) => ({ id: c.id, form: c.form })),
+        retiredCards: outcome.retired,
+      });
+    },
+  );
+
+  server.registerTool(
     "link_ideas",
     {
       title: "Enlazar ideas",
@@ -700,31 +890,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       const outcome = await store.updateIdeas<{ error: string } | { linked: number }>(ids, (found) => {
         const missing = ids.filter((id) => !found.has(id));
         if (missing.length > 0) return { save: new Map(), result: { error: `No existen estas ideas: ${missing.join(", ")}.` } };
-        const at = now();
-        const changed = new Map<string, Idea>();
-        const current = (id: string) => changed.get(id) ?? found.get(id)!;
-        const has = (id: string, type: LinkType, to: string) =>
-          current(id).links.some((l) => l.type === type && l.ideaId === to);
-        /** Añade el enlace a `id` si no lo tiene. */
-        const add = (id: string, type: LinkType, to: string) => {
-          if (has(id, type, to)) return;
-          const idea = current(id);
-          changed.set(id, {
-            ...idea,
-            links: [...idea.links, { type, ideaId: to }],
-            updatedAt: nextUpdatedAt(found.get(id)!, at),
-          });
-        };
-        /** Quita el enlace de `id` si lo tiene. */
-        const remove = (id: string, type: LinkType, to: string) => {
-          if (!has(id, type, to)) return;
-          const idea = current(id);
-          changed.set(id, {
-            ...idea,
-            links: idea.links.filter((l) => !(l.type === type && l.ideaId === to)),
-            updatedAt: nextUpdatedAt(found.get(id)!, at),
-          });
-        };
+        const { changed, has, add, remove } = linkChanges(found, now());
         const hasEither = (a: string, type: LinkType, b: string) => has(a, type, b) || has(b, type, a);
         const pair = (a: string, b: string) => (a < b ? `${a}\n${b}` : `${b}\n${a}`);
         // Contraste ya dice que dos ideas tienen que ver: una pareja no lleva además «relacionada»,
@@ -750,6 +916,54 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       });
       if ("error" in outcome) return fail(outcome.error);
       return json({ linked: outcome.linked, alreadyLinked: links.length - outcome.linked });
+    },
+  );
+
+  server.registerTool(
+    "unlink_ideas",
+    {
+      title: "Quitar enlaces entre ideas",
+      description:
+        "Quita enlaces entre ideas, con el mismo `from`, `to` y `type` con que se crearon en link_ideas (los da get_ideas " +
+        'o list_ideas). "contrast" y "related" se quitan de las dos ideas. Llama solo después de que la persona lo haya ' +
+        "pedido o confirmado.",
+      inputSchema: {
+        links: z
+          .array(
+            z.object({
+              from: Id.describe("Id de la idea que tiene el enlace. En un prerrequisito, la que NECESITA a la otra"),
+              to: Id.describe("Id de la idea enlazada"),
+              type: LinkType,
+            }),
+          )
+          .min(1)
+          .max(100),
+      },
+      annotations: {
+        title: "Quitar enlaces entre ideas",
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async ({ links }) => {
+      const ids = [...new Set(links.flatMap((l) => [l.from, l.to]))];
+      const outcome = await store.updateIdeas<{ error: string } | { unlinked: number }>(ids, (found) => {
+        const missing = ids.filter((id) => !found.has(id));
+        if (missing.length > 0) return { save: new Map(), result: { error: `No existen estas ideas: ${missing.join(", ")}.` } };
+        const { changed, remove } = linkChanges(found, now());
+        let unlinked = 0;
+        for (const { from, to, type } of links) {
+          const removed = remove(from, type, to);
+          // Contraste y relacionada están en las dos ideas, y en datos antiguos puede faltar un lado.
+          const removedBack = type !== "prerequisite" && remove(to, type, from);
+          if (removed || removedBack) unlinked += 1;
+        }
+        return { save: changed, result: { unlinked } };
+      });
+      if ("error" in outcome) return fail(outcome.error);
+      return json({ unlinked: outcome.unlinked, notLinked: links.length - outcome.unlinked });
     },
   );
 

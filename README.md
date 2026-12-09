@@ -54,8 +54,8 @@ tarjeta: el progreso es uno por idea, se pregunte como se pregunte. Una
 **colección** es un archivo con ideas para compartir, sin progreso.
 
 Herramientas MCP: `create_notebook`, `list_notebooks`, `list_ideas`,
-`add_ideas`, `add_cards`, `link_ideas`, `get_review_session`, `record_review`
-y `get_stats`.
+`add_ideas`, `get_ideas`, `update_idea`, `add_cards`, `link_ideas`,
+`unlink_ideas`, `get_review_session`, `record_review` y `get_stats`.
 
 ## Contribuir
 

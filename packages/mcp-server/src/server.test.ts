@@ -75,6 +75,7 @@ describe("servidor MCP", () => {
       "add_ideas",
       "archive_ideas",
       "create_notebook",
+      "get_ideas",
       "get_review_session",
       "get_settings",
       "get_stats",
@@ -84,6 +85,8 @@ describe("servidor MCP", () => {
       "list_notebooks",
       "record_review",
       "restore_ideas",
+      "unlink_ideas",
+      "update_idea",
       "update_settings",
     ]);
     const byName = new Map(tools.map((t) => [t.name, t]));

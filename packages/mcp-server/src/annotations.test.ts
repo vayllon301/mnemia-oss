@@ -12,7 +12,7 @@ describe("anotaciones de herramientas MCP", () => {
     await Promise.all([server.connect(a), client.connect(b)]);
 
     const { tools } = await client.listTools();
-    expect(tools).toHaveLength(15);
+    expect(tools).toHaveLength(18);
     const byName = new Map(tools.map((t) => [t.name, t.annotations]));
 
     for (const tool of tools) {
@@ -25,7 +25,7 @@ describe("anotaciones de herramientas MCP", () => {
       expect(tool.annotations?.openWorldHint).toBe(false);
     }
 
-    for (const readOnly of ["list_notebooks", "list_ideas", "list_inbox", "get_settings", "get_review_session", "get_stats"]) {
+    for (const readOnly of ["list_notebooks", "list_ideas", "get_ideas", "list_inbox", "get_settings", "get_review_session", "get_stats"]) {
       expect(byName.get(readOnly), readOnly).toMatchObject({
         readOnlyHint: true,
         destructiveHint: false,
@@ -43,6 +43,10 @@ describe("anotaciones de herramientas MCP", () => {
         openWorldHint: false,
       });
     }
+
+    // Sustituyen o quitan contenido que no se recupera con otra herramienta.
+    expect(byName.get("update_idea")).toMatchObject({ readOnlyHint: false, destructiveHint: true, idempotentHint: false });
+    expect(byName.get("unlink_ideas")).toMatchObject({ readOnlyHint: false, destructiveHint: true, idempotentHint: true });
 
     for (const additive of ["create_notebook", "add_ideas", "add_cards", "record_review"]) {
       expect(byName.get(additive), additive).toMatchObject({
