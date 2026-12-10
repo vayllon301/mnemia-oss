@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import { createMcpHandler } from "@modelcontextprotocol/server";
 import { asksForList, MAX_ANSWER_LENGTH, MAX_IDEAS_PER_PROPOSAL, proposalWarnings, type ProposedIdea } from "./proposal.js";
 import { createMnemiaServer, SERVER_INSTRUCTIONS } from "./server.js";
 import { memoryStore } from "./store.js";
@@ -16,10 +16,14 @@ const good: ProposedIdea = {
 
 async function connect() {
   const store = memoryStore();
-  const server = createMnemiaServer(store, { now: () => new Date("2026-12-07T09:00:00.000Z") });
-  const [a, b] = InMemoryTransport.createLinkedPair();
-  const client = new Client({ name: "test", version: "0.0.0" });
-  await Promise.all([server.connect(a), client.connect(b)]);
+  const handler = createMcpHandler(() => createMnemiaServer(store, { now: () => new Date("2026-12-07T09:00:00.000Z") }), {
+    responseMode: "auto",
+  });
+  const transport = new StreamableHTTPClientTransport(new URL("http://test.local/mcp"), {
+    fetch: (url, init) => handler.fetch(new Request(url, init)),
+  });
+  const client = new Client({ name: "test", version: "0.0.0" }, { versionNegotiation: { mode: "auto" } });
+  await client.connect(transport);
   const tool = async (name: string, args: Record<string, unknown> = {}) => {
     const r = await client.callTool({ name, arguments: args });
     const text = (r.content as { type: string; text: string }[])[0]!.text;

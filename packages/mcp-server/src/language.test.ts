@@ -1,14 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import { createMcpHandler } from "@modelcontextprotocol/server";
 import { createMnemiaServer, EXTRACT_IDEAS_GUIDE, SERVER_INSTRUCTIONS } from "./server.js";
 import { memoryStore } from "./store.js";
 
-async function connect() {
-  const server = createMnemiaServer(memoryStore(), { now: () => new Date("2026-12-07T09:00:00.000Z") });
-  const [a, b] = InMemoryTransport.createLinkedPair();
-  const client = new Client({ name: "test", version: "0.0.0" });
-  await Promise.all([server.connect(a), client.connect(b)]);
+async function connect(opts: Parameters<typeof createMnemiaServer>[1] = {}) {
+  const store = memoryStore();
+  const handler = createMcpHandler(
+    () => createMnemiaServer(store, { now: () => new Date("2026-12-07T09:00:00.000Z"), ...opts }),
+    { responseMode: "auto" },
+  );
+  const transport = new StreamableHTTPClientTransport(new URL("http://test.local/mcp"), {
+    fetch: (url, init) => handler.fetch(new Request(url, init)),
+  });
+  const client = new Client({ name: "test", version: "0.0.0" }, { versionNegotiation: { mode: "auto" } });
+  await client.connect(transport);
   const tool = async (name: string, args: Record<string, unknown> = {}) => {
     const r = await client.callTool({ name, arguments: args });
     const text = (r.content as { type: string; text: string }[])[0]!.text;
@@ -22,7 +28,26 @@ const SPANISH = /[áéíóúüñ¿¡«»]|\b(?:el|la|los|las|una|de|del|que|para
 
 describe("idioma del servidor MCP", () => {
   it("todo lo que lee la IA al conectarse está en inglés", async () => {
-    const { client } = await connect();
+    const { client } = await connect({
+      media: {
+        saveSvg: async () => ({ url: "https://media.mnemia.test/m/a", mimeType: "image/svg+xml" }),
+        importFromUrl: async () => ({ url: "https://media.mnemia.test/m/b", mimeType: "image/png" }),
+        createUploadLink: async () => ({
+          uploadUrl: "https://api.mnemia.test/v1/media/drop/t",
+          mediaUrl: "https://media.mnemia.test/m/c",
+          expiresAt: "2026-12-09T12:00:00.000Z",
+        }),
+        fileUpload: {
+          maxSizeBytes: 5 * 1024 * 1024,
+          prepareUpload: async () => ({
+            ok: true,
+            target: { fileId: "f1", url: "https://api.mnemia.test/v1/media/upload/t", credentials: "omit" },
+            requestState: "state-1",
+          }),
+          completeUpload: async () => ({ ok: true, media: { url: "https://media.mnemia.test/m/d", mimeType: "image/png" } }),
+        },
+      },
+    });
     const { tools } = await client.listTools();
     const { prompts } = await client.listPrompts();
     const texts: string[] = [client.getInstructions()!];

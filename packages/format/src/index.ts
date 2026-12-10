@@ -133,12 +133,21 @@ export type Source = z.infer<typeof Source>;
 export const Form = z.enum(["recall", "explain", "apply", "connect", "tell"]);
 export type Form = z.infer<typeof Form>;
 
+/** Máximo de adjuntos multimedia por cara de una tarjeta (`media` y `answerMedia`). */
+export const MAX_MEDIA_PER_CARD = 10;
+
 export const Media = z.object({
   kind: z.enum(["image", "audio", "video"]),
   /** Solo https: las colecciones vienen de terceros y la URL acaba en una app. */
   url: z.url({ protocol: /^https$/ }),
   /** Texto alternativo o transcripción. */
   alt: z.string().optional(),
+  /** Tipo MIME si se conoce (p. ej. `image/svg+xml` o `image/webp`). */
+  mimeType: z.string().trim().min(1).max(100).optional(),
+  /** Autoría o fuente del recurso (p. ej. "Museo del Prado / Wikimedia Commons"). */
+  attribution: z.string().trim().min(1).max(300).optional(),
+  /** Licencia del recurso (p. ej. "CC-BY-SA-4.0" o "Public domain"). */
+  license: z.string().trim().min(1).max(100).optional(),
   durationSeconds: z.number().positive().optional(),
 });
 export type Media = z.infer<typeof Media>;
@@ -150,7 +159,18 @@ export const Card = z.object({
   prompt: Text,
   /** Respuesta esperada a esta pregunta. Si falta, vale la rúbrica de la idea. */
   answer: Text.optional(),
-  media: z.array(Media).default([]),
+  /** Medios que se muestran con la pregunta (nunca deben revelar la respuesta). */
+  media: z.array(Media).max(MAX_MEDIA_PER_CARD).default([]),
+  /**
+   * Medios que solo se muestran al revelar la respuesta (p. ej. diagrama etiquetado).
+   * Va en un campo aparte y no dentro de `media` para que clientes anteriores nunca lo
+   * enseñen antes de recuperar la respuesta.
+   */
+  answerMedia: z
+    .array(Media)
+    .max(MAX_MEDIA_PER_CARD)
+    .transform((items) => (items.length > 0 ? items : undefined))
+    .optional(),
 });
 export type Card = z.infer<typeof Card>;
 
@@ -197,6 +217,9 @@ function checkIdea(
   if (idea.explanation === undefined) delete idea.explanation;
   const cards = new Set<string>();
   idea.cards.forEach((card, i) => {
+    if ("answerMedia" in card && (card as { answerMedia?: unknown }).answerMedia === undefined) {
+      delete (card as { answerMedia?: unknown }).answerMedia;
+    }
     if (cards.has(card.id)) ctx.addIssue({ code: "custom", message: `Duplicate card id: ${card.id}`, path: ["cards", i, "id"] });
     cards.add(card.id);
   });

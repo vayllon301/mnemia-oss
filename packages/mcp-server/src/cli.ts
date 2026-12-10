@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { serve } from "@hono/node-server";
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { createMcpFetchHandler, isLoopback, loopbackHosts } from "./http.js";
 import { createMnemiaServer } from "./server.js";
 import { jsonFileStore } from "./store.js";
@@ -42,7 +42,7 @@ const dataFile = process.env.MNEMIA_DATA_FILE ?? join(homedir(), ".mnemia", "sto
 const store = jsonFileStore(dataFile);
 
 if (!args.http) {
-  await createMnemiaServer(store).connect(new StdioServerTransport());
+  serveStdio(() => createMnemiaServer(store));
   console.error(`Mnemia MCP ready over stdio (data in ${dataFile})`);
 } else {
   const port = Number(args.port);

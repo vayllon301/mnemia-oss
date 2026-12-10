@@ -7,6 +7,7 @@ import {
   IdeaStatus,
   MAX_CARDS_PER_IDEA,
   MAX_ID_LENGTH,
+  MAX_MEDIA_PER_CARD,
   Notebook,
   Review,
   Topic,
@@ -105,6 +106,46 @@ describe("formato", () => {
     const media = (url: string) => Card.safeParse({ ...card, media: [{ kind: "image", url }] }).success;
     expect(media("https://ejemplo.org/foto.png")).toBe(true);
     expect(["javascript:alert(1)", "data:text/html,x", "file:///etc/passwd", "http://ejemplo.org/a.png"].some(media)).toBe(false);
+    // Metadatos opcionales de medios y `answerMedia` separado (nunca se guarda vacío).
+    const rich = Card.parse({
+      ...card,
+      media: [{ kind: "image", url: "https://media.mnemia.app/m/unlabeled", alt: "Unlabeled", mimeType: " image/svg+xml " }],
+      answerMedia: [
+        {
+          kind: "image",
+          url: "https://media.mnemia.app/m/labeled",
+          alt: "Labeled",
+          mimeType: " image/svg+xml ",
+          attribution: " Wikimedia Commons ",
+          license: " CC-BY-SA-4.0 ",
+        },
+      ],
+    });
+    expect(rich.media[0]).toEqual({
+      kind: "image",
+      url: "https://media.mnemia.app/m/unlabeled",
+      alt: "Unlabeled",
+      mimeType: "image/svg+xml",
+    });
+    expect(rich.answerMedia).toEqual([
+      {
+        kind: "image",
+        url: "https://media.mnemia.app/m/labeled",
+        alt: "Labeled",
+        mimeType: "image/svg+xml",
+        attribution: "Wikimedia Commons",
+        license: "CC-BY-SA-4.0",
+      },
+    ]);
+    const emptyAnswer = Idea.parse({ ...base, cards: [{ ...card, answerMedia: [] }] });
+    expect("answerMedia" in emptyAnswer.cards[0]!).toBe(false);
+    const manyMedia = Array.from({ length: MAX_MEDIA_PER_CARD + 1 }, (_, i) => ({
+      kind: "image" as const,
+      url: `https://ejemplo.org/${i}.png`,
+    }));
+    expect(Card.safeParse({ ...card, media: manyMedia.slice(0, MAX_MEDIA_PER_CARD) }).success).toBe(true);
+    expect(Card.safeParse({ ...card, media: manyMedia }).success).toBe(false);
+    expect(Card.safeParse({ ...card, answerMedia: manyMedia }).success).toBe(false);
   });
 
   it("una idea necesita rúbrica y al menos una tarjeta", () => {

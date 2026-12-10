@@ -1,13 +1,14 @@
-import type { Form } from "@mnemia/format";
+import type { Form, Media } from "@mnemia/format";
 
 /**
  * Avisos sobre una propuesta de ideas antes de guardarla.
  *
  * Son señales baratas de los fallos que más se repiten cuando una IA propone ideas: ideas que son
- * listas, tarjetas que piden enumerar, respuestas que no caben en una calificación y lotes sin
- * seleccionar. Hipótesis sin datos: los umbrales (3 puntos de rúbrica, 300 caracteres de respuesta,
- * 10 ideas por lote) salen de revisar propuestas reales a mano, no de una medición. Por eso son
- * avisos que quien propone puede dar por revisados, y no reglas del formato.
+ * listas, tarjetas que piden enumerar, respuestas que no caben en una calificación, imágenes de
+ * pregunta que revelan la respuesta y lotes sin seleccionar. Hipótesis sin datos: los umbrales
+ * (3 puntos de rúbrica, 300 caracteres de respuesta, 10 ideas por lote) salen de revisar propuestas
+ * reales a mano, no de una medición. Por eso son avisos que quien propone puede dar por revisados,
+ * y no reglas del formato.
  */
 
 export const MAX_RUBRIC_POINTS = 3;
@@ -21,12 +22,152 @@ export interface ProposedCard {
   form: Form;
   prompt: string;
   answer?: string | undefined;
+  media?: readonly Pick<Media, "url" | "alt">[] | undefined;
 }
 
 export interface ProposedIdea {
   title: string;
   rubric: readonly string[];
   cards: readonly ProposedCard[];
+}
+
+export interface ProposalWarningOptions {
+  /** Visible text extracted from hosted SVG diagrams by URL, to catch prompt spoilers. */
+  svgTextByUrl?: ReadonlyMap<string, string> | undefined;
+}
+
+function normalizeForMatch(text: string): string {
+  return text
+    .normalize("NFKD")
+    .replace(/\p{Diacritic}/gu, "")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+}
+
+const STOPWORDS = new Set([
+  "para",
+  "como",
+  "porque",
+  "cuando",
+  "donde",
+  "sobre",
+  "entre",
+  "desde",
+  "hasta",
+  "esta",
+  "este",
+  "esto",
+  "esos",
+  "esas",
+  "unos",
+  "unas",
+  "pero",
+  "sino",
+  "solo",
+  "mas",
+  "menos",
+  "muy",
+  "cada",
+  "todo",
+  "toda",
+  "todos",
+  "todas",
+  "that",
+  "this",
+  "with",
+  "from",
+  "into",
+  "when",
+  "where",
+  "what",
+  "which",
+  "have",
+  "does",
+  "they",
+  "them",
+  "their",
+  "than",
+  "then",
+  "only",
+  "also",
+  "more",
+  "most",
+  "some",
+  "such",
+  "the",
+  "and",
+  "for",
+  "are",
+  "was",
+  "los",
+  "las",
+  "una",
+  "uno",
+  "del",
+  "con",
+  "por",
+  "que",
+  "les",
+  "des",
+  "une",
+  "der",
+  "die",
+  "das",
+  "den",
+  "dem",
+  "ein",
+  "eine",
+  "dos",
+  "das",
+  "uma",
+]);
+
+/** Checks whether text inside a question-side diagram or alt description gives away the card's answer. */
+export function svgRevealsAnswer(text: string, answer: string): boolean {
+  const normText = normalizeForMatch(text);
+  const normAns = normalizeForMatch(answer);
+  if (!normText || normAns.length < 2) return false;
+  const words = new Set(normText.split(" "));
+  // Short exact-word answers (e.g. "ATP", "CO2", "DNA") match as whole tokens.
+  if (normAns.length < 4) {
+    return !STOPWORDS.has(normAns) && words.has(normAns);
+  }
+  if (` ${normText} `.includes(` ${normAns} `)) return true;
+  const tokens = [...new Set(normAns.split(" ").filter((w) => w.length >= 3 && !STOPWORDS.has(w)))];
+  if (tokens.length === 0 || tokens.length > 4) return false;
+  return tokens.every((w) => words.has(w));
+}
+
+/** Checks a list of cards for prompt-side media spoiler warnings (used by `add_ideas`, `add_cards`, and `update_idea`). */
+export function mediaSpoilerWarnings(
+  where: string,
+  cards: readonly ProposedCard[],
+  svgTextByUrl?: ReadonlyMap<string, string>,
+): string[] {
+  const warnings: string[] = [];
+  cards.forEach((card, cardIndex) => {
+    if (!card.media?.length || !card.answer) return;
+    const label = `${where}, card ${cardIndex + 1}`;
+    for (const item of card.media) {
+      const svgText = svgTextByUrl?.get(item.url);
+      if (svgText && svgRevealsAnswer(svgText, card.answer)) {
+        warnings.push(
+          `${label}: the question diagram contains text that reveals the answer. ` +
+            'Remove those labels from the question diagram, or put it in "answerMedia" so it appears only after the answer is revealed.',
+        );
+        break;
+      }
+      if (item.alt && svgRevealsAnswer(item.alt, card.answer)) {
+        warnings.push(
+          `${label}: the question image alt text ("${item.alt}") reveals the answer. ` +
+            'Describe the image without naming the answer, or move it to "answerMedia".',
+        );
+        break;
+      }
+    }
+  });
+  return warnings;
 }
 
 /**
@@ -114,7 +255,7 @@ export function asksForList(prompt: string): boolean {
   return ASKS_FOR_LIST.some((pattern) => pattern.test(text));
 }
 
-export function proposalWarnings(ideas: readonly ProposedIdea[]): string[] {
+export function proposalWarnings(ideas: readonly ProposedIdea[], opts: ProposalWarningOptions = {}): string[] {
   const warnings: string[] = [];
   if (ideas.length > MAX_IDEAS_PER_PROPOSAL) {
     warnings.push(
@@ -157,6 +298,7 @@ export function proposalWarnings(ideas: readonly ProposedIdea[]): string[] {
         );
       }
     });
+    warnings.push(...mediaSpoilerWarnings(where, idea.cards, opts.svgTextByUrl));
   });
   return warnings;
 }

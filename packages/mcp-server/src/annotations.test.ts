@@ -1,17 +1,26 @@
 import { describe, expect, it } from "vitest";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import { createMcpHandler } from "@modelcontextprotocol/server";
 import { createMnemiaServer } from "./server.js";
 import { memoryStore } from "./store.js";
 
+async function listToolsFor(opts: Parameters<typeof createMnemiaServer>[1] = {}) {
+  const store = memoryStore();
+  const handler = createMcpHandler(() => createMnemiaServer(store, opts), { responseMode: "auto" });
+  const transport = new StreamableHTTPClientTransport(new URL("http://test.local/mcp"), {
+    fetch: (url, init) => handler.fetch(new Request(url, init)),
+  });
+  const client = new Client({ name: "test", version: "0.0.0" }, { versionNegotiation: { mode: "auto" } });
+  await client.connect(transport);
+  const { tools } = await client.listTools();
+  await client.close();
+  await handler.close();
+  return tools;
+}
+
 describe("anotaciones de herramientas MCP", () => {
   it("expone anotaciones completas y coherentes en cada herramienta", async () => {
-    const server = createMnemiaServer(memoryStore());
-    const [a, b] = InMemoryTransport.createLinkedPair();
-    const client = new Client({ name: "test", version: "0.0.0" });
-    await Promise.all([server.connect(a), client.connect(b)]);
-
-    const { tools } = await client.listTools();
+    const tools = await listToolsFor();
     expect(tools).toHaveLength(18);
     const byName = new Map(tools.map((t) => [t.name, t.annotations]));
 
@@ -61,7 +70,36 @@ describe("anotaciones de herramientas MCP", () => {
         openWorldHint: false,
       });
     }
+  });
 
-    await client.close();
+  it("expone anotaciones válidas en las herramientas de medios cuando hay almacén multimedia", async () => {
+    const tools = await listToolsFor({
+      media: {
+        saveSvg: async () => ({ url: "https://media.mnemia.test/m/a", mimeType: "image/svg+xml" }),
+        importFromUrl: async () => ({ url: "https://media.mnemia.test/m/b", mimeType: "image/png" }),
+        createUploadLink: async () => ({
+          uploadUrl: "https://api.mnemia.test/v1/media/drop/t",
+          mediaUrl: "https://media.mnemia.test/m/c",
+          expiresAt: "2026-12-09T12:00:00.000Z",
+        }),
+        fileUpload: {
+          maxSizeBytes: 5 * 1024 * 1024,
+          prepareUpload: async () => ({
+            ok: true,
+            target: { fileId: "f1", url: "https://api.mnemia.test/v1/media/upload/t", credentials: "omit" },
+            requestState: "state-1",
+          }),
+          completeUpload: async () => ({ ok: true, media: { url: "https://media.mnemia.test/m/d", mimeType: "image/png" } }),
+        },
+      },
+    });
+    expect(tools).toHaveLength(24);
+    const byName = new Map(tools.map((t) => [t.name, t.annotations]));
+    expect(byName.get("search_reference_images")).toMatchObject({ readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true });
+    expect(byName.get("save_diagram")).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
+    expect(byName.get("import_image_url")).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true });
+    expect(byName.get("import_chat_image")).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true });
+    expect(byName.get("create_image_upload_link")).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
+    expect(byName.get("upload_image")).toMatchObject({ readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false });
   });
 });

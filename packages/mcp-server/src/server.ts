@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer, ProtocolError, ProtocolErrorCode, type ServerExtension } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import {
   ArchivedFrom,
@@ -11,6 +11,8 @@ import {
   IdeaStatus,
   LinkType,
   MAX_CARDS_PER_IDEA,
+  MAX_MEDIA_PER_CARD,
+  Media,
   Pace,
   SourceProvider,
   Timestamp,
@@ -35,12 +37,20 @@ import {
   type RemovedQueueIdea,
   type ReviewQueue,
 } from "@mnemia/scheduler";
-import { FORMS_NEEDING_ANSWER, proposalWarnings } from "./proposal.js";
+import {
+  ALLOWED_IMAGE_MIMES,
+  MCP_FILES_EXTENSION_ID,
+  sanitizeSvg,
+  searchWikimediaImages,
+  type MediaHost,
+  type MediaUploadFileMeta,
+} from "./media.js";
+import { FORMS_NEEDING_ANSWER, mediaSpoilerWarnings, proposalWarnings } from "./proposal.js";
 import { matchesExpectedUpdatedAt, nextUpdatedAt, type Store, type StoredIdea, type StoreReviewInput } from "./store.js";
 
 export const SERVER_NAME = "mnemia";
 /** La misma versión que `package.json` (lo comprueba una prueba). */
-export const SERVER_VERSION = "0.6.0";
+export const SERVER_VERSION = "0.7.0";
 
 const json = (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] });
 const fail = (message: string) => ({ content: [{ type: "text" as const, text: message }], isError: true });
@@ -85,6 +95,14 @@ Each card ("cards")
 - "answer": the answer to THAT question, in one or two sentences. It is required in "recall" and "apply"; in the
   other forms, include it if the rubric does not answer that question. Everything the question asks for is in the
   answer, and the answer contains nothing that the question does not ask for.
+- "media" and "answerMedia" (optional): attach images or diagrams ONLY when the visual is part of the question or
+  clarifies a structure, mechanism or visual identification (never decorative filler). "media" is shown WITH the
+  question and must NEVER contain text, labels or alt descriptions that give away the answer; "answerMedia" is shown
+  ONLY after the person answers. For diagrams, make an unlabeled SVG for "media" and a labeled SVG for "answerMedia",
+  or put an explanatory diagram in "answerMedia" only. When media tools are available: use save_diagram for SVGs
+  (transparent background, required viewBox, clean strokes in #8FD1C7, #FFB38A, #F3EBDD and #FFE08A); use
+  search_reference_images + import_image_url for real open-license photos (keep attribution and license); use
+  upload_image, import_chat_image or create_image_upload_link for images generated or attached in the chat.
 
 Example
 - Bad: title "Types of hazards in a pipelined processor"; card "List and define the three types".
@@ -122,18 +140,32 @@ export const SERVER_INSTRUCTIONS = `Mnemia stores the ideas a person wants to re
 export interface MnemiaServerOptions {
   /** Reloj inyectable para pruebas. */
   now?: () => Date;
+  /** Optional media storage adapter (R2/S3 or cloud API); omitted in offline local stdio mode. */
+  media?: MediaHost;
 }
 
 // Mismas reglas que el formato: lo que entra por aquí tiene que poder exportarse después.
 // Una unión, y no una comprobación aparte, para que el esquema que ve la IA diga cuándo hace falta `answer`.
 const ANSWER_HELP = "Answer to this question, in one or two sentences";
+const PromptMediaInput = z
+  .array(Media)
+  .max(MAX_MEDIA_PER_CARD)
+  .describe("Question-side HTTPS images or diagrams shown before reveal; must never reveal the answer");
+const AnswerMediaInput = z
+  .array(Media)
+  .max(MAX_MEDIA_PER_CARD)
+  .describe("Answer-side HTTPS images or diagrams shown only after the person answers (e.g. labeled diagram)");
 const CardNeedingAnswer = Card.pick({ prompt: true }).extend({
   form: Form.extract(FORMS_NEEDING_ANSWER),
   answer: Card.shape.answer.unwrap().describe(`${ANSWER_HELP}. Required in this form`),
+  media: PromptMediaInput.optional(),
+  answerMedia: AnswerMediaInput.optional(),
 });
 const CardOtherForm = Card.pick({ prompt: true }).extend({
   form: Form.exclude(FORMS_NEEDING_ANSWER),
   answer: Card.shape.answer.describe(`${ANSWER_HELP}. Include it if the idea's rubric does not answer this question`),
+  media: PromptMediaInput.optional(),
+  answerMedia: AnswerMediaInput.optional(),
 });
 const CardInput = z.union(
   [CardNeedingAnswer.extend({ form: Form.extract(FORMS_NEEDING_ANSWER).default("recall") }), CardOtherForm],
@@ -162,6 +194,8 @@ const CardEditInput = z.union(
       form: Absent,
       prompt: Absent,
       answer: Absent,
+      media: PromptMediaInput.optional(),
+      answerMedia: AnswerMediaInput.optional(),
     }),
     CardNeedingAnswer.extend({ id: CardKeptId }).strict(),
     CardOtherForm.extend({ id: CardKeptId }).strict(),
@@ -312,7 +346,14 @@ function formatSessionItem(
     title: idea.title,
     rubric: idea.rubric,
     explanation: idea.explanation,
-    card: { id: card.id, form: card.form, prompt: card.prompt, answer: card.answer, media: card.media },
+    card: {
+      id: card.id,
+      form: card.form,
+      prompt: card.prompt,
+      answer: card.answer,
+      media: card.media,
+      ...(card.answerMedia?.length ? { answerMedia: card.answerMedia } : {}),
+    },
     pace,
     isNew: state.phase === "new",
     lapses,
@@ -346,10 +387,306 @@ function linkChanges(found: ReadonlyMap<string, Idea>, at: Date) {
   return { changed, has, add, remove };
 }
 
+const UploadFileRuntimeSchema = z.object({
+  id: z.string().min(1).max(128),
+  name: z.string().optional(),
+  mimeType: z.string().min(1),
+  size: z.number().int().nonnegative(),
+  digest: z
+    .object({
+      algorithm: z.literal("sha-256"),
+      value: z.string().min(1),
+    })
+    .optional(),
+  data: z.string().optional(),
+});
+
+// Loose runtime schema for ChatGPT `openai/fileParams`: tolerates extra keys or null optional fields,
+// while `tools/list` middleware advertises OpenAI's exact four-field strict schema for Scan Tools.
+const OpenAIFileRuntimeSchema = z.object({
+  download_url: z.string().min(1),
+  file_id: z.string().min(1),
+  mime_type: z.string().nullish(),
+  file_name: z.string().nullish(),
+});
+
+const OPENAI_FILE_JSON_SCHEMA = {
+  type: "object",
+  description: "Image file passed by the chat host",
+  properties: {
+    download_url: { type: "string" },
+    file_id: { type: "string" },
+    mime_type: { type: "string" },
+    file_name: { type: "string" },
+  },
+  required: ["download_url", "file_id"],
+  additionalProperties: false,
+};
+
+function collectMediaUrls(
+  ideas: readonly {
+    cards: readonly {
+      media?: readonly { url: string }[] | undefined;
+      answerMedia?: readonly { url: string }[] | undefined;
+    }[];
+  }[],
+): { promptUrls: string[]; allUrls: string[] } {
+  const prompt = new Set<string>();
+  const all = new Set<string>();
+  for (const idea of ideas) {
+    for (const card of idea.cards) {
+      for (const m of card.media ?? []) {
+        prompt.add(m.url);
+        all.add(m.url);
+      }
+      for (const m of card.answerMedia ?? []) {
+        all.add(m.url);
+      }
+    }
+  }
+  return { promptUrls: [...prompt], allUrls: [...all] };
+}
+
+async function resolveSvgTexts(mediaHost: MediaHost | undefined, promptUrls: readonly string[]): Promise<Map<string, string> | undefined> {
+  if (!mediaHost?.getSvgText || promptUrls.length === 0) return undefined;
+  const map = new Map<string, string>();
+  await Promise.all(
+    promptUrls.map(async (url) => {
+      const text = await mediaHost.getSvgText!(url);
+      if (text) map.set(url, text);
+    }),
+  );
+  return map.size > 0 ? map : undefined;
+}
+
+async function missingHostedUrls(mediaHost: MediaHost | undefined, urls: readonly string[]): Promise<string[]> {
+  if (!mediaHost?.verifyOwnedUrls || urls.length === 0) return [];
+  return await mediaHost.verifyOwnedUrls(urls);
+}
+
+function createFilesExtension(fileUpload: NonNullable<MediaHost["fileUpload"]>): ServerExtension {
+  const maxMb = Math.round((fileUpload.maxSizeBytes / (1024 * 1024)) * 10) / 10;
+  const visible = fileUpload.visible !== false;
+  return {
+    id: MCP_FILES_EXTENSION_ID,
+    setup(ctx) {
+      ctx.capability({ upload: {} });
+
+      if (visible) {
+        ctx.mcp.registerTool(
+          "upload_image",
+          {
+            title: "Upload image",
+            description:
+              `Uploads an image from the chat or device (PNG, JPEG, WebP, GIF or SVG, up to ${maxMb} MiB) using the MCP files extension ` +
+              "and returns a permanent HTTPS URL ready for `media` or `answerMedia` in add_ideas, add_cards or update_idea.",
+            inputSchema: z.object({
+              file: UploadFileRuntimeSchema.omit({ data: true }).describe(`Image file up to ${maxMb} MiB`),
+              alt: z.string().trim().max(400).optional().describe("Short accessible alt text for the image"),
+            }),
+            annotations: {
+              title: "Upload image",
+              readOnlyHint: false,
+              destructiveHint: true,
+              idempotentHint: false,
+              openWorldHint: false,
+            },
+          },
+          async () => fail("upload_image requires support for the io.modelcontextprotocol/files extension."),
+        );
+      }
+
+      // Emits the exact literal `x-mcp-file` JSON Schema expected by Claude and marks cacheScope private when account-gated.
+      ctx.use("tools/list", async (request, context, next) => {
+        const result = (await next(request, context)) as { tools?: Record<string, unknown>[] } & Record<string, unknown>;
+        if (!Array.isArray(result.tools)) return result;
+        const tools = result.tools.map((tool) => {
+          if (tool.name !== "upload_image") return tool;
+          return {
+            ...tool,
+            inputSchema: {
+              type: "object",
+              properties: {
+                file: {
+                  type: "object",
+                  description: `An image (PNG, JPEG, WebP, GIF or SVG) of up to ${maxMb} MiB.`,
+                  "x-mcp-file": {
+                    accept: [...ALLOWED_IMAGE_MIMES],
+                    maxSize: fileUpload.maxSizeBytes,
+                  },
+                  properties: {
+                    id: { type: "string", minLength: 1, maxLength: 128 },
+                    name: { type: "string" },
+                    mimeType: { type: "string" },
+                    size: { type: "integer", minimum: 0 },
+                    digest: {
+                      type: "object",
+                      properties: {
+                        algorithm: { const: "sha-256" },
+                        value: { type: "string" },
+                      },
+                      required: ["algorithm", "value"],
+                    },
+                  },
+                  required: ["id", "mimeType", "size"],
+                },
+                alt: {
+                  type: "string",
+                  maxLength: 400,
+                  description: "Short accessible alt text for the image",
+                },
+              },
+              required: ["file"],
+            },
+          };
+        });
+        return {
+          ...result,
+          tools,
+          ...(fileUpload.privateToolList ? { cacheScope: "private" as const } : {}),
+        };
+      });
+
+      // Handles `upload_image` outside `McpServer` so `upload_required` and `-32021`/`-32602` pass through untouched.
+      ctx.use("tools/call", async (request, context, next) => {
+        const params = request.params as { name?: string; arguments?: Record<string, unknown> } | undefined;
+        if (params?.name !== "upload_image") return next(request, context);
+        if (!visible) {
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, "Tool upload_image not found");
+        }
+
+        try {
+          const rawArgs = (params.arguments ?? {}) as Record<string, unknown>;
+          const rawFile = rawArgs.file as Record<string, unknown> | undefined;
+          const parsed = z
+            .object({
+              file: UploadFileRuntimeSchema,
+              alt: z.string().trim().max(400).optional(),
+            })
+            .safeParse(rawArgs);
+          if (!parsed.success) {
+            return fail(
+              `Invalid arguments for upload_image: ${parsed.error.issues.map((i) => i.message).join("; ")}.`,
+            );
+          }
+          const { file, alt } = parsed.data;
+          if (file.data !== undefined) {
+            return fail("This server receives files out of band and does not accept inline bytes in `file.data`.");
+          }
+
+          const envelope = (context.mcpReq.envelope ?? {}) as Record<string, unknown>;
+          const protocolVersion = envelope["io.modelcontextprotocol/protocolVersion"];
+          const isNew = typeof protocolVersion === "string" && protocolVersion >= "2026-07-28";
+          const clientCaps = envelope["io.modelcontextprotocol/clientCapabilities"] as
+            | { extensions?: Record<string, unknown> }
+            | undefined;
+          const rawExt = clientCaps?.extensions?.[MCP_FILES_EXTENSION_ID];
+          const declared =
+            isNew && rawExt && typeof rawExt === "object" && !Array.isArray(rawExt) && !("revision" in rawExt)
+              ? (rawExt as Record<string, unknown>)
+              : {};
+          const canUpload =
+            typeof declared.upload === "object" && declared.upload !== null && !Array.isArray(declared.upload);
+
+          if (!canUpload && file.size > 0 && rawFile?.data === undefined) {
+            throw new ProtocolError(
+              ProtocolErrorCode.MissingRequiredClientCapability,
+              "This app cannot send files to this connector, so the tool did not run.",
+              { requiredCapabilities: { extensions: { [MCP_FILES_EXTENSION_ID]: { upload: {} } } } },
+            );
+          }
+          if (file.size === 0) {
+            return fail("The uploaded file is empty: choose a valid image.");
+          }
+          if (file.size > fileUpload.maxSizeBytes) {
+            return fail(`The image is ${file.size} bytes and the maximum is ${fileUpload.maxSizeBytes} bytes.`);
+          }
+
+          const meta: MediaUploadFileMeta = {
+            id: file.id,
+            ...(file.name !== undefined ? { name: file.name } : {}),
+            mimeType: file.mimeType,
+            size: file.size,
+            ...(file.digest !== undefined ? { digest: file.digest } : {}),
+          };
+
+          const state = context.mcpReq.requestState<string>();
+          if (state === undefined) {
+            const prep = await fileUpload.prepareUpload({ toolName: "upload_image", args: rawArgs, file: meta });
+            if (!prep.ok) return fail(prep.message);
+            return {
+              resultType: "upload_required",
+              content: [],
+              uploads: [prep.target],
+              requestState: prep.requestState,
+            } as unknown as Record<string, unknown>;
+          }
+          if (typeof state !== "string" || state.length === 0) {
+            throw new ProtocolError(ProtocolErrorCode.InvalidParams, "Invalid requestState.");
+          }
+          const done = await fileUpload.completeUpload({
+            toolName: "upload_image",
+            args: rawArgs,
+            file: meta,
+            requestState: state,
+          });
+          if (!done.ok) {
+            if (done.code === "invalid_state") {
+              throw new ProtocolError(ProtocolErrorCode.InvalidParams, done.message);
+            }
+            return fail(done.message);
+          }
+          return json({
+            url: done.media.url,
+            mimeType: done.media.mimeType,
+            ...(alt ? { alt } : {}),
+            ...(done.media.svgText ? { textPreview: done.media.svgText.slice(0, 200) } : {}),
+          });
+        } catch (error) {
+          if (error instanceof ProtocolError) throw error;
+          // Never leak internal exception text, which could contain signed URLs or storage details.
+          return fail("The image upload failed.");
+        }
+      });
+    },
+  };
+}
+
 export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {}) {
   const now = opts.now ?? (() => new Date());
+  const mediaHost = opts.media;
   const scheduler = createScheduler();
-  const server = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION }, { instructions: SERVER_INSTRUCTIONS });
+  const extensions: ServerExtension[] = mediaHost?.fileUpload ? [createFilesExtension(mediaHost.fileUpload)] : [];
+  const server = new McpServer(
+    { name: SERVER_NAME, version: SERVER_VERSION },
+    {
+      instructions: SERVER_INSTRUCTIONS,
+      ...(extensions.length > 0 ? { extensions } : {}),
+    },
+  );
+
+  if (mediaHost) {
+    // Rewrites `import_chat_image`'s listed schema to OpenAI's exact four-field `openai/fileParams` shape.
+    server.server.use("tools/list", async (request, context, next) => {
+      const result = (await next(request, context)) as { tools?: Record<string, unknown>[] } & Record<string, unknown>;
+      if (!Array.isArray(result.tools)) return result;
+      return {
+        ...result,
+        tools: result.tools.map((tool) => {
+          if (tool.name !== "import_chat_image") return tool;
+          const schema = tool.inputSchema as { properties?: Record<string, unknown> } | undefined;
+          if (!schema?.properties) return tool;
+          return {
+            ...tool,
+            inputSchema: {
+              ...schema,
+              properties: { ...schema.properties, image: OPENAI_FILE_JSON_SCHEMA },
+            },
+          };
+        }),
+      };
+    });
+  }
 
   server.registerPrompt(
     "extract_ideas",
@@ -544,7 +881,16 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     },
     async ({ notebookId, provider, conversationTitle, ideas, warningsReviewed }) => {
       if (!(await store.getNotebook(notebookId))) return unknownNotebook(notebookId);
-      const warnings = warningsReviewed ? [] : proposalWarnings(ideas);
+      const { promptUrls, allUrls } = collectMediaUrls(ideas);
+      const missingUrls = await missingHostedUrls(mediaHost, allUrls);
+      if (missingUrls.length > 0) {
+        return fail(
+          `These Mnemia media URLs have not been uploaded yet or do not exist: ${missingUrls.join(", ")}. ` +
+            "Upload the image first (or wait for the person to complete the upload link) before saving the idea.",
+        );
+      }
+      const svgTextByUrl = warningsReviewed ? undefined : await resolveSvgTexts(mediaHost, promptUrls);
+      const warnings = warningsReviewed ? [] : proposalWarnings(ideas, { svgTextByUrl });
       if (warnings.length > 0) return warningsFailure("add_ideas", warnings);
       const at = now();
       // Regla 5 de docs/capa-aprendizaje.md: las ideas de una conversación esperan en la bandeja
@@ -769,8 +1115,13 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       title: "Add cards to an idea",
       description:
         `Adds more ways of asking about an existing idea (at most ${MAX_CARDS_PER_IDEA} cards per idea in total). It does not change its progress: what is scheduled is still the idea. ` +
-        'Each question makes sense on its own and has a single correct answer; "recall" and "apply" carry their `answer`. Write the cards in the language of the idea.',
-      inputSchema: { ideaId: Id, cards: z.array(CardInput).min(1).max(MAX_CARDS_PER_IDEA) },
+        'Each question makes sense on its own and has a single correct answer; "recall" and "apply" carry their `answer`. ' +
+        'Never put images that reveal the answer in `media`: use `answerMedia` for post-reveal visuals. Write the cards in the language of the idea.',
+      inputSchema: {
+        ideaId: Id,
+        cards: z.array(CardInput).min(1).max(MAX_CARDS_PER_IDEA),
+        warningsReviewed: WarningsReviewed,
+      },
       annotations: {
         title: "Add cards to an idea",
         readOnlyHint: false,
@@ -779,7 +1130,20 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         openWorldHint: false,
       },
     },
-    async ({ ideaId, cards }) => {
+    async ({ ideaId, cards, warningsReviewed }) => {
+      const { promptUrls, allUrls } = collectMediaUrls([{ cards }]);
+      const missingUrls = await missingHostedUrls(mediaHost, allUrls);
+      if (missingUrls.length > 0) {
+        return fail(
+          `These Mnemia media URLs have not been uploaded yet or do not exist: ${missingUrls.join(", ")}. ` +
+            "Upload the image first before adding cards.",
+        );
+      }
+      if (!warningsReviewed && promptUrls.length > 0) {
+        const svgTextByUrl = await resolveSvgTexts(mediaHost, promptUrls);
+        const warnings = mediaSpoilerWarnings(`Idea ${ideaId}`, cards, svgTextByUrl);
+        if (warnings.length > 0) return warningsFailure("add_cards", warnings);
+      }
       const added = cards.map((c) => Card.parse({ ...c, id: randomUUID() }));
       const outcome = await store.updateIdeas<
         { status: "missing" } | { status: "too_many"; current: number } | { status: "ok"; total: number }
@@ -848,7 +1212,19 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
           "To change the cards, pass in `expectedUpdatedAt` the version of the idea you read with get_ideas (its `updatedAt`, or null if it had none).",
         );
       }
-      type Outcome = { error: string } | { warnings: string[] } | { idea: Idea; retired: number };
+      let svgTextByUrl: Map<string, string> | undefined;
+      if (cards !== undefined) {
+        const { promptUrls, allUrls } = collectMediaUrls([{ cards }]);
+        const missingUrls = await missingHostedUrls(mediaHost, allUrls);
+        if (missingUrls.length > 0) {
+          return fail(
+            `These Mnemia media URLs have not been uploaded yet or do not exist: ${missingUrls.join(", ")}. ` +
+              "Upload the image first before saving the idea.",
+          );
+        }
+        if (!warningsReviewed) svgTextByUrl = await resolveSvgTexts(mediaHost, promptUrls);
+      }
+      type Outcome = { error: string } | { warnings: string[] } | { idea: Idea; retired: number; removedMedia: string[] };
       const outcome = await store.updateIdeas<Outcome>([ideaId], (found) => {
         const stop = (result: Outcome) => ({ save: new Map<string, Idea>(), result });
         const idea = found.get(ideaId);
@@ -870,7 +1246,12 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
                 ? { form: input.form, prompt: input.prompt, ...(input.answer !== undefined ? { answer: input.answer } : {}) }
                 : undefined;
             if (id === undefined) {
-              nextCards.push({ ...content!, id: randomUUID(), media: [] });
+              nextCards.push({
+                ...content!,
+                id: randomUUID(),
+                media: input.media ?? [],
+                ...(input.answerMedia?.length ? { answerMedia: input.answerMedia } : {}),
+              });
               continue;
             }
             const card = existing.get(id);
@@ -881,8 +1262,13 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
             }
             if (kept.has(id)) return stop({ error: `Card ${id} is repeated.` });
             kept.add(id);
+            const nextMedia = input.media ?? card.media;
+            const nextAnswerMedia = input.answerMedia !== undefined ? input.answerMedia : card.answerMedia;
             if (!content) {
-              nextCards.push(card);
+              const updated: Card = { ...card, media: nextMedia };
+              if (nextAnswerMedia && nextAnswerMedia.length > 0) updated.answerMedia = nextAnswerMedia;
+              else delete updated.answerMedia;
+              nextCards.push(updated);
               continue;
             }
             if (card.form !== content.form) {
@@ -890,8 +1276,9 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
                 error: `Card ${id} has the form "${card.form}", and the form of a card does not change: remove its "id" to create another one in "${content.form}".`,
               });
             }
-            // La IA no ve ni envía los adjuntos: los de una tarjeta que se conserva siguen con ella.
-            nextCards.push({ ...content, id, media: card.media });
+            const updated: Card = { ...content, id, media: nextMedia };
+            if (nextAnswerMedia && nextAnswerMedia.length > 0) updated.answerMedia = nextAnswerMedia;
+            nextCards.push(updated);
           }
         }
         const { explanation: currentExplanation, ...rest } = idea;
@@ -910,17 +1297,23 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         }
         // Los avisos miran la idea como queda, pero solo si el cambio toca lo que revisan.
         if (!warningsReviewed && (title !== undefined || rubric !== undefined || cards !== undefined)) {
-          const warnings = proposalWarnings([parsed.data]);
+          const warnings = proposalWarnings([parsed.data], { svgTextByUrl });
           if (warnings.length > 0) return stop({ warnings });
         }
         const nextIds = new Set(parsed.data.cards.map((c) => c.id));
+        const beforeUrls = collectMediaUrls([idea]).allUrls;
+        const afterUrlSet = new Set(collectMediaUrls([parsed.data]).allUrls);
+        const removedMedia = beforeUrls.filter((u) => !afterUrlSet.has(u));
         return {
           save: new Map([[ideaId, parsed.data]]),
-          result: { idea: parsed.data, retired: idea.cards.filter((c) => !nextIds.has(c.id)).length },
+          result: { idea: parsed.data, retired: idea.cards.filter((c) => !nextIds.has(c.id)).length, removedMedia },
         };
       });
       if ("error" in outcome) return fail(outcome.error);
       if ("warnings" in outcome) return warningsFailure("update_idea", outcome.warnings);
+      if (outcome.removedMedia.length > 0 && mediaHost?.onMediaRemoved) {
+        await Promise.resolve(mediaHost.onMediaRemoved(outcome.removedMedia)).catch(() => {});
+      }
       return json({
         ideaId,
         updatedAt: outcome.idea.updatedAt,
@@ -1063,8 +1456,8 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         "(if the person accepts it, call record_review with `pace: \"deep\"`, `bridge: true` and no `queue`: it is a single review and the session " +
         "ends once it is saved, also with `again`; if they review other ideas and skip it, " +
         "it stays due, is not kept as a bridge again and will move to `items` in the `recall` form when its turn comes by probability of recall). " +
-        "Show only the question, let the person answer (and, if you like, state their confidence from 0 to 1) before " +
-        "showing the answer, and then call record_review with ideaId, card.id, pace and the queue (`queue`). " +
+        "Show only the question (and `card.media`, if any), let the person answer (and, if you like, state their confidence from 0 to 1) before " +
+        "showing the answer (and `card.answerMedia`, if any — NEVER show `card.answerMedia` before they answer), and then call record_review with ideaId, card.id, pace and the queue (`queue`). " +
         "Talk to the person in their own language, and ask each question in the language of its card. " +
         "The queue is reconciled at every step with the ideas that are still active: if one was archived or deleted mid-session, it leaves on its own and the response says which one and why. " +
         "Follow the `feedback` from record_review (repeat what was missed, show the explanation or ask for the reason). " +
@@ -1365,6 +1758,192 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       });
     },
   );
+
+  if (mediaHost) {
+    server.registerTool(
+      "search_reference_images",
+      {
+        title: "Search reference photos",
+        description:
+          "Searches Wikimedia Commons for real open-license photos and illustrations (art, anatomy, geography, biology, architecture, history). " +
+          "Returns verified URLs with attribution and license so you never guess image URLs from memory. " +
+          "Import the chosen result with import_image_url so it is hosted permanently before attaching it to a card.",
+        inputSchema: {
+          query: z.string().trim().min(1).max(200).describe("Search query (English terms usually return the best coverage on Wikimedia Commons)"),
+          limit: z.number().int().min(1).max(10).default(5).describe("Maximum results to return (1 to 10)"),
+        },
+        annotations: {
+          title: "Search reference photos",
+          readOnlyHint: true,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: true,
+        },
+      },
+      async ({ query, limit }) => {
+        try {
+          const search = mediaHost.searchReferenceImages ?? ((q: string, n: number) => searchWikimediaImages(q, n));
+          const results = await search(query, limit);
+          return json({ query, results });
+        } catch (err) {
+          return fail(`Could not search reference images: ${(err as Error).message}`);
+        }
+      },
+    );
+
+    server.registerTool(
+      "save_diagram",
+      {
+        title: "Save SVG diagram",
+        description:
+          "Validates, sanitizes and hosts an SVG diagram (up to 32 KiB) and returns a permanent HTTPS URL for `media` or `answerMedia` on a card. " +
+          "The SVG must have a numeric `viewBox`, transparent background and clean strokes legible on a dark background (#8FD1C7, #FFB38A, #F3EBDD, #FFE08A). " +
+          "Scripts, event handlers, styles and external links are rejected. For question diagrams (`media`), omit labels that give away the answer and create a second labeled SVG for `answerMedia`.",
+        inputSchema: {
+          svg: z.string().min(1).describe('Complete SVG markup starting with <svg viewBox="...">'),
+          alt: z.string().trim().max(400).optional().describe("Short accessible description of the diagram"),
+        },
+        annotations: {
+          title: "Save SVG diagram",
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: false,
+          openWorldHint: false,
+        },
+      },
+      async ({ svg, alt }) => {
+        const checked = sanitizeSvg(svg);
+        if (!checked.ok) return fail(checked.error);
+        try {
+          const stored = await mediaHost.saveSvg({ svg: checked.svg, svgText: checked.text, alt });
+          return json({
+            url: stored.url,
+            mimeType: stored.mimeType,
+            ...(alt ? { alt } : {}),
+            ...(checked.text ? { textPreview: checked.text.slice(0, 200) } : {}),
+          });
+        } catch (err) {
+          return fail(`Could not save the diagram: ${(err as Error).message}`);
+        }
+      },
+    );
+
+    server.registerTool(
+      "import_image_url",
+      {
+        title: "Import image from URL",
+        description:
+          "Downloads a public HTTPS image (for example, one picked from search_reference_images), checks its bytes and dimensions, and hosts it permanently in Mnemia. " +
+          "Returns the permanent URL ready for `media` or `answerMedia` along with its attribution and license.",
+        inputSchema: {
+          url: z.url({ protocol: /^https$/ }).describe("Direct HTTPS URL of the image (PNG, JPEG, WebP, GIF or SVG)"),
+          alt: z.string().trim().max(400).optional().describe("Short accessible alt text"),
+          attribution: z.string().trim().min(1).max(300).optional().describe("Author or source credit"),
+          license: z.string().trim().min(1).max(100).optional().describe("Open license (e.g. CC-BY-SA-4.0 or Public domain)"),
+        },
+        annotations: {
+          title: "Import image from URL",
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: false,
+          openWorldHint: true,
+        },
+      },
+      async ({ url, alt, attribution, license }) => {
+        try {
+          const stored = await mediaHost.importFromUrl({ url, alt, attribution, license, source: "url" });
+          return json({
+            url: stored.url,
+            mimeType: stored.mimeType,
+            ...(alt ? { alt } : {}),
+            ...(stored.attribution ?? attribution ? { attribution: stored.attribution ?? attribution } : {}),
+            ...(stored.license ?? license ? { license: stored.license ?? license } : {}),
+          });
+        } catch (err) {
+          return fail(`Could not import the image: ${(err as Error).message}`);
+        }
+      },
+    );
+
+    server.registerTool(
+      "import_chat_image",
+      {
+        title: "Import chat image",
+        description:
+          "Imports an image generated or attached in the conversation (on hosts that pass file references to connectors, such as ChatGPT) " +
+          "and hosts it permanently in Mnemia, returning a permanent HTTPS URL ready for `media` or `answerMedia`.",
+        inputSchema: z.object({
+          image: OpenAIFileRuntimeSchema.describe("Image file passed by the chat host"),
+          alt: z.string().trim().max(400).optional().describe("Short accessible alt text"),
+        }),
+        annotations: {
+          title: "Import chat image",
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: false,
+          openWorldHint: true,
+        },
+        _meta: {
+          "openai/fileParams": ["image"],
+        },
+      },
+      async ({ image, alt }) => {
+        if (!image.download_url.startsWith("https://")) {
+          return fail("The host did not provide a downloadable HTTPS URL for the image. Retry once or use create_image_upload_link.");
+        }
+        try {
+          const stored = await mediaHost.importFromUrl({ url: image.download_url, alt, source: "chatgpt_file" });
+          return json({
+            url: stored.url,
+            mimeType: stored.mimeType,
+            ...(alt ? { alt } : {}),
+          });
+        } catch (err) {
+          // Never repeat `download_url`, which carries temporary bearer credentials.
+          return fail(`Could not import the chat image: ${(err as Error).message}`);
+        }
+      },
+    );
+
+    if (mediaHost.createUploadLink) {
+      const createLink = mediaHost.createUploadLink;
+      server.registerTool(
+        "create_image_upload_link",
+        {
+          title: "Create image upload link",
+          description:
+            "Creates a short-lived single-use link where the person can paste or drop an image from the chat or their device " +
+            "(useful on hosts without binary MCP file uploads, such as the Gemini web app). " +
+            "Returns `uploadUrl` (share it with the person to upload the image) and `mediaUrl` (the permanent URL to use in `media` or `answerMedia` once they confirm the upload).",
+          inputSchema: {
+            alt: z.string().trim().max(400).optional().describe("Intended accessible alt text for the image"),
+            side: z.enum(["prompt", "answer"]).optional().describe('Which side of the card the image is for ("prompt" or "answer")'),
+          },
+          annotations: {
+            title: "Create image upload link",
+            readOnlyHint: false,
+            destructiveHint: false,
+            idempotentHint: false,
+            openWorldHint: false,
+          },
+        },
+        async ({ alt, side }) => {
+          try {
+            const created = await createLink({ alt, side });
+            return json({
+              uploadUrl: created.uploadUrl,
+              mediaUrl: created.mediaUrl,
+              expiresAt: created.expiresAt,
+              instructions:
+                "Share `uploadUrl` with the person so they can paste or drop the image before it expires. Wait until they confirm it is uploaded before attaching `mediaUrl` to a card.",
+            });
+          } catch (err) {
+            return fail(`Could not create an upload link: ${(err as Error).message}`);
+          }
+        },
+      );
+    }
+  }
 
   return server;
 }

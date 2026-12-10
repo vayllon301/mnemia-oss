@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { createMcpFetchHandler, isLoopback, loopbackHosts } from "./http.js";
 import { memoryStore } from "./store.js";
 
@@ -43,14 +42,20 @@ const post = (headers: Record<string, string> = {}) =>
   });
 
 describe("MCP por HTTP", () => {
-  it("un cliente MCP crea un cuaderno y lo ve en otra petición", async () => {
+  it("un cliente MCP crea un cuaderno y lo ve en otra petición (2025 y 2026-07-28)", async () => {
     const { fetch } = setup();
-    const client = await connect(fetch);
-    await client.callTool({ name: "create_notebook", arguments: { title: "Historia", language: "es" } });
-    const r = await client.callTool({ name: "list_notebooks", arguments: {} });
+    const legacy = await connect(fetch);
+    expect(legacy.getProtocolEra()).toBe("legacy");
+    await legacy.callTool({ name: "create_notebook", arguments: { title: "Historia", language: "es" } });
+    await legacy.close();
+
+    const modern = new Client({ name: "test", version: "0.0.0" }, { versionNegotiation: { mode: "auto" } });
+    await modern.connect(new StreamableHTTPClientTransport(new URL(BASE), { fetch }));
+    expect(modern.getProtocolEra()).toBe("modern");
+    const r = await modern.callTool({ name: "list_notebooks", arguments: {} });
     const notebooks = JSON.parse((r.content as { text: string }[])[0]!.text);
     expect(notebooks).toMatchObject([{ title: "Historia", ideas: 0 }]);
-    await client.close();
+    await modern.close();
   });
 
   it("exige el token si está configurado", async () => {

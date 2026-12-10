@@ -1,6 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { isIPv4 } from "node:net";
-import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
+import { createMcpHandler } from "@modelcontextprotocol/server";
 import { createMnemiaServer, type MnemiaServerOptions } from "./server.js";
 import type { Store } from "./store.js";
 
@@ -78,16 +78,26 @@ export async function handleMcpRequest(
   if (text === undefined) return jsonRpcError(413, "The request body exceeds the maximum size");
   if (exceedsJsonValues(text, MAX_MCP_BODY_VALUES)) return jsonRpcError(400, "The request has too many elements");
   const checked = new Request(request.url, { method: "POST", headers: request.headers, body: text });
-  const server = createMnemiaServer(store, options);
-  const transport = new WebStandardStreamableHTTPServerTransport({
-    sessionIdGenerator: undefined,
-    enableJsonResponse: true,
+  // Serves both MCP 2026-07-28 (stateless) and legacy 2025-11-25 / 2025-06-18 clients.
+  // `responseMode: "json"` matches stateless JSON-RPC replies; suppress only the SDK's info warning about mid-call notifications.
+  const quietLogger = {
+    debug: () => {},
+    info: () => {},
+    warn: (msg: string, ...args: unknown[]) => {
+      if (msg.includes("responseMode: 'json'")) return;
+      console.error(msg, ...args);
+    },
+    error: (msg: string, ...args: unknown[]) => console.error(msg, ...args),
+  };
+  const handler = createMcpHandler(() => createMnemiaServer(store, options), {
+    responseMode: "json",
+    maxRequestBodySize: MAX_MCP_BODY_BYTES,
+    logger: quietLogger,
   });
-  await server.connect(transport);
   try {
-    return await transport.handleRequest(checked);
+    return await handler.fetch(checked);
   } finally {
-    await server.close();
+    await handler.close();
   }
 }
 

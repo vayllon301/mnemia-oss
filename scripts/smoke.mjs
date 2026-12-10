@@ -15,7 +15,7 @@ const project = mkdtempSync(join(tmpdir(), "mnemia-smoke-"));
 const run = (cmd, args) => execFileSync(cmd, args, { cwd: project, stdio: "inherit" });
 try {
   writeFileSync(join(project, "package.json"), JSON.stringify({ private: true, type: "module" }));
-  run("npm", ["install", "--no-audit", "--no-fund", "typescript@6.0.3", "@types/node@22", ...tarballs.map((f) => join(dir, f))]);
+  run("npm", ["install", "--no-audit", "--no-fund", "typescript@6.0.3", "@types/node@22", "@modelcontextprotocol/client@^2.5.0", ...tarballs.map((f) => join(dir, f))]);
 
   const examples = packages.map((name) => {
     const code = /```ts\n([\s\S]*?)```/.exec(readFileSync(join(project, "node_modules/@mnemia", name, "README.md"), "utf8"));
@@ -31,8 +31,8 @@ try {
 
   writeFileSync(
     join(project, "mcp.mjs"),
-    `import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+    `import { Client } from "@modelcontextprotocol/client";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { version } from "./version.mjs";
 const client = new Client({ name: "smoke", version: "0" });
 await client.connect(new StdioClientTransport({

@@ -53,6 +53,7 @@ French and German, and stays quiet in others.
 | Ideas | `list_ideas`, `get_ideas`, `update_idea`, `add_cards`, `link_ideas`, `unlink_ideas` |
 | Reviews | `get_review_session`, `record_review`, `get_stats` |
 | Settings | `get_settings`, `update_settings` |
+| Media *(when a host attaches `media`)* | `search_reference_images`, `save_diagram`, `import_image_url`, `import_chat_image`, `create_image_upload_link`, `upload_image` (`io.modelcontextprotocol/files`) |
 
 **New ideas wait a day.** An idea saved from a conversation can be reviewed from the
 day after it was created (in your time zone, if you set it with `update_settings`;
