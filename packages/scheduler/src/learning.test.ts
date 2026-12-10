@@ -10,8 +10,10 @@ import {
   createQueue,
   createScheduler,
   currentIdeaId,
+  dueByDay,
   estimateLightMinutes,
   firstReviewAt,
+  hardestIdeas,
   isFinished,
   isValidTimeZone,
   lastReviewedAt,
@@ -26,6 +28,7 @@ import {
   reviewsByDay,
   startOfNextCalendarDay,
   streak,
+  summarizeTopics,
 } from "./index.js";
 
 const now = new Date("2026-12-07T09:00:00.000Z");
@@ -702,5 +705,49 @@ describe("situación de idea, puente, retención y actividad diaria", () => {
     expect(estimateLightMinutes(0)).toBe(0);
     expect(estimateLightMinutes(1)).toBe(1);
     expect(estimateLightMinutes(15)).toBe(5);
+  });
+});
+
+describe("resumen para las medidas", () => {
+  const state = (phase: "new" | "learning" | "review" | "relearning", due: string) => ({ ...newSchedulingState(now), phase, due });
+  const items = [
+    { idea: idea("a", "caché"), state: state("review", "2026-12-06T10:00:00.000Z"), status: "active" as const },
+    { idea: idea("b", "caché"), state: state("relearning", "2026-12-07T09:30:00.000Z"), status: "active" as const },
+    { idea: idea("c", "caché"), state: state("new", "2026-12-07T06:00:00.000Z"), status: "active" as const },
+    // 23:30 UTC del 8 dic ya es 9 dic en Madrid.
+    { idea: { ...idea("d"), topics: [] }, state: state("review", "2026-12-08T23:30:00.000Z"), status: "active" as const },
+    { idea: { ...idea("e"), topics: ["isa", "caché"] }, state: state("review", "2027-03-01T10:00:00.000Z"), status: "active" as const },
+    { idea: idea("f", "caché"), state: state("review", "2026-12-07T08:00:00.000Z"), status: "archived" as const },
+  ];
+
+  it("cuenta cada idea activa una vez, en su primer tema", () => {
+    const recall: Record<string, number> = { "2026-12-06T10:00:00.000Z": 0.8, "2026-12-07T09:30:00.000Z": 0.6 };
+    const topics = summarizeTopics(items, now, { retrievability: (s) => recall[s.due] ?? 1 });
+    expect(topics.map((t) => t.topic)).toEqual(["caché", null, "isa"]);
+    expect(topics[0]).toEqual({ notebookId: "n1", topic: "caché", new: 1, learning: 1, settled: 1, due: 1, recall: expect.closeTo(0.7) });
+    expect(summarizeTopics([items[2]!], now, { retrievability: () => 1 })[0]!.recall).toBeNull();
+  });
+
+  it("reparte lo programado por días del calendario, con lo atrasado en hoy y sin las nuevas", () => {
+    const days = dueByDay(items, now, { timeZone: "Europe/Madrid" });
+    expect(days).toHaveLength(14);
+    expect(days.slice(0, 3)).toEqual([
+      { date: "2026-12-07", ideas: 2 },
+      { date: "2026-12-08", ideas: 0 },
+      { date: "2026-12-09", ideas: 1 },
+    ]);
+    expect(days.reduce((n, d) => n + d.ideas, 0)).toBe(3);
+  });
+
+  it("señala las ideas falladas en varios días, no las repetidas en una sesión", () => {
+    const fail = (ideaId: string, reviewedAt: string) => ({ ideaId, grade: "again" as const, reviewedAt });
+    const reviews = [
+      ...["2026-12-01", "2026-12-03", "2026-12-06"].map((d) => fail("a", `${d}T09:00:00.000Z`)),
+      ...["09:00", "09:05", "09:10", "09:15"].map((h) => fail("b", `2026-12-06T${h}:00.000Z`)),
+      // Archivada, y con un fallo el día anterior a la ventana de 90 días.
+      ...["2026-12-01", "2026-12-03", "2026-12-06"].map((d) => fail("f", `${d}T09:00:00.000Z`)),
+      ...["2026-09-08", "2026-12-03", "2026-12-06"].map((d) => fail("d", `${d}T09:00:00.000Z`)),
+    ];
+    expect(hardestIdeas(items, reviews, now, { timeZone: "Europe/Madrid" })).toEqual([{ ideaId: "a", notebookId: "n1", title: "a", failedDays: 3 }]);
   });
 });

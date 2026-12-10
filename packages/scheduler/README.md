@@ -55,6 +55,7 @@ console.log(state.due, queue.pending.length);
 | `replayReviews`, `stateAfterReview` | Rebuilds the state of an idea from its review history |
 | `retention`, `calibration` | How much is remembered, and how well confidence predicts it |
 | `streak`, `reviewsByDay` | Streaks and daily counts in the person's time zone |
+| `summarizeTopics`, `dueByDay`, `hardestIdeas` | Progress by topic, what is due in the next days, and the ideas that keep failing |
 
 It schedules ideas, not cards: an idea has one state, whichever card was used to ask
 about it. `GRADE_LABELS` and error messages are in Spanish.
