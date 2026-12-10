@@ -3,6 +3,7 @@ import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/cli
 import { createMcpHandler } from "@modelcontextprotocol/server";
 import { createScheduler, newSchedulingState, replayReviews } from "@mnemia/scheduler";
 import { createMnemiaServer, SERVER_VERSION } from "./server.js";
+import { handleMcpRequest } from "./http.js";
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -67,6 +68,39 @@ async function seeded(timeZone: string | null = "Europe/Madrid") {
 }
 
 describe("servidor MCP", () => {
+  it("se presenta con nombre, web e icono, para que el cliente no ponga el icono genérico", async () => {
+    const { client } = await connect();
+    const info = client.getServerVersion();
+    expect(info).toMatchObject({ name: "mnemia", title: "Mnemia", version: SERVER_VERSION, websiteUrl: "https://mnemia.app" });
+    expect(info?.icons?.map((i) => i.mimeType)).toEqual(["image/png", "image/png", "image/svg+xml"]);
+    for (const icon of info?.icons ?? []) {
+      expect(icon.src).toMatch(/^https:\/\/mnemia\.app\//);
+      expect(icon).not.toHaveProperty("sizes");
+    }
+  });
+
+  it("también da el icono en el initialize de 2025-11-25", async () => {
+    const res = await handleMcpRequest(
+      new Request("http://test.local/mcp", {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "gemini", version: "1" } },
+        }),
+      }),
+      memoryStore(),
+    );
+    // La respuesta puede venir como un evento SSE: el JSON va en la línea `data:`.
+    const raw = await res.text();
+    const json = raw.startsWith("{") ? raw : raw.split("\n").find((l) => l.startsWith("data:"))!.slice(5);
+    const body = JSON.parse(json) as { result: { serverInfo: { title: string; icons: { src: string }[] } } };
+    expect(body.result.serverInfo.title).toBe("Mnemia");
+    expect(body.result.serverInfo.icons[0]!.src).toBe("https://mnemia.app/icon-512.png");
+  });
+
   it("expone las herramientas, la versión actualizada, confirmación al archivar y anotaciones en las nuevas", async () => {
     const { client } = await connect();
     const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));

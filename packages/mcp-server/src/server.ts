@@ -51,6 +51,24 @@ export const SERVER_NAME = "mnemia";
 /** La misma versión que `package.json` (lo comprueba una prueba). */
 export const SERVER_VERSION = "0.7.0";
 
+/**
+ * Lo que un cliente enseña del conector (MCP 2025-11-25): nombre, web e icono. Sin `icons`, ChatGPT y Gemini
+ * ponen el icono genérico de MCP. Los iconos están en la web pública para que cualquier cliente los descargue
+ * sin sesión. No lleva `sizes`: un borrador anterior lo definía como texto y algún cliente podría rechazar la lista.
+ */
+export const SERVER_INFO = {
+  name: SERVER_NAME,
+  title: "Mnemia",
+  version: SERVER_VERSION,
+  description: "Spaced repetition for the ideas you learn talking with your AI",
+  websiteUrl: "https://mnemia.app",
+  icons: [
+    { src: "https://mnemia.app/icon-512.png", mimeType: "image/png" },
+    { src: "https://mnemia.app/icon-192.png", mimeType: "image/png" },
+    { src: "https://mnemia.app/favicon.svg", mimeType: "image/svg+xml" },
+  ],
+};
+
 const json = (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] });
 const fail = (message: string) => ({ content: [{ type: "text" as const, text: message }], isError: true });
 
@@ -643,7 +661,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
   const scheduler = createScheduler();
   const extensions: ServerExtension[] = mediaHost?.fileUpload ? [createFilesExtension(mediaHost.fileUpload)] : [];
   const server = new McpServer(
-    { name: SERVER_NAME, version: SERVER_VERSION },
+    SERVER_INFO,
     {
       instructions: SERVER_INSTRUCTIONS,
       ...(extensions.length > 0 ? { extensions } : {}),
