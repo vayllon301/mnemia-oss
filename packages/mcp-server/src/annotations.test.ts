@@ -76,7 +76,6 @@ describe("anotaciones de herramientas MCP", () => {
     const tools = await listToolsFor({
       media: {
         saveSvg: async () => ({ url: "https://media.mnemia.test/m/a", mimeType: "image/svg+xml" }),
-        importFromUrl: async () => ({ url: "https://media.mnemia.test/m/b", mimeType: "image/png" }),
         createUploadLink: async () => ({
           uploadUrl: "https://api.mnemia.test/v1/media/drop/t",
           mediaUrl: "https://media.mnemia.test/m/c",
@@ -93,12 +92,9 @@ describe("anotaciones de herramientas MCP", () => {
         },
       },
     });
-    expect(tools).toHaveLength(24);
+    expect(tools).toHaveLength(21);
     const byName = new Map(tools.map((t) => [t.name, t.annotations]));
-    expect(byName.get("search_reference_images")).toMatchObject({ readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true });
     expect(byName.get("save_diagram")).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
-    expect(byName.get("import_image_url")).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true });
-    expect(byName.get("import_chat_image")).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true });
     expect(byName.get("create_image_upload_link")).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
     expect(byName.get("upload_image")).toMatchObject({ readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false });
   });

@@ -41,7 +41,6 @@ import {
   ALLOWED_IMAGE_MIMES,
   MCP_FILES_EXTENSION_ID,
   sanitizeSvg,
-  searchWikimediaImages,
   type MediaHost,
   type MediaUploadFileMeta,
 } from "./media.js";
@@ -100,9 +99,10 @@ Each card ("cards")
   question and must NEVER contain text, labels or alt descriptions that give away the answer; "answerMedia" is shown
   ONLY after the person answers. For diagrams, make an unlabeled SVG for "media" and a labeled SVG for "answerMedia",
   or put an explanatory diagram in "answerMedia" only. When media tools are available: use save_diagram for SVGs
-  (transparent background, required viewBox, clean strokes in #8FD1C7, #FFB38A, #F3EBDD and #FFE08A); use
-  search_reference_images + import_image_url for real open-license photos (keep attribution and license); use
-  upload_image, import_chat_image or create_image_upload_link for images generated or attached in the chat.
+  (transparent background, required viewBox, clean strokes in #8FD1C7, #FFB38A, #F3EBDD and #FFE08A); for a photo or
+  any other image, use upload_image if you have it or create_image_upload_link, so that the person provides it (put
+  its author and license in "attribution" and "license" if they are known). Only use URLs returned by those tools:
+  addresses of images on other websites are rejected.
 
 Example
 - Bad: title "Types of hazards in a pipelined processor"; card "List and define the three types".
@@ -401,28 +401,6 @@ const UploadFileRuntimeSchema = z.object({
   data: z.string().optional(),
 });
 
-// Loose runtime schema for ChatGPT `openai/fileParams`: tolerates extra keys or null optional fields,
-// while `tools/list` middleware advertises OpenAI's exact four-field strict schema for Scan Tools.
-const OpenAIFileRuntimeSchema = z.object({
-  download_url: z.string().min(1),
-  file_id: z.string().min(1),
-  mime_type: z.string().nullish(),
-  file_name: z.string().nullish(),
-});
-
-const OPENAI_FILE_JSON_SCHEMA = {
-  type: "object",
-  description: "Image file passed by the chat host",
-  properties: {
-    download_url: { type: "string" },
-    file_id: { type: "string" },
-    mime_type: { type: "string" },
-    file_name: { type: "string" },
-  },
-  required: ["download_url", "file_id"],
-  additionalProperties: false,
-};
-
 function collectMediaUrls(
   ideas: readonly {
     cards: readonly {
@@ -459,9 +437,16 @@ async function resolveSvgTexts(mediaHost: MediaHost | undefined, promptUrls: rea
   return map.size > 0 ? map : undefined;
 }
 
-async function missingHostedUrls(mediaHost: MediaHost | undefined, urls: readonly string[]): Promise<string[]> {
-  if (!mediaHost?.verifyOwnedUrls || urls.length === 0) return [];
-  return await mediaHost.verifyOwnedUrls(urls);
+/** Error if a card would point to media the host does not store, such as an image on another website or a pending upload. */
+async function unhostedMediaError(mediaHost: MediaHost | undefined, urls: readonly string[]): Promise<string | undefined> {
+  if (!mediaHost?.findUnhostedUrls || urls.length === 0) return undefined;
+  const unhosted = await mediaHost.findUnhostedUrls(urls);
+  if (unhosted.length === 0) return undefined;
+  return (
+    `Nothing was saved, because these media URLs are not stored in this Mnemia account: ${unhosted.join(", ")}. ` +
+    "Cards only accept URLs returned by the media tools: use save_diagram for a diagram or create_image_upload_link so that " +
+    "the person uploads the image, and wait until they confirm the upload."
+  );
 }
 
 function createFilesExtension(fileUpload: NonNullable<MediaHost["fileUpload"]>): ServerExtension {
@@ -665,29 +650,6 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     },
   );
 
-  if (mediaHost) {
-    // Rewrites `import_chat_image`'s listed schema to OpenAI's exact four-field `openai/fileParams` shape.
-    server.server.use("tools/list", async (request, context, next) => {
-      const result = (await next(request, context)) as { tools?: Record<string, unknown>[] } & Record<string, unknown>;
-      if (!Array.isArray(result.tools)) return result;
-      return {
-        ...result,
-        tools: result.tools.map((tool) => {
-          if (tool.name !== "import_chat_image") return tool;
-          const schema = tool.inputSchema as { properties?: Record<string, unknown> } | undefined;
-          if (!schema?.properties) return tool;
-          return {
-            ...tool,
-            inputSchema: {
-              ...schema,
-              properties: { ...schema.properties, image: OPENAI_FILE_JSON_SCHEMA },
-            },
-          };
-        }),
-      };
-    });
-  }
-
   server.registerPrompt(
     "extract_ideas",
     { title: "Extract ideas from the conversation", description: "Guide to turn the conversation into ideas to review" },
@@ -882,13 +844,8 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     async ({ notebookId, provider, conversationTitle, ideas, warningsReviewed }) => {
       if (!(await store.getNotebook(notebookId))) return unknownNotebook(notebookId);
       const { promptUrls, allUrls } = collectMediaUrls(ideas);
-      const missingUrls = await missingHostedUrls(mediaHost, allUrls);
-      if (missingUrls.length > 0) {
-        return fail(
-          `These Mnemia media URLs have not been uploaded yet or do not exist: ${missingUrls.join(", ")}. ` +
-            "Upload the image first (or wait for the person to complete the upload link) before saving the idea.",
-        );
-      }
+      const unhosted = await unhostedMediaError(mediaHost, allUrls);
+      if (unhosted) return fail(unhosted);
       const svgTextByUrl = warningsReviewed ? undefined : await resolveSvgTexts(mediaHost, promptUrls);
       const warnings = warningsReviewed ? [] : proposalWarnings(ideas, { svgTextByUrl });
       if (warnings.length > 0) return warningsFailure("add_ideas", warnings);
@@ -1132,13 +1089,8 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     },
     async ({ ideaId, cards, warningsReviewed }) => {
       const { promptUrls, allUrls } = collectMediaUrls([{ cards }]);
-      const missingUrls = await missingHostedUrls(mediaHost, allUrls);
-      if (missingUrls.length > 0) {
-        return fail(
-          `These Mnemia media URLs have not been uploaded yet or do not exist: ${missingUrls.join(", ")}. ` +
-            "Upload the image first before adding cards.",
-        );
-      }
+      const unhosted = await unhostedMediaError(mediaHost, allUrls);
+      if (unhosted) return fail(unhosted);
       if (!warningsReviewed && promptUrls.length > 0) {
         const svgTextByUrl = await resolveSvgTexts(mediaHost, promptUrls);
         const warnings = mediaSpoilerWarnings(`Idea ${ideaId}`, cards, svgTextByUrl);
@@ -1215,12 +1167,12 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       let svgTextByUrl: Map<string, string> | undefined;
       if (cards !== undefined) {
         const { promptUrls, allUrls } = collectMediaUrls([{ cards }]);
-        const missingUrls = await missingHostedUrls(mediaHost, allUrls);
-        if (missingUrls.length > 0) {
-          return fail(
-            `These Mnemia media URLs have not been uploaded yet or do not exist: ${missingUrls.join(", ")}. ` +
-              "Upload the image first before saving the idea.",
-          );
+        if (allUrls.length > 0) {
+          // Lo que la idea ya llevaba se conserva aunque esté fuera (p. ej. si vino en una colección).
+          const current = await store.getIdea(ideaId);
+          const already = new Set(current ? collectMediaUrls([current.idea]).allUrls : []);
+          const unhosted = await unhostedMediaError(mediaHost, allUrls.filter((url) => !already.has(url)));
+          if (unhosted) return fail(unhosted);
         }
         if (!warningsReviewed) svgTextByUrl = await resolveSvgTexts(mediaHost, promptUrls);
       }
@@ -1761,37 +1713,6 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
 
   if (mediaHost) {
     server.registerTool(
-      "search_reference_images",
-      {
-        title: "Search reference photos",
-        description:
-          "Searches Wikimedia Commons for real open-license photos and illustrations (art, anatomy, geography, biology, architecture, history). " +
-          "Returns verified URLs with attribution and license so you never guess image URLs from memory. " +
-          "Import the chosen result with import_image_url so it is hosted permanently before attaching it to a card.",
-        inputSchema: {
-          query: z.string().trim().min(1).max(200).describe("Search query (English terms usually return the best coverage on Wikimedia Commons)"),
-          limit: z.number().int().min(1).max(10).default(5).describe("Maximum results to return (1 to 10)"),
-        },
-        annotations: {
-          title: "Search reference photos",
-          readOnlyHint: true,
-          destructiveHint: false,
-          idempotentHint: true,
-          openWorldHint: true,
-        },
-      },
-      async ({ query, limit }) => {
-        try {
-          const search = mediaHost.searchReferenceImages ?? ((q: string, n: number) => searchWikimediaImages(q, n));
-          const results = await search(query, limit);
-          return json({ query, results });
-        } catch (err) {
-          return fail(`Could not search reference images: ${(err as Error).message}`);
-        }
-      },
-    );
-
-    server.registerTool(
       "save_diagram",
       {
         title: "Save SVG diagram",
@@ -1828,83 +1749,6 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       },
     );
 
-    server.registerTool(
-      "import_image_url",
-      {
-        title: "Import image from URL",
-        description:
-          "Downloads a public HTTPS image (for example, one picked from search_reference_images), checks its bytes and dimensions, and hosts it permanently in Mnemia. " +
-          "Returns the permanent URL ready for `media` or `answerMedia` along with its attribution and license.",
-        inputSchema: {
-          url: z.url({ protocol: /^https$/ }).describe("Direct HTTPS URL of the image (PNG, JPEG, WebP, GIF or SVG)"),
-          alt: z.string().trim().max(400).optional().describe("Short accessible alt text"),
-          attribution: z.string().trim().min(1).max(300).optional().describe("Author or source credit"),
-          license: z.string().trim().min(1).max(100).optional().describe("Open license (e.g. CC-BY-SA-4.0 or Public domain)"),
-        },
-        annotations: {
-          title: "Import image from URL",
-          readOnlyHint: false,
-          destructiveHint: false,
-          idempotentHint: false,
-          openWorldHint: true,
-        },
-      },
-      async ({ url, alt, attribution, license }) => {
-        try {
-          const stored = await mediaHost.importFromUrl({ url, alt, attribution, license, source: "url" });
-          return json({
-            url: stored.url,
-            mimeType: stored.mimeType,
-            ...(alt ? { alt } : {}),
-            ...(stored.attribution ?? attribution ? { attribution: stored.attribution ?? attribution } : {}),
-            ...(stored.license ?? license ? { license: stored.license ?? license } : {}),
-          });
-        } catch (err) {
-          return fail(`Could not import the image: ${(err as Error).message}`);
-        }
-      },
-    );
-
-    server.registerTool(
-      "import_chat_image",
-      {
-        title: "Import chat image",
-        description:
-          "Imports an image generated or attached in the conversation (on hosts that pass file references to connectors, such as ChatGPT) " +
-          "and hosts it permanently in Mnemia, returning a permanent HTTPS URL ready for `media` or `answerMedia`.",
-        inputSchema: z.object({
-          image: OpenAIFileRuntimeSchema.describe("Image file passed by the chat host"),
-          alt: z.string().trim().max(400).optional().describe("Short accessible alt text"),
-        }),
-        annotations: {
-          title: "Import chat image",
-          readOnlyHint: false,
-          destructiveHint: false,
-          idempotentHint: false,
-          openWorldHint: true,
-        },
-        _meta: {
-          "openai/fileParams": ["image"],
-        },
-      },
-      async ({ image, alt }) => {
-        if (!image.download_url.startsWith("https://")) {
-          return fail("The host did not provide a downloadable HTTPS URL for the image. Retry once or use create_image_upload_link.");
-        }
-        try {
-          const stored = await mediaHost.importFromUrl({ url: image.download_url, alt, source: "chatgpt_file" });
-          return json({
-            url: stored.url,
-            mimeType: stored.mimeType,
-            ...(alt ? { alt } : {}),
-          });
-        } catch (err) {
-          // Never repeat `download_url`, which carries temporary bearer credentials.
-          return fail(`Could not import the chat image: ${(err as Error).message}`);
-        }
-      },
-    );
-
     if (mediaHost.createUploadLink) {
       const createLink = mediaHost.createUploadLink;
       server.registerTool(
@@ -1913,7 +1757,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
           title: "Create image upload link",
           description:
             "Creates a short-lived single-use link where the person can paste or drop an image from the chat or their device " +
-            "(useful on hosts without binary MCP file uploads, such as the Gemini web app). " +
+            "(a photo, or an image generated or attached in the chat). " +
             "Returns `uploadUrl` (share it with the person to upload the image) and `mediaUrl` (the permanent URL to use in `media` or `answerMedia` once they confirm the upload).",
           inputSchema: {
             alt: z.string().trim().max(400).optional().describe("Intended accessible alt text for the image"),

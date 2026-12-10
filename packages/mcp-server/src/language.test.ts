@@ -31,7 +31,6 @@ describe("idioma del servidor MCP", () => {
     const { client } = await connect({
       media: {
         saveSvg: async () => ({ url: "https://media.mnemia.test/m/a", mimeType: "image/svg+xml" }),
-        importFromUrl: async () => ({ url: "https://media.mnemia.test/m/b", mimeType: "image/png" }),
         createUploadLink: async () => ({
           uploadUrl: "https://api.mnemia.test/v1/media/drop/t",
           mediaUrl: "https://media.mnemia.test/m/c",

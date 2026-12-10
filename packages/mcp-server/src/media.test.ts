@@ -7,7 +7,6 @@ import {
   MAX_SVG_BYTES,
   MCP_FILES_EXTENSION_ID,
   sanitizeSvg,
-  searchWikimediaImages,
   sniffImageBytes,
   type MediaHost,
 } from "./media.js";
@@ -140,76 +139,11 @@ describe("prompt spoiler warnings (SVG text, short answers, title/desc, and alt)
   });
 });
 
-describe("Wikimedia Commons reference search", () => {
-  it("requests 1280px thumbs without origin=*, filters to open licenses, and cleans attribution", async () => {
-    let seenUrl = "";
-    const fakeFetch: typeof fetch = async (input) => {
-      seenUrl = String(input);
-      return new Response(
-        JSON.stringify({
-          query: {
-            pages: {
-              "1": {
-                index: 1,
-                title: "File:Las Meninas.jpg",
-                imageinfo: [
-                  {
-                    url: "https://upload.wikimedia.org/orig/Las_Meninas.jpg",
-                    thumburl: "https://upload.wikimedia.org/thumb/Las_Meninas.jpg/1280px-Las_Meninas.jpg",
-                    thumbmime: "image/jpeg",
-                    mime: "image/jpeg",
-                    thumbwidth: 1280,
-                    thumbheight: 1472,
-                    extmetadata: {
-                      Artist: { value: '<a href="https://es.wikipedia.org">Diego Velázquez</a>' },
-                      LicenseShortName: { value: "Public domain" },
-                      ImageDescription: { value: "<b>Las Meninas</b> (1656)" },
-                    },
-                  },
-                ],
-              },
-              "2": {
-                index: 2,
-                title: "File:FairUse.png",
-                imageinfo: [
-                  {
-                    url: "https://upload.wikimedia.org/FairUse.png",
-                    mime: "image/png",
-                    extmetadata: { LicenseShortName: { value: "Fair use" } },
-                  },
-                ],
-              },
-            },
-          },
-        }),
-        { status: 200, headers: { "content-type": "application/json" } },
-      );
-    };
-
-    const results = await searchWikimediaImages("Las Meninas", 5, fakeFetch);
-    expect(seenUrl).toContain("iiurlwidth=1280");
-    expect(seenUrl).not.toContain("origin=");
-    expect(results).toEqual([
-      {
-        title: "Las Meninas",
-        url: "https://upload.wikimedia.org/thumb/Las_Meninas.jpg/1280px-Las_Meninas.jpg",
-        mimeType: "image/jpeg",
-        width: 1280,
-        height: 1472,
-        attribution: "Diego Velázquez (Wikimedia Commons)",
-        license: "Public domain",
-        description: "Las Meninas (1656)",
-      },
-    ]);
-  });
-});
-
 describe("MCP media tools, schemas, answerMedia, and io.modelcontextprotocol/files (2026-07-28)", () => {
   function makeMediaHost(opts: { visible?: boolean; privateToolList?: boolean; failPrepare?: boolean } = {}) {
     const svgTexts = new Map<string, string>();
     const existing = new Set<string>();
     const removed: string[] = [];
-    const imported: { url: string; source: string }[] = [];
     const staged = new Map<string, { uploaded: boolean }>();
     let seq = 0;
 
@@ -220,22 +154,11 @@ describe("MCP media tools, schemas, answerMedia, and io.modelcontextprotocol/fil
         existing.add(url);
         return { url, mimeType: "image/svg+xml", svgText };
       },
-      async importFromUrl({ url, attribution, license, source }) {
-        imported.push({ url, source });
-        const out = `https://media.mnemia.test/m/img${++seq}`;
-        existing.add(out);
-        return {
-          url: out,
-          mimeType: "image/webp",
-          ...(attribution ? { attribution } : {}),
-          ...(license ? { license } : {}),
-        };
-      },
       getSvgText(url) {
         return svgTexts.get(url);
       },
-      verifyOwnedUrls(urls) {
-        return urls.filter((u) => u.startsWith("https://media.mnemia.test/") && !existing.has(u));
+      findUnhostedUrls(urls) {
+        return urls.filter((u) => !existing.has(u));
       },
       onMediaRemoved(urls) {
         removed.push(...urls);
@@ -280,7 +203,6 @@ describe("MCP media tools, schemas, answerMedia, and io.modelcontextprotocol/fil
     };
     return {
       host,
-      imported,
       removed,
       existing,
       markUploaded: (state: string) => {
@@ -290,9 +212,9 @@ describe("MCP media tools, schemas, answerMedia, and io.modelcontextprotocol/fil
     };
   }
 
-  it("advertises exact OpenAI and Claude schemas, tolerates loose ChatGPT fields, validates missing URLs, checks add_cards spoilers, and prunes removed media", async () => {
+  it("advertises the exact Claude schema, rejects media it does not host, checks add_cards spoilers, and prunes removed media", async () => {
     const store = memoryStore();
-    const { host, imported, removed } = makeMediaHost();
+    const { host, removed } = makeMediaHost();
     const handler = createMcpHandler(() => createMnemiaServer(store, { media: host }), { responseMode: "auto" });
     const transport = new StreamableHTTPClientTransport(new URL("http://test.local/mcp"), {
       fetch: (url, init) => handler.fetch(new Request(url, init)),
@@ -302,17 +224,6 @@ describe("MCP media tools, schemas, answerMedia, and io.modelcontextprotocol/fil
     expect(client.getProtocolEra()).toBe("modern");
 
     const { tools } = await client.listTools();
-    // Exact OpenAI 4-field schema in tools/list:
-    const chatImg = tools.find((t) => t.name === "import_chat_image")!;
-    expect(chatImg._meta).toEqual({ "openai/fileParams": ["image"] });
-    const imgSchema = (chatImg.inputSchema as any).properties.image;
-    expect(imgSchema).toMatchObject({
-      type: "object",
-      required: ["download_url", "file_id"],
-      additionalProperties: false,
-    });
-    expect(Object.keys(imgSchema.properties).sort()).toEqual(["download_url", "file_id", "file_name", "mime_type"]);
-
     // Exact literal Claude x-mcp-file schema in tools/list (no extra minLength on mimeType, no type beside const):
     const uploadImg = tools.find((t) => t.name === "upload_image")!;
     const fileSchema = (uploadImg.inputSchema as any).properties.file;
@@ -330,14 +241,6 @@ describe("MCP media tools, schemas, answerMedia, and io.modelcontextprotocol/fil
       const text = (r.content as { type: string; text: string }[])[0]!.text;
       return { isError: r.isError === true, data: r.isError ? text : JSON.parse(text) };
     };
-
-    // Runtime import_chat_image accepts null optional fields and extra keys from ChatGPT:
-    const chatRes = await call("import_chat_image", {
-      image: { download_url: "https://oai.test/temp?sig=secret", file_id: "file_1", mime_type: null, file_name: null, extra: 1 },
-      alt: "Scene",
-    });
-    expect(chatRes.isError).toBe(false);
-    expect(imported).toEqual([{ url: "https://oai.test/temp?sig=secret", source: "chatgpt_file" }]);
 
     const diagUnlabeled = await call("save_diagram", { svg: VALID_SVG, alt: "Unlabeled diagram" });
     const diagLabeled = await call("save_diagram", {
@@ -367,7 +270,8 @@ describe("MCP media tools, schemas, answerMedia, and io.modelcontextprotocol/fil
       ],
     });
     expect(missingUrlRes.isError).toBe(true);
-    expect(missingUrlRes.data).toContain("have not been uploaded yet");
+    expect(missingUrlRes.data).toContain(drop.mediaUrl);
+    expect(missingUrlRes.data).toContain("not stored in this Mnemia account");
 
     // Clean pair: unlabeled `media` + labeled `answerMedia`:
     const added = await call("add_ideas", {
@@ -417,6 +321,35 @@ describe("MCP media tools, schemas, answerMedia, and io.modelcontextprotocol/fil
     });
     expect(upd.isError).toBe(false);
     expect(removed).toEqual([diagLabeled.data.url]);
+
+    // Images on other websites are rejected by every tool that writes cards:
+    const external = [{ kind: "image", url: "https://example.org/photo.png" }];
+    const externalCard = { form: "explain", prompt: "Why does the cell need it?", answer: "As its energy", media: external };
+    const before = (await call("get_ideas", { ideaIds: [ideaId] })).data.ideas[0];
+    for (const [tool, args] of [
+      ["add_ideas", { notebookId: nb.id, provider: "claude", ideas: [{ title: "T", rubric: ["R"], cards: [externalCard] }], warningsReviewed: true }],
+      ["add_cards", { ideaId, cards: [externalCard] }],
+      ["update_idea", { ideaId, expectedUpdatedAt: before.updatedAt, cards: [{ id: before.cards[0].id, answerMedia: external }] }],
+    ] as const) {
+      const res = await call(tool, args);
+      expect(res.isError, tool).toBe(true);
+      expect(res.data, tool).toContain("https://example.org/photo.png");
+    }
+    expect((await call("get_ideas", { ideaIds: [ideaId] })).data.ideas[0]).toEqual(before);
+
+    // One the idea already had (e.g. from a shared collection) does not block correcting it:
+    await store.updateIdeas([ideaId], (found) => {
+      const idea = found.get(ideaId)!;
+      const cards = idea.cards.map((c) => ({ ...c, media: [{ kind: "image" as const, url: "https://example.org/photo.png" }] }));
+      return { save: new Map([[ideaId, { ...idea, cards }]]), result: undefined };
+    });
+    const shared = (await call("get_ideas", { ideaIds: [ideaId] })).data.ideas[0];
+    const kept = await call("update_idea", {
+      ideaId,
+      expectedUpdatedAt: shared.updatedAt,
+      cards: [{ id: before.cards[0].id, form: "recall", prompt: "Which molecule do mitochondria produce?", answer: "ATP", media: external }],
+    });
+    expect(kept.isError, String(kept.data)).toBe(false);
 
     await client.close();
     await handler.close();

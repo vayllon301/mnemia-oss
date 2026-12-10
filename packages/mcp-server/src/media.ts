@@ -33,8 +33,6 @@ export interface StoredMediaRef {
   height?: number | undefined;
   /** Visible text extracted from an SVG diagram (used to detect prompt spoilers). */
   svgText?: string | undefined;
-  attribution?: string | undefined;
-  license?: string | undefined;
 }
 
 export interface MediaUploadFileMeta {
@@ -53,17 +51,6 @@ export interface MediaUploadTarget {
   credentials: "omit" | "include";
 }
 
-export interface ReferenceImageResult {
-  title: string;
-  url: string;
-  mimeType: string;
-  width?: number | undefined;
-  height?: number | undefined;
-  attribution?: string | undefined;
-  license?: string | undefined;
-  description?: string | undefined;
-}
-
 /**
  * Optional media adapter plugged into `@mnemia/mcp-server` by a host (e.g. cloud API + R2/S3)
  * so the OSS package stays cloud-agnostic and offline-friendly by default.
@@ -71,21 +58,13 @@ export interface ReferenceImageResult {
 export interface MediaHost {
   /** Stores an already-sanitized SVG diagram and returns its permanent HTTPS URL. */
   saveSvg(input: { svg: string; svgText: string; alt?: string | undefined }): Promise<StoredMediaRef>;
-  /** Downloads an HTTPS image with SSRF checks, validates bytes/dimensions, and stores it permanently. */
-  importFromUrl(input: {
-    url: string;
-    alt?: string | undefined;
-    attribution?: string | undefined;
-    license?: string | undefined;
-    source: "url" | "chatgpt_file";
-  }): Promise<StoredMediaRef>;
   /** Looks up extracted SVG text for an owned Mnemia media URL (for prompt spoiler checks). */
   getSvgText?(url: string): Promise<string | undefined> | string | undefined;
   /**
-   * Checks Mnemia-hosted URLs attached to cards and returns any that do not exist yet
-   * (e.g. an un-uploaded drop link), preventing permanent 404s in saved ideas.
+   * Returns the URLs that are not media stored by this host for this account: images on other websites
+   * and uploads that have not arrived yet. Cards are not saved with them.
    */
-  verifyOwnedUrls?(urls: readonly string[]): Promise<string[]> | string[];
+  findUnhostedUrls?(urls: readonly string[]): Promise<string[]> | string[];
   /** Called when `update_idea` drops media URLs from an idea so unreferenced assets can be pruned. */
   onMediaRemoved?(removedUrls: readonly string[]): Promise<void> | void;
   /**
@@ -122,8 +101,6 @@ export interface MediaHost {
     mediaUrl: string;
     expiresAt: string;
   }>;
-  /** Open-license reference photo search (defaults to Wikimedia Commons when `mediaHost` is enabled). */
-  searchReferenceImages?: (query: string, limit: number) => Promise<ReferenceImageResult[]>;
 }
 
 /** Sniffs the real image MIME type from magic bytes; SVG payloads must also pass `sanitizeSvg`. */
@@ -594,97 +571,4 @@ export function sanitizeSvg(raw: string): SanitizedSvgResult {
     return { ok: false, error: `The sanitized SVG exceeds the maximum of ${MAX_SVG_BYTES} bytes.` };
   }
   return { ok: true, svg: sanitized, text: textParts.join(" ").trim(), width: rootDims.width, height: rootDims.height };
-}
-
-const WIKIMEDIA_API = "https://commons.wikimedia.org/w/api.php";
-const ALLOWED_WIKIMEDIA_MIMES = new Set(["image/jpeg", "image/png", "image/webp", "image/svg+xml"]);
-const OPEN_LICENSE_PATTERN = /\b(cc|public\s*domain|pd|cc0|gfdl|mit|apache|bsd|free\s*art|zero)\b/i;
-
-function stripHtml(raw: string | undefined): string | undefined {
-  if (!raw) return undefined;
-  const cleaned = decodeXmlEntities(raw.replace(/<[^>]+>/g, " "))
-    .replace(/\s+/g, " ")
-    .trim();
-  return cleaned ? cleaned.slice(0, 240) : undefined;
-}
-
-interface WikimediaPage {
-  title?: string;
-  index?: number;
-  imageinfo?: {
-    url?: string;
-    thumburl?: string;
-    thumbmime?: string;
-    mime?: string;
-    width?: number;
-    height?: number;
-    thumbwidth?: number;
-    thumbheight?: number;
-    extmetadata?: Record<string, { value?: string }>;
-  }[];
-}
-
-/**
- * Searches Wikimedia Commons for open-license photos and illustrations.
- * Returns verified 1280px thumbnail URLs alongside cleaned attribution and license metadata.
- */
-export async function searchWikimediaImages(
-  query: string,
-  limit = 5,
-  fetchImpl: typeof fetch = fetch,
-): Promise<ReferenceImageResult[]> {
-  const capped = Math.max(1, Math.min(10, Math.floor(limit)));
-  const url = new URL(WIKIMEDIA_API);
-  url.searchParams.set("action", "query");
-  url.searchParams.set("generator", "search");
-  url.searchParams.set("gsrsearch", query.trim());
-  url.searchParams.set("gsrnamespace", "6");
-  url.searchParams.set("gsrlimit", String(Math.min(20, capped * 3)));
-  url.searchParams.set("prop", "imageinfo");
-  url.searchParams.set("iiprop", "url|mime|size|extmetadata");
-  url.searchParams.set("iiurlwidth", "1280");
-  url.searchParams.set("format", "json");
-
-  const res = await fetchImpl(url.toString(), {
-    headers: {
-      accept: "application/json",
-      "user-agent": "Mnemia/0.7 (+https://mnemia.app)",
-    },
-    signal: AbortSignal.timeout(8000),
-  });
-  if (!res.ok) {
-    throw new Error(`Wikimedia Commons responded ${res.status}`);
-  }
-  const data = (await res.json()) as { query?: { pages?: Record<string, WikimediaPage> } };
-  const pages = Object.values(data.query?.pages ?? {}).sort((a, b) => (a.index ?? 999) - (b.index ?? 999));
-
-  const results: ReferenceImageResult[] = [];
-  for (const page of pages) {
-    if (results.length >= capped) break;
-    const info = page.imageinfo?.[0];
-    if (!info) continue;
-    const rawMime = info.mime ?? "";
-    if (!ALLOWED_WIKIMEDIA_MIMES.has(rawMime)) continue;
-    const chosenUrl = info.thumburl ?? info.url;
-    if (!chosenUrl || !chosenUrl.startsWith("https://")) continue;
-    const meta = info.extmetadata ?? {};
-    const license = stripHtml(meta.LicenseShortName?.value);
-    if (!license || !OPEN_LICENSE_PATTERN.test(license)) continue;
-    const artist = stripHtml(meta.Artist?.value) ?? stripHtml(meta.Credit?.value);
-    const attribution = artist ? `${artist} (Wikimedia Commons)` : "Wikimedia Commons";
-    const description = stripHtml(meta.ImageDescription?.value);
-    const chosenMime = info.thumburl ? (info.thumbmime ?? (rawMime === "image/svg+xml" ? "image/png" : rawMime)) : rawMime;
-    const title = (page.title ?? "").replace(/^File:/i, "").replace(/\.[^.]+$/, "");
-    results.push({
-      title: title || query.trim(),
-      url: chosenUrl,
-      mimeType: chosenMime,
-      ...(info.thumbwidth ?? info.width ? { width: info.thumbwidth ?? info.width } : {}),
-      ...(info.thumbheight ?? info.height ? { height: info.thumbheight ?? info.height } : {}),
-      attribution,
-      license,
-      ...(description ? { description } : {}),
-    });
-  }
-  return results;
 }
