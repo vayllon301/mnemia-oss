@@ -40,8 +40,11 @@ describe("anotaciones de herramientas MCP", () => {
   it("describe qué hace cada herramienta sin decirle a la IA cómo comportarse: eso va en las instrucciones", async () => {
     // El directorio de Claude rechaza descripciones con instrucciones de comportamiento o sobre otras herramientas.
     const imperative = /\b(you|your|call (it|this)|show|tell|talk|ask the person|follow|read it|never show|always|do not|don't)\b/i;
-    const offending = (await listToolsFor()).filter((t) => imperative.test(t.description ?? "")).map((t) => `${t.name}: ${t.description?.match(imperative)?.[0]}`);
+    const tools = await listToolsFor();
+    const offending = tools.filter((t) => imperative.test(t.description ?? "")).map((t) => `${t.name}: ${t.description?.match(imperative)?.[0]}`);
     expect(offending).toEqual([]);
+    const mentions = tools.flatMap((t) => tools.filter((o) => o.name !== t.name && (t.description ?? "").includes(o.name)).map((o) => `${t.name} → ${o.name}`));
+    expect(mentions).toEqual([]);
   });
 
   it("expone anotaciones completas y coherentes en cada herramienta", async () => {

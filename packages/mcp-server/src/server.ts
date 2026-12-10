@@ -1160,7 +1160,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     "update_idea",
     {
       title: "Correct an idea",
-      description: "Corrects an existing idea, for a change the person approved: its title, rubric, explanation, topics or cards. Whatever is not passed stays as it is, and the idea keeps its progress and its links. `expectedUpdatedAt` is the version that was read: if the idea changed since then, nothing is saved. `cards` replaces the whole list: a card with only its `id` stays as it is; one with its `id` and text is kept with that text, which replaces it entirely (including its `answer`); cards without an `id` are created and missing ones are retired. It checks the result just like add_ideas: if it returns warnings, it has saved nothing.",
+      description: "Corrects an existing idea, for a change the person approved: its title, rubric, explanation, topics or cards. Whatever is not passed stays as it is, and the idea keeps its progress and its links. `expectedUpdatedAt` is the version that was read: if the idea changed since then, nothing is saved. `cards` replaces the whole list: a card with only its `id` stays as it is; one with its `id` and text is kept with that text, which replaces it entirely (including its `answer`); cards without an `id` are created and missing ones are retired. It checks the result the same way new ideas are checked: if it returns warnings, it has saved nothing.",
       inputSchema: {
         ideaId: Id,
         title: z.string().min(1).optional(),
