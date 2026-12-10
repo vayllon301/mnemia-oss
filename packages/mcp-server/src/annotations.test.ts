@@ -19,6 +19,24 @@ async function listToolsFor(opts: Parameters<typeof createMnemiaServer>[1] = {})
 }
 
 describe("anotaciones de herramientas MCP", () => {
+  it("da un tipo a cada parámetro: el directorio de Claude rechaza los que no lo tienen", async () => {
+    const untyped: string[] = [];
+    const walk = (schema: unknown, path: string) => {
+      if (!schema || typeof schema !== "object") return;
+      const s = schema as Record<string, unknown>;
+      for (const [key, value] of Object.entries((s.properties ?? {}) as Record<string, Record<string, unknown>>)) {
+        // `not: {}` es un campo prohibido en esa variante: no necesita tipo.
+        if (!["type", "anyOf", "oneOf", "enum", "const", "$ref", "not"].some((k) => k in value)) untyped.push(`${path}.${key}`);
+        walk(value, `${path}.${key}`);
+      }
+      if (s.items) walk(s.items, `${path}[]`);
+      if (s.additionalProperties) walk(s.additionalProperties, `${path}{}`);
+      for (const k of ["anyOf", "oneOf", "allOf"]) for (const sub of (s[k] ?? []) as unknown[]) walk(sub, path);
+    };
+    for (const tool of await listToolsFor()) walk(tool.inputSchema, tool.name);
+    expect(untyped).toEqual([]);
+  });
+
   it("expone anotaciones completas y coherentes en cada herramienta", async () => {
     const tools = await listToolsFor();
     expect(tools).toHaveLength(18);

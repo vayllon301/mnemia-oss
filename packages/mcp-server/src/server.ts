@@ -293,7 +293,9 @@ const FailuresRecord = z
       Object.defineProperty(out, k, { value: v, enumerable: true, writable: true, configurable: true });
     }
     return out;
-  });
+  })
+  // Sin esto, `z.unknown()` sale en el esquema JSON sin tipo y el directorio de Claude lo rechaza.
+  .meta({ type: "object", additionalProperties: { type: "integer", minimum: 0 } });
 
 const QueueInput = z.object({
   pending: z.array(Id).max(MAX_INPUT_ENTRIES),
@@ -335,7 +337,8 @@ const ExpectedUpdatedAtMap = z
       Object.defineProperty(out, k, { value: v, enumerable: true, writable: true, configurable: true });
     }
     return out;
-  });
+  })
+  .meta({ type: "object", additionalProperties: { anyOf: [{ type: "string", format: "date-time" }, { type: "null" }] } });
 
 function missingExpectedVersions(
   ideaIds: readonly string[],
