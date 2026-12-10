@@ -140,20 +140,35 @@ accept (accept_ideas) or archive (archive_ideas), and their first review is from
 Then link them with link_ideas only when one is needed to understand another ("prerequisite") or when two are easily
 confused ("contrast"); use "related" sparingly. A pair is either contrast or related, not both.`;
 
-/** Lo que la IA lee al conectarse, antes de ver ninguna herramienta. */
+/**
+ * Lo que la IA lee al conectarse, antes de ver ninguna herramienta. El directorio de Claude pide que las
+ * descripciones de las herramientas digan solo qué hacen y cuándo usarlas: cómo comportarse va aquí.
+ */
 export const SERVER_INSTRUCTIONS = `Mnemia stores the ideas a person wants to remember and asks about them with spaced repetition.
+The person decides what is saved and how each review went.
 - Language: these instructions and the tools are in English, but that does not set the language you use. Always talk
   to the person in their own language. Write ideas and cards in the language of the notebook (its "language" in
   list_notebooks or, if the ideas it already has are in another language, the language of those ideas) and, for a new notebook, in the
-  language of the conversation.
+  language of the conversation. Ask each review question in the language of its card.
+- Notebooks and ideas are referred to by id: start with list_notebooks.
 - Propose ideas: when the person asks for it, or at the end of a conversation in which they learned something, offer
-  to save what is worth keeping. Follow the guide in add_ideas: few ideas, one thing per idea and every card with
-  its answer. Always show them the proposal before saving it; nothing becomes active until they accept it.
-- Improve existing ideas: read them in full with get_ideas and correct them with update_idea, following the same
-  guide. Show the person the change before saving it. The idea keeps its progress.
-- Review: get_review_session and record_review. Show only the question, wait for their answer and then show the
-  correct one. The person decides the grade.
-- Notebooks and ideas are referred to by id: start with list_notebooks.`;
+  to save what is worth keeping. Few and good (3 to 10 per conversation is normal): what they did not know, found hard
+  or want to remember; leave out trivial things and facts people look up, and say what you left out. One thing per
+  idea: instead of a "list the N" card, make one idea per item worth remembering and link them. Check list_ideas to
+  avoid duplicates. Put first a "recall" card that asks for the idea in the title; add other forms only if they add
+  something. Nothing in "media" may give the answer away. The extract_ideas prompt has the full guide.
+- Always show the proposal before saving it with add_ideas; nothing becomes active until the person accepts it. If
+  add_ideas returns warnings, it saved nothing: fix them and call it again. Use one conversationTitle per conversation.
+- Inbox: accept (accept_ideas) or archive (archive_ideas) only the ideas the person chose, passing in
+  \`expectedUpdatedAt\` the \`updatedAt\` each had in list_inbox. Show any idea returned in \`stale\` again first.
+- Improve ideas: read them with get_ideas, keep their language, show how it was and how it will be, and call
+  update_idea only once the person approves, with the version read in \`expectedUpdatedAt\`. The idea keeps its progress.
+- Archive, restore or unlink only when the person asks for it or confirms it. Link ideas only when one is needed to
+  understand another ("prerequisite") or two are easily confused ("contrast"); use "related" sparingly.
+- Review: get_review_session and record_review. Show only the question (and \`card.media\`) and wait for their answer
+  before showing the correct one (and \`card.answerMedia\`, never before). Never use get_ideas during a review. The
+  person decides the grade; record it with the session \`queue\` and follow its \`feedback\`. Light pace: a mental
+  answer and a few minutes. Deep pace: vary the form and ask for a written answer. If nothing is due, say why.`;
 
 export interface MnemiaServerOptions {
   /** Reloj inyectable para pruebas. */
@@ -681,9 +696,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     "create_notebook",
     {
       title: "Create notebook",
-      description:
-        "Creates a notebook: the container for the person's ideas. It can cover several topics. " +
-        "Write its title and description in the language the person is learning in, and pass that language in `language`.",
+      description: "Creates a notebook, the container for a person's ideas, which can cover several topics. `language` is the language its ideas are written in, and its title and description are written in that language.",
       inputSchema: {
         title: Notebook.shape.title,
         description: z.string().optional(),
@@ -750,8 +763,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     "list_ideas",
     {
       title: "List ideas",
-      description:
-        "Lists the saved ideas (without the questions), to avoid duplicates and to link them. It can be filtered by notebook, topic and status.",
+      description: "Lists saved ideas without their questions, filtered by notebook, topic and status. Useful to find duplicates and ideas to link.",
       inputSchema: { notebookId: Id.optional(), topic: Topic.optional(), status: IdeaStatus.optional() },
       annotations: {
         title: "List ideas",
@@ -787,10 +799,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     "get_ideas",
     {
       title: "View full ideas",
-      description:
-        "Returns full ideas by id (list_ideas gives the ids): rubric, explanation, cards with their id and answer, links, " +
-        "status and version (`updatedAt`, or `null` if it has not been edited yet). Use it to check them and correct them " +
-        "with update_idea. Do not use it for reviews: it shows the answers.",
+      description: "Returns full ideas by id: rubric, explanation, cards with their id and answer, links, status and version (`updatedAt`, or `null` if it has not been edited yet). It includes the answers, so it is for checking and correcting ideas, not for reviewing them.",
       inputSchema: { ideaIds: z.array(Id).min(1).max(50) },
       annotations: {
         title: "View full ideas",
@@ -829,7 +838,8 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     "add_ideas",
     {
       title: "Add ideas",
-      description: `Saves ideas in the inbox of a notebook, each with its cards. ${EXTRACT_IDEAS_GUIDE}`,
+      description: `Saves proposed ideas, each with its cards, in the inbox of a notebook, for a proposal the person has seen and agreed to. They become active only when accepted, and their first review is from the next day on. It checks the proposal: if it returns warnings, it has saved nothing. ` +
+        "An idea is one statement; its cards ask about it in different forms, and each card's question makes sense on its own and has a single correct answer.",
       inputSchema: {
         notebookId: Id,
         provider: SourceProvider.default("manual").describe("AI the ideas are created from"),
@@ -842,12 +852,25 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         ideas: z
           .array(
             z.object({
-              title: z.string().min(1),
-              rubric: z.array(z.string().min(1)).min(1).max(MAX_RUBRIC_POINTS),
-              explanation: z.string().optional(),
-              topics: z.array(Topic).max(MAX_TOPICS).default([]),
-              excerpt: z.string().max(4000).optional(),
-              cards: z.array(CardInput).min(1).max(MAX_CARDS_PER_IDEA),
+              title: z
+                .string()
+                .min(1)
+                .describe('The idea as one complete statement ("X does Y because Z"), not a label ("Types of X")'),
+              rubric: z
+                .array(z.string().min(1))
+                .min(1)
+                .max(MAX_RUBRIC_POINTS)
+                .describe("1 to 3 points a correct answer must have; more means it is several ideas"),
+              explanation: z.string().optional().describe("The reason behind the idea, with a concrete example, in a few sentences"),
+              topics: z.array(Topic).max(MAX_TOPICS).default([]).describe("1 to 3 topics, used to interleave reviews"),
+              excerpt: z.string().max(4000).optional().describe("The sentence of the conversation the idea comes from, as it was written"),
+              cards: z
+                .array(CardInput)
+                .min(1)
+                .max(MAX_CARDS_PER_IDEA)
+                .describe(
+                  'Ways of asking about the idea, the first in the "recall" form. Each question makes sense without the conversation, has a single correct answer and does not give it away',
+                ),
             }),
           )
           .min(1)
@@ -907,8 +930,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     "list_inbox",
     {
       title: "View inbox",
-      description:
-        "Shows the ideas waiting in the inbox in order of arrival, with their rubric, cards and version (`updatedAt`, or `null` if it has not been edited yet), so that the person decides which to accept (accept_ideas) and which to archive (archive_ideas). Pass those versions in `expectedUpdatedAt` when accepting or archiving, so that a proposal changed in another session is not activated or archived unseen.",
+      description: "Lists the proposed ideas waiting in the inbox, in order of arrival, with their rubric, cards and version (`updatedAt`, or `null` if it has not been edited yet).",
       inputSchema: { notebookId: Id.optional() },
       annotations: {
         title: "View inbox",
@@ -945,8 +967,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     "accept_ideas",
     {
       title: "Accept ideas from the inbox",
-      description:
-        "Accepts ideas from the inbox so that they become active and enter future review sessions. Call it only after the person has seen and approved them. Pass `expectedUpdatedAt` with a map from each id in `ideaIds` to the `updatedAt` seen in `list_inbox` (`null` if it had none): if one changed in another session, it is not accepted and comes back in `stale`, to be shown again before accepting it.",
+      description: "Accepts inbox ideas the person approved, so that they become active and enter future review sessions. With `expectedUpdatedAt` (a map from each id in `ideaIds` to the `updatedAt` listed in the inbox, or `null`), an idea that changed in another session since then is not accepted and comes back in `stale`.",
       inputSchema: {
         ideaIds: z.array(Id).min(1).max(100),
         expectedUpdatedAt: ExpectedUpdatedAtMap.optional().describe(
@@ -979,8 +1000,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     "archive_ideas",
     {
       title: "Archive ideas",
-      description:
-        "Archives ideas (from the inbox or active) so that they do not enter sessions. They keep their history if they already had reviews. Call it only after the person has asked for it or confirmed it. When archiving proposals seen in `list_inbox`, pass `expectedUpdatedAt` (with the `updatedAt` seen, or `null` if it had none) and `expectedStatus: \"inbox\"`: if the content of one changed or it already left the inbox in another session, it is not archived and comes back in `stale`.",
+      description: "Archives ideas the person asked to archive or confirmed, from the inbox or active, so that they stay out of review sessions. Ideas that already had reviews keep their history. With `expectedUpdatedAt` (the `updatedAt` seen, or `null`) and `expectedStatus: \"inbox\"`, an idea whose content changed or that already left the inbox in another session is not archived and comes back in `stale`.",
       inputSchema: {
         ideaIds: z.array(Id).min(1).max(100),
         expectedUpdatedAt: ExpectedUpdatedAtMap.optional().describe(
@@ -1016,8 +1036,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     "restore_ideas",
     {
       title: "Restore archived ideas",
-      description:
-        "Restores archived ideas, returning each one to the status it was archived from (`active` if it had already been accepted, `inbox` if it was archived from the inbox). Returns `restored` and `status`, which says where each idea went back to. Call it only after the person has asked for it or confirmed it.",
+      description: "Restores archived ideas the person asked to restore or confirmed, returning each one to the status it was archived from (`active` if it had been accepted, `inbox` if it was archived from the inbox). Returns `restored` and `status`, which says where each idea went back to.",
       inputSchema: { ideaIds: z.array(Id).min(1).max(100) },
       annotations: {
         title: "Restore archived ideas",
@@ -1091,10 +1110,8 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     "add_cards",
     {
       title: "Add cards to an idea",
-      description:
-        `Adds more ways of asking about an existing idea (at most ${MAX_CARDS_PER_IDEA} cards per idea in total). It does not change its progress: what is scheduled is still the idea. ` +
-        'Each question makes sense on its own and has a single correct answer; "recall" and "apply" carry their `answer`. ' +
-        'Never put images that reveal the answer in `media`: use `answerMedia` for post-reveal visuals. Write the cards in the language of the idea.',
+      description: `Adds cards, new ways of asking about an existing idea (at most ${MAX_CARDS_PER_IDEA} cards per idea in total). Its progress does not change: what is scheduled is the idea. ` +
+        '"recall" and "apply" cards carry their `answer`. `media` is shown with the question and `answerMedia` only after the person answers.',
       inputSchema: {
         ideaId: Id,
         cards: z.array(CardInput).min(1).max(MAX_CARDS_PER_IDEA),
@@ -1143,16 +1160,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     "update_idea",
     {
       title: "Correct an idea",
-      description:
-        "Corrects an existing idea: its title, rubric, explanation, topics or cards. Whatever you do not pass stays as it " +
-        "is, and the idea keeps its progress and its links. Read it first with get_ideas, follow the guide in add_ideas, " +
-        "keep the language the idea is written in unless the person asks to change it, show the person how it was and how " +
-        "it will be, and call this only once they approve it. Always pass the version you read in `expectedUpdatedAt`: if " +
-        "the idea changed in the meantime, nothing is saved; read it again and show the change again. `cards` replaces the " +
-        "whole list: a card with only its `id` stays as it is; one with its `id` and text is kept with that text (which " +
-        "replaces it entirely: repeat its `answer` if it had one and you want to keep it); cards without an `id` are created " +
-        "and missing ones are retired. If an idea combines several things, leave just one in it and propose the others with " +
-        "add_ideas. It checks the result just like add_ideas: if it returns warnings, it has saved nothing.",
+      description: "Corrects an existing idea, for a change the person approved: its title, rubric, explanation, topics or cards. Whatever is not passed stays as it is, and the idea keeps its progress and its links. `expectedUpdatedAt` is the version that was read: if the idea changed since then, nothing is saved. `cards` replaces the whole list: a card with only its `id` stays as it is; one with its `id` and text is kept with that text, which replaces it entirely (including its `answer`); cards without an `id` are created and missing ones are retired. It checks the result just like add_ideas: if it returns warnings, it has saved nothing.",
       inputSchema: {
         ideaId: Id,
         title: z.string().min(1).optional(),
@@ -1365,10 +1373,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     "unlink_ideas",
     {
       title: "Remove links between ideas",
-      description:
-        "Removes links between ideas, with the same `from`, `to` and `type` they were created with in link_ideas (get_ideas " +
-        'or list_ideas give them). "contrast" and "related" are removed from both ideas. Call it only after the person has ' +
-        "asked for it or confirmed it.",
+      description: "Removes links between ideas that the person asked to remove or confirmed, identified by the `from`, `to` and `type` they were created with. \"contrast\" and \"related\" links are removed from both ideas.",
       inputSchema: {
         links: z
           .array(
@@ -1422,23 +1427,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     "get_review_session",
     {
       title: "Review session",
-      description:
-        "Returns the active ideas that are due now, ordered by probability of recall and interleaved by topic, " +
-        "each with its card, the initial session queue (`queue`) and (in `light` pace) an optional bridge card (`bridge`) " +
-        "kept out of `items` and `queue`, only for ideas settled in recall that became due after the account's last review " +
-        "(if the person accepts it, call record_review with `pace: \"deep\"`, `bridge: true` and no `queue`: it is a single review and the session " +
-        "ends once it is saved, also with `again`; if they review other ideas and skip it, " +
-        "it stays due, is not kept as a bridge again and will move to `items` in the `recall` form when its turn comes by probability of recall). " +
-        "Show only the question (and `card.media`, if any), let the person answer (and, if you like, state their confidence from 0 to 1) before " +
-        "showing the answer (and `card.answerMedia`, if any — NEVER show `card.answerMedia` before they answer), and then call record_review with ideaId, card.id, pace and the queue (`queue`). " +
-        "Talk to the person in their own language, and ask each question in the language of its card. " +
-        "The queue is reconciled at every step with the ideas that are still active: if one was archived or deleted mid-session, it leaves on its own and the response says which one and why. " +
-        "Follow the `feedback` from record_review (repeat what was missed, show the explanation or ask for the reason). " +
-        "`light` pace: recall, a mental answer and a few minutes (limit: the lower of `limit` and `sessionSize` in the settings). " +
-        "`deep` pace: the form of the question changes and you ask for a written answer (50 ideas by default, 100 at most); " +
-        "you can create a new question about the idea yourself and compare the answer with its rubric. " +
-        "If nothing is due, `items` is empty and `empty` says why: active ideas waiting for their date (`scheduled`), " +
-        "when the first one is due (`nextDue`) and ideas in the inbox not accepted yet (`inbox`). Tell the person.",
+      description: "Starts a review session: returns the active ideas that are due now, ordered by probability of recall and interleaved by topic, each with one card, and the session queue (`queue`). `card.media` goes with the question; `card.answer` and `card.answerMedia` reveal the answer. `light` pace is a short session of recall with a mental answer (up to the lower of `limit` and `sessionSize` in the settings), and it may include an optional bridge card (`bridge`), kept out of `items` and `queue`, for an idea settled in recall that became due after the account's last review: it is recorded with `bridge: true`, `pace: \"deep\"` and no `queue`, as a single review that ends the session, also with `again`. A bridge card that is skipped stays due, is not offered as a bridge again and moves to `items` in the `recall` form when its turn comes. `deep` pace changes the form of the question and expects a written answer (50 ideas by default, 100 at most). The queue is reconciled at every step with the ideas that are still active: one archived or deleted mid-session leaves it, and the response says which one and why. If nothing is due, `items` is empty and `empty` says why: active ideas waiting for their date (`scheduled`), when the first one is due (`nextDue`) and ideas in the inbox not accepted yet (`inbox`).",
       inputSchema: {
         notebookId: Id.optional(),
         limit: z.number().int().min(1).max(100).optional(),
@@ -1497,18 +1486,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     "record_review",
     {
       title: "Record review",
-      description:
-        "Records how the person did with an active idea and reschedules it with FSRS. The person decides the grade. " +
-        "An idea that is in the inbox, archived or deleted does not accept reviews. " +
-        "Takes an optional `reviewId` for retries: it must be an identifier unique to each review (for example a UUID), never a counter such as r1 or r2. " +
-        "Repeating the same review (same `reviewId`, same idea, same card or form and same grade) saves nothing and returns `duplicate: true` with the original `reviewedAt`; " +
-        "the `feedback` in that response is computed from the state of the idea at that moment and the `bridge` passed in the call. " +
-        "If the `reviewId` was already used for a different review, it fails and you have to use a new one. An earlier failure (for example, an idea in the inbox, archived or too early) does not stay blocked if its status changes later or its date arrives. " +
-        "If you pass `queue`, it is first reconciled with the ideas that are still active (removing those archived, deleted or returned to the inbox and reporting them in `removedFromQueue`), its head must match `ideaId`, and the updated queue and the next idea are returned. " +
-        "When the answer is to the bridge card offered at the end of a light session, pass `bridge: true` (and `pace: \"deep\"` or no `pace`, never `pace: \"light\"`, and no `queue`): it is a single review, `repeatInSession` is always `false` and the session ends (`sessionFinished: true`), also with `again`. " +
-        "Returns `feedback` to guide what comes next: if `showExplanation` is true, show the explanation; if `repeatInSession` " +
-        "is true, ask about the idea again later in this session (with about 3 ideas in between) until they get it right; if `askWhy` " +
-        "is true, ask the person to explain the reason.",
+      description: "Records the grade the person gave for an active idea and reschedules it with FSRS. An idea that is in the inbox, archived or deleted does not accept reviews. Takes an optional `reviewId` for retries: an identifier unique to each review (for example a UUID), never a counter such as r1 or r2. Repeating the same review (same `reviewId`, same idea, same card or form and same grade) saves nothing and returns `duplicate: true` with the original `reviewedAt`; the `feedback` in that response is computed from the state of the idea at that moment and the `bridge` passed in the call. A `reviewId` already used for a different review fails. An earlier failure (for example, an idea in the inbox, archived or too early) does not stay blocked if its status changes later or its date arrives. With `queue`, the queue is first reconciled with the ideas that are still active (those archived, deleted or returned to the inbox are removed and reported in `removedFromQueue`), its head must match `ideaId`, and the updated queue and the next idea are returned. For the bridge card offered at the end of a light session, `bridge: true` goes with `pace: \"deep\"` or no `pace` (never `pace: \"light\"`) and no `queue`: it is a single review, `repeatInSession` is `false` and the session ends (`sessionFinished: true`), also with `again`. Returns `feedback` about what comes next: `showExplanation` (the explanation is worth showing), `repeatInSession` (the idea comes back later in this session, with about 3 ideas in between, until it is right) and `askWhy` (asking the person for the reason helps).",
       inputSchema: {
         reviewId: Id.optional().describe("Id unique to each review (for example a UUID, never a counter such as r1/r2) for idempotent retries"),
         ideaId: Id,
@@ -1737,10 +1715,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       "save_diagram",
       {
         title: "Save SVG diagram",
-        description:
-          "Validates, sanitizes and hosts an SVG diagram (up to 32 KiB) and returns a permanent HTTPS URL for `media` or `answerMedia` on a card. " +
-          "The SVG must have a numeric `viewBox`, transparent background and clean strokes legible on a dark background (#8FD1C7, #FFB38A, #F3EBDD, #FFE08A). " +
-          "Scripts, event handlers, styles and external links are rejected. For question diagrams (`media`), omit labels that give away the answer and create a second labeled SVG for `answerMedia`.",
+        description: "Validates, sanitizes and hosts an SVG diagram (up to 32 KiB) and returns a permanent HTTPS URL for `media` or `answerMedia` on a card. The SVG needs a numeric `viewBox`. Cards are shown on a dark background, so a transparent background and clean strokes in #8FD1C7, #FFB38A, #F3EBDD or #FFE08A stay legible. Scripts, event handlers, styles and external links are rejected.",
         inputSchema: {
           svg: z.string().min(1).describe('Complete SVG markup starting with <svg viewBox="...">'),
           alt: z.string().trim().max(400).optional().describe("Short accessible description of the diagram"),
@@ -1776,10 +1751,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         "create_image_upload_link",
         {
           title: "Create image upload link",
-          description:
-            "Creates a short-lived single-use link where the person can paste or drop an image from the chat or their device " +
-            "(a photo, or an image generated or attached in the chat). " +
-            "Returns `uploadUrl` (share it with the person to upload the image) and `mediaUrl` (the permanent URL to use in `media` or `answerMedia` once they confirm the upload).",
+          description: "Creates a short-lived, single-use page where the person can paste or drop an image from the chat or their device (a photo, or an image generated or attached in the chat). Returns `uploadUrl`, the page for the person, and `mediaUrl`, the permanent URL the image has for `media` or `answerMedia` once it is uploaded.",
           inputSchema: {
             alt: z.string().trim().max(400).optional().describe("Intended accessible alt text for the image"),
             side: z.enum(["prompt", "answer"]).optional().describe('Which side of the card the image is for ("prompt" or "answer")'),

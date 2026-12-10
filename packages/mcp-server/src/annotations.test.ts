@@ -37,6 +37,13 @@ describe("anotaciones de herramientas MCP", () => {
     expect(untyped).toEqual([]);
   });
 
+  it("describe qué hace cada herramienta sin decirle a la IA cómo comportarse: eso va en las instrucciones", async () => {
+    // El directorio de Claude rechaza descripciones con instrucciones de comportamiento o sobre otras herramientas.
+    const imperative = /\b(you|your|call (it|this)|show|tell|talk|ask the person|follow|read it|never show|always|do not|don't)\b/i;
+    const offending = (await listToolsFor()).filter((t) => imperative.test(t.description ?? "")).map((t) => `${t.name}: ${t.description?.match(imperative)?.[0]}`);
+    expect(offending).toEqual([]);
+  });
+
   it("expone anotaciones completas y coherentes en cada herramienta", async () => {
     const tools = await listToolsFor();
     expect(tools).toHaveLength(18);

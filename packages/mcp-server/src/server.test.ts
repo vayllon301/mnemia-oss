@@ -127,7 +127,7 @@ describe("servidor MCP", () => {
       "update_settings",
     ]);
     const byName = new Map(tools.map((t) => [t.name, t]));
-    expect(byName.get("archive_ideas")?.description).toMatch(/only after the person has asked for it or confirmed it/i);
+    expect(byName.get("archive_ideas")?.description).toMatch(/the person asked to archive or confirmed/i);
     // El detalle de las anotaciones de todas las herramientas está en annotations.test.ts.
     expect(byName.get("get_settings")).toMatchObject({
       title: expect.any(String),
