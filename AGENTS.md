@@ -46,7 +46,11 @@ una, y el planificador decide cuándo repasarlas.
 - La documentación pública (README, LICENSING, CONTRIBUTING, CLA) va en inglés;
   `README.es.md` es la versión en español del README de la raíz y se actualiza
   con él.
-- Los tres paquetes comparten versión, que es también `SERVER_VERSION`. Los
+- Los tres paquetes comparten versión, que es también `SERVER_VERSION` (lo
+  comprueba una prueba del servidor). Solo sube en el commit de la versión. Antes
+  de la 1.0, la menor sube si algo cambia de forma incompatible o se añade algo, y
+  el parche si solo se arregla algo. `FORMAT_VERSION` sube solo si un lector
+  anterior ya no puede leer el archivo. Los
   ejemplos de sus README se ejecutan en la CI (`pnpm pack:all && pnpm smoke`).
 
 ## Comandos

@@ -17,6 +17,8 @@ Thanks for helping. Issues and pull requests are welcome in English or Spanish.
 ## Releases
 
 The three packages share one version, which is also `SERVER_VERSION` in
-`packages/mcp-server/src/server.ts`. Pushing the tag `v<version>` to this
+`packages/mcp-server/src/server.ts`. It changes only in the release commit:
+before 1.0, the minor number goes up for new or incompatible changes and the patch
+number for fixes only. Pushing the tag `v<version>` to this
 repository runs `.github/workflows/release.yml`, which tests the packages and
 publishes them to npm.

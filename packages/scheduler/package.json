@@ -1,6 +1,6 @@
 {
   "name": "@mnemia/scheduler",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "FSRS spaced-repetition scheduling per idea, with session planning, topic interleaving, in-session relearning, retention and calibration",
   "keywords": [
     "spaced-repetition",

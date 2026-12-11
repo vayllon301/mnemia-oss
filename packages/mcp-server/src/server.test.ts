@@ -105,6 +105,11 @@ describe("servidor MCP", () => {
     const { client } = await connect();
     const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
     expect(SERVER_VERSION).toBe(manifest.version);
+    // Los tres paquetes comparten versión.
+    for (const pkg of ["format", "scheduler"]) {
+      const other = JSON.parse(readFileSync(new URL(`../../${pkg}/package.json`, import.meta.url), "utf8"));
+      expect(other.version, `@mnemia/${pkg}`).toBe(SERVER_VERSION);
+    }
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual([
       "accept_ideas",

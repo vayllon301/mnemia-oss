@@ -1,6 +1,6 @@
 {
   "name": "@mnemia/format",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Open format for spaced-repetition ideas: Zod schemas for notebooks, ideas, cards, reviews and portable collections",
   "keywords": [
     "spaced-repetition",

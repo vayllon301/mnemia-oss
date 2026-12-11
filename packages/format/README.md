@@ -50,7 +50,9 @@ another language. Files written by Mnemia always carry it. Validation messages a
 English.
 
 A collection file carries `format: "mnemia.collection"` and a `version`
-(`FORMAT_VERSION`). Files with a different version are rejected.
+(`FORMAT_VERSION`). Files with a different version are rejected. The version only goes
+up when an older reader could no longer read the file (adding an optional field does
+not change it), and readers keep accepting every version from 2 onward.
 
 ## License
 
