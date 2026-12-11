@@ -72,7 +72,7 @@ describe("anotaciones de herramientas MCP", () => {
     }
 
     // Cambian datos, pero repetirlas deja lo mismo y ninguna quita ni sustituye nada.
-    for (const idempotent of ["link_ideas", "accept_ideas", "restore_ideas"]) {
+    for (const idempotent of ["accept_ideas", "restore_ideas"]) {
       expect(byName.get(idempotent), idempotent).toMatchObject({
         readOnlyHint: false,
         destructiveHint: false,
@@ -81,8 +81,8 @@ describe("anotaciones de herramientas MCP", () => {
       });
     }
 
-    // Quitan ideas de los repasos o sustituyen ajustes: aunque se pueda deshacer, el cliente debe pedir confirmación.
-    for (const reversible of ["archive_ideas", "update_settings"]) {
+    // Quitan ideas de los repasos o sustituyen ajustes o enlaces: aunque se pueda deshacer, el cliente debe pedir confirmación.
+    for (const reversible of ["archive_ideas", "update_settings", "link_ideas"]) {
       expect(byName.get(reversible), reversible).toMatchObject({ readOnlyHint: false, destructiveHint: true, idempotentHint: true });
     }
 

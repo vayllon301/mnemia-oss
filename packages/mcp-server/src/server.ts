@@ -1366,7 +1366,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       annotations: {
         title: "Link ideas",
         readOnlyHint: false,
-        destructiveHint: false,
+        destructiveHint: true,
         idempotentHint: true,
         openWorldHint: false,
       },
