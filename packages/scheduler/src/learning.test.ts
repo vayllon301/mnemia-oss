@@ -44,11 +44,11 @@ const idea = (id: string, topic = "t"): Idea => ({
 });
 
 describe("ritmo ligero", () => {
-  it("despliega la explicación tras Otra vez o Difícil y pide el porqué al segundo fallo", () => {
-    expect(lightFeedback("good")).toEqual({ showExplanation: false, repeatInSession: false, askWhy: false });
-    expect(lightFeedback("easy").showExplanation).toBe(false);
-    expect(lightFeedback("hard")).toEqual({ showExplanation: true, repeatInSession: false, askWhy: false });
-    expect(lightFeedback("again")).toEqual({ showExplanation: true, repeatInSession: true, askWhy: false });
+  it("repite la idea tras Otra vez y pide el porqué al segundo fallo", () => {
+    expect(lightFeedback("good")).toEqual({ repeatInSession: false, askWhy: false });
+    expect(lightFeedback("easy")).toEqual({ repeatInSession: false, askWhy: false });
+    expect(lightFeedback("hard")).toEqual({ repeatInSession: false, askWhy: false });
+    expect(lightFeedback("again")).toEqual({ repeatInSession: true, askWhy: false });
     expect(lightFeedback("again", 2).askWhy).toBe(true);
     // Los fallos anteriores no piden el porqué si esta vez se acierta.
     expect(lightFeedback("good", 3).askWhy).toBe(false);
@@ -64,7 +64,7 @@ describe("cola de sesión con reaprendizaje", () => {
     expect(start).toEqual({ pending: ["a", "b", "c", "d", "e"], failures: {}, completed: [], answered: 0 });
     for (const id of ["b", "c", "d"]) q = answerCurrent(q, id, "good").queue;
     const second = answerCurrent(q, "a", "again");
-    expect(second.feedback).toEqual({ showExplanation: true, repeatInSession: true, askWhy: true });
+    expect(second.feedback).toEqual({ repeatInSession: true, askWhy: true });
     q = second.queue;
     // Si quedan menos de tres, vuelve al final.
     expect(q.pending).toEqual(["e", "a"]);

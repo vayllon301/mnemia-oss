@@ -20,7 +20,6 @@ const APPLY = {
 const old = {
   title: "Tipos de riesgos de un procesador segmentado",
   rubric: ["Estructurales", "De datos", "De control", "Se resuelven con burbujas", "O con anticipación"],
-  explanation: "Hay tres tipos de riesgo.",
   topics: ["segmentación"],
   cards: [
     { form: "recall", prompt: "Enumera y define los tres tipos de riesgo.", answer: "Estructural, de datos y de control." },
@@ -29,7 +28,7 @@ const old = {
 };
 
 type Card = { id: string; form: string; prompt: string; answer?: string };
-type Whole = { id: string; title: string; rubric: string[]; explanation?: string; topics: string[]; cards: Card[]; links: unknown[]; status: string; updatedAt: string | null };
+type Whole = { id: string; title: string; rubric: string[]; topics: string[]; cards: Card[]; links: unknown[]; status: string; updatedAt: string | null };
 
 async function connect() {
   let clock = new Date("2026-12-07T09:00:00.000Z").getTime();
@@ -66,7 +65,6 @@ describe("get_ideas", () => {
       id,
       title: old.title,
       rubric: old.rubric,
-      explanation: old.explanation,
       topics: old.topics,
       links: [],
       status: "inbox",
@@ -112,7 +110,6 @@ describe("update_idea", () => {
       ideaId: id,
       title: TITLE,
       rubric: ["Depende de un resultado anterior", "Que todavía no está escrito"],
-      explanation: "Si sub lee x1 antes de que add lo escriba, usa un valor viejo.",
       topics: ["Riesgos"],
       cards: [{ id: recall.id, ...RECALL }, APPLY],
       expectedUpdatedAt: before.updatedAt,
@@ -125,7 +122,6 @@ describe("update_idea", () => {
     expect(after).toMatchObject({
       title: TITLE,
       rubric: ["Depende de un resultado anterior", "Que todavía no está escrito"],
-      explanation: "Si sub lee x1 antes de que add lo escriba, usa un valor viejo.",
       topics: ["riesgos"],
       links: [{ type: "prerequisite", ideaId: other }],
       status: "active",
@@ -141,18 +137,14 @@ describe("update_idea", () => {
     expect(stored.retiredCards![explain.id]!.form).toBe("explain");
   });
 
-  it("lo que no se pasa se queda como está, y null quita la explicación", async () => {
+  it("lo que no se pasa se queda como está", async () => {
     const { tool, add, whole } = await connect();
     const [id] = await add(old);
     const before = await whole(id!);
     expect((await tool("update_idea", { ideaId: id, topics: ["riesgos"] })).isError).toBe(false);
     const after = await whole(id!);
-    expect(after).toMatchObject({ title: old.title, rubric: old.rubric, explanation: old.explanation, topics: ["riesgos"] });
+    expect(after).toMatchObject({ title: old.title, rubric: old.rubric, topics: ["riesgos"] });
     expect(after.cards).toEqual(before.cards);
-    expect((await tool("update_idea", { ideaId: id, explanation: null })).isError).toBe(false);
-    expect((await whole(id!)).explanation).toBeUndefined();
-    expect((await tool("update_idea", { ideaId: id, explanation: "  " })).isError).toBe(false);
-    expect((await whole(id!)).explanation).toBeUndefined();
   });
 
   it("revisa cómo queda la idea: con avisos no guarda nada, y guarda al reintentar con los avisos revisados", async () => {

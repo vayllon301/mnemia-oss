@@ -83,7 +83,7 @@ Follow "Make It Stick": people learn by recalling and applying an idea, not by r
 
 Language
 - This guide is in English, but it does not set the language you use. Talk to the person in their own language.
-- Write everything you save (titles, rubrics, explanations, topics and cards) in the language of the notebook:
+- Write everything you save (titles, rubrics, topics and cards) in the language of the notebook:
   its "language" in list_notebooks or, if the ideas it already has are in another language, the language of those ideas. For a new
   notebook, use the language of the conversation and pass its code to create_notebook.
 
@@ -103,7 +103,6 @@ Each idea
 - "title": a concise complete statement of the transferable principle ("X happens because Y"), not a label ("Types of X").
 - "rubric": 1 to 3 non-obvious criteria that separate genuine understanding from a vague answer (not fragments of the
   title). If it needs more, it is several ideas.
-- "explanation": the reason behind the idea with a concrete example, in a few sentences.
 - "topics": 1 to 3 topics, so that reviews can interleave them.
 - "excerpt": the sentence in the conversation that the idea comes from, as it was written.
 
@@ -113,7 +112,7 @@ Each card ("cards")
 - Forms:
   - "recall": tests the mechanism, cause, distinction or decision rule in 1-2 sentences — never a bare "What is X?"
     definition, a yes/no question or a binary "A or B?" guess.
-  - "apply": uses the idea in a fresh concrete scenario (different from the example in "explanation"), answered in 1-2
+  - "apply": uses the idea in a fresh concrete scenario, answered in 1-2
     sentences. Rotates with "recall" in light pace once the idea is settled.
   - "explain": asks why or how in the person's own words.
   - "connect": contrasts or links the idea to another idea.
@@ -177,7 +176,7 @@ The person decides what is saved and how each review went.
   with a \`recall\` card, and for conceptual or procedural ideas add a second complementary card so reviews rotate
   angles (multiple cards of the same form are allowed). Card forms: \`recall\` (mechanism, cause, distinction or
   decision rule in 1-2 sentences — never a bare definition, yes/no or binary "A or B?" guess), \`apply\` (fresh
-  concrete scenario different from \`explanation\`, answered in 1-2 sentences; rotates with \`recall\` in light pace
+  concrete scenario, answered in 1-2 sentences; rotates with \`recall\` in light pace
   once settled), \`explain\` (why/how in their own words), \`connect\` (contrast/link to another idea), \`tell\` (whole
   idea). Every question must stand on its own without the conversation and never leak the answer in wording or \`media\`.
 - Always show a concise preview of the proposal (idea and cards) before saving with add_ideas; nothing becomes active
@@ -409,7 +408,6 @@ function formatSessionItem(
     ideaId: idea.id,
     title: idea.title,
     rubric: idea.rubric,
-    explanation: idea.explanation,
     card: {
       id: card.id,
       form: card.form,
@@ -837,7 +835,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     "get_ideas",
     {
       title: "View full ideas",
-      description: "Returns full ideas by id: rubric, explanation, cards with their id and answer, links, status and version (`updatedAt`, or `null` if it has not been edited yet). It includes the answers, so it is for checking and correcting ideas, not for reviewing them.",
+      description: "Returns full ideas by id: rubric, cards with their id and answer, links, status and version (`updatedAt`, or `null` if it has not been edited yet). It includes the answers, so it is for checking and correcting ideas, not for reviewing them.",
       inputSchema: { ideaIds: z.array(Id).min(1).max(50) },
       annotations: {
         title: "View full ideas",
@@ -858,7 +856,6 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
             notebookId: idea.notebookId,
             title: idea.title,
             rubric: idea.rubric,
-            explanation: idea.explanation,
             topics: idea.topics,
             cards: idea.cards,
             links: idea.links,
@@ -899,7 +896,6 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
                 .min(1)
                 .max(MAX_RUBRIC_POINTS)
                 .describe("1 to 3 non-obvious criteria that separate real understanding from a vague answer; more means it is several ideas"),
-              explanation: z.string().optional().describe("The reason behind the idea, with a concrete example, in a few sentences"),
               topics: z.array(Topic).max(MAX_TOPICS).default([]).describe("1 to 3 topics, used to interleave reviews"),
               excerpt: z.string().max(4000).optional().describe("The sentence of the conversation the idea comes from, as it was written"),
               cards: z
@@ -989,7 +985,6 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
           notebookId: idea.notebookId,
           title: idea.title,
           rubric: idea.rubric,
-          explanation: idea.explanation,
           topics: idea.topics,
           cards: idea.cards,
           ...(idea.source?.conversationTitle ? { conversationTitle: idea.source.conversationTitle } : {}),
@@ -1198,12 +1193,11 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     "update_idea",
     {
       title: "Correct an idea",
-      description: "Corrects an existing idea, for a change the person approved: its title, rubric, explanation, topics or cards. Whatever is not passed stays as it is, and the idea keeps its progress and its links. `expectedUpdatedAt` is the version that was read: if the idea changed since then, nothing is saved. `cards` replaces the whole list: a card with only its `id` stays as it is; one with its `id` and text is kept with that text, which replaces it entirely (including its `answer`); cards without an `id` are created and missing ones are retired. It checks the result the same way new ideas are checked: if it returns warnings, it has saved nothing.",
+      description: "Corrects an existing idea, for a change the person approved: its title, rubric, topics or cards. Whatever is not passed stays as it is, and the idea keeps its progress and its links. `expectedUpdatedAt` is the version that was read: if the idea changed since then, nothing is saved. `cards` replaces the whole list: a card with only its `id` stays as it is; one with its `id` and text is kept with that text, which replaces it entirely (including its `answer`); cards without an `id` are created and missing ones are retired. It checks the result the same way new ideas are checked: if it returns warnings, it has saved nothing.",
       inputSchema: {
         ideaId: Id,
         title: z.string().min(1).optional(),
         rubric: z.array(z.string().min(1)).min(1).max(MAX_RUBRIC_POINTS).optional(),
-        explanation: z.string().nullable().optional().describe("The reason behind the idea; null removes it"),
         topics: z.array(Topic).max(MAX_TOPICS).optional(),
         cards: z.array(CardEditInput).min(1).max(MAX_CARDS_PER_IDEA).optional(),
         expectedUpdatedAt: Timestamp.nullable()
@@ -1221,9 +1215,9 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         openWorldHint: false,
       },
     },
-    async ({ ideaId, title, rubric, explanation, topics, cards, expectedUpdatedAt, warningsReviewed }) => {
-      if ([title, rubric, explanation, topics, cards].every((field) => field === undefined)) {
-        return fail("There is nothing to change: pass title, rubric, explanation, topics or cards.");
+    async ({ ideaId, title, rubric, topics, cards, expectedUpdatedAt, warningsReviewed }) => {
+      if ([title, rubric, topics, cards].every((field) => field === undefined)) {
+        return fail("There is nothing to change: pass title, rubric, topics or cards.");
       }
       // `cards` sustituye la lista: sin la versión leída, retiraría una tarjeta añadida mientras la persona decidía.
       if (cards !== undefined && expectedUpdatedAt === undefined) {
@@ -1300,14 +1294,11 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
             nextCards.push(updated);
           }
         }
-        const { explanation: currentExplanation, ...rest } = idea;
-        const nextExplanation = explanation === undefined ? currentExplanation : (explanation ?? undefined);
         const parsed = Idea.safeParse({
-          ...rest,
+          ...idea,
           ...(title !== undefined ? { title } : {}),
           ...(rubric !== undefined ? { rubric } : {}),
           ...(topics !== undefined ? { topics } : {}),
-          ...(nextExplanation !== undefined ? { explanation: nextExplanation } : {}),
           cards: nextCards,
           updatedAt: nextUpdatedAt(idea, now()),
         });
@@ -1524,7 +1515,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     "record_review",
     {
       title: "Record review",
-      description: "Records the grade the person gave for an active idea and reschedules it with FSRS. An idea that is in the inbox, archived or deleted does not accept reviews. Takes an optional `reviewId` for retries: an identifier unique to each review (for example a UUID), never a counter such as r1 or r2. Repeating the same review (same `reviewId`, same idea, same card or form and same grade) saves nothing and returns `duplicate: true` with the original `reviewedAt`; the `feedback` in that response is computed from the state of the idea at that moment and the `bridge` passed in the call. A `reviewId` already used for a different review fails. An earlier failure (for example, an idea in the inbox, archived or too early) does not stay blocked if its status changes later or its date arrives. With `queue`, the queue is first reconciled with the ideas that are still active (those archived, deleted or returned to the inbox are removed and reported in `removedFromQueue`), its head must match `ideaId`, and the updated queue and the next idea are returned. For the bridge card offered at the end of a light session, `bridge: true` goes with `pace: \"deep\"` or no `pace` (never `pace: \"light\"`) and no `queue`: it is a single review, `repeatInSession` is `false` and the session ends (`sessionFinished: true`), also with `again`. Returns `feedback` about what comes next: `showExplanation` (the explanation is worth showing), `repeatInSession` (the idea comes back later in this session, with about 3 ideas in between, until it is right) and `askWhy` (asking the person for the reason helps).",
+      description: "Records the grade the person gave for an active idea and reschedules it with FSRS. An idea that is in the inbox, archived or deleted does not accept reviews. Takes an optional `reviewId` for retries: an identifier unique to each review (for example a UUID), never a counter such as r1 or r2. Repeating the same review (same `reviewId`, same idea, same card or form and same grade) saves nothing and returns `duplicate: true` with the original `reviewedAt`; the `feedback` in that response is computed from the state of the idea at that moment and the `bridge` passed in the call. A `reviewId` already used for a different review fails. An earlier failure (for example, an idea in the inbox, archived or too early) does not stay blocked if its status changes later or its date arrives. With `queue`, the queue is first reconciled with the ideas that are still active (those archived, deleted or returned to the inbox are removed and reported in `removedFromQueue`), its head must match `ideaId`, and the updated queue and the next idea are returned. For the bridge card offered at the end of a light session, `bridge: true` goes with `pace: \"deep\"` or no `pace` (never `pace: \"light\"`) and no `queue`: it is a single review, `repeatInSession` is `false` and the session ends (`sessionFinished: true`), also with `again`. Returns `feedback` about what comes next: `repeatInSession` (the idea comes back later in this session, with about 3 ideas in between, until it is right) and `askWhy` (asking the person for the reason helps).",
       inputSchema: {
         reviewId: Id.optional().describe("Id unique to each review (for example a UUID, never a counter such as r1/r2) for idempotent retries"),
         ideaId: Id,
@@ -1678,11 +1669,6 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       }
       // Reintento de un repaso cuya idea ya se borró: no queda nada que repetir en la sesión.
       if (outcome.state === undefined) feedback = { ...feedback, repeatInSession: false };
-      const explanation = feedback.showExplanation
-        ? ideasById !== undefined
-          ? ideasById.get(ideaId)?.idea.explanation
-          : (await store.getIdea(ideaId))?.idea.explanation
-        : undefined;
       return json({
         ideaId,
         reviewId: outcome.review.id,
@@ -1690,7 +1676,6 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         ...(outcome.duplicate ? { duplicate: true } : {}),
         ...(outcome.state ? { nextDue: outcome.state.due, phase: outcome.state.phase } : {}),
         feedback,
-        ...(explanation ? { explanation } : {}),
         ...(feedback.repeatInSession ? { repeatGap: REPEAT_GAP } : {}),
         ...(removedFromQueue.length > 0 ? { removedFromQueue } : {}),
         ...(isBridge

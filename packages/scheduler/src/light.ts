@@ -17,8 +17,6 @@ export const GRADE_LABELS: Record<Grade, string> = {
 };
 
 export interface LightFeedback {
-  /** La explicación se despliega sola tras un fallo o un acierto con esfuerzo; si no, queda a un toque. */
-  showExplanation: boolean;
   /** La idea vuelve más tarde en esta misma sesión hasta acertarla. */
   repeatInSession: boolean;
   /** Pregunta de porqué: en ligero solo cuando la idea se ha fallado dos veces. */
@@ -33,7 +31,6 @@ export interface LightFeedback {
  */
 export function lightFeedback(grade: Grade, failures = grade === "again" ? 1 : 0): LightFeedback {
   return {
-    showExplanation: grade === "again" || grade === "hard",
     repeatInSession: grade === "again",
     askWhy: grade === "again" && failures >= 2,
   };

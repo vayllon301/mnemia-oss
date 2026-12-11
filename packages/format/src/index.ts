@@ -88,15 +88,6 @@ export const Timestamp = z.iso
 /** Texto obligatorio: no vale vacío ni solo espacios. */
 const Text = z.string().trim().min(1);
 
-/** Texto opcional que nunca se guarda vacío: cadena vacía o solo espacios equivale a omitirlo. */
-const OptionalNonEmptyText = z
-  .string()
-  .transform((s) => {
-    const trimmed = s.trim();
-    return trimmed.length > 0 ? trimmed : undefined;
-  })
-  .optional();
-
 /** De qué IA (o de dónde) salió la idea. */
 export const SourceProvider = z.enum(["claude", "chatgpt", "gemini", "manual", "import"]);
 export type SourceProvider = z.infer<typeof SourceProvider>;
@@ -200,8 +191,6 @@ const ideaContent = {
   title: Text,
   /** Puntos clave que debe tener una respuesta correcta. */
   rubric: z.array(Text).min(1),
-  /** El porqué de la idea, para mostrarlo tras responder. Si llega vacío se quita. */
-  explanation: OptionalNonEmptyText,
   /** Temas de los que trata; sirven para intercalar y para buscar ideas cercanas. */
   topics: z.array(Topic).default([]),
   links: z.array(Link).default([]),
@@ -209,12 +198,11 @@ const ideaContent = {
   cards: z.array(Card).min(1).max(MAX_CARDS_PER_IDEA),
 };
 
-/** Reglas que valen para cualquier idea: tarjetas con id único, enlaces sin repetir ni a sí misma y sin explicación vacía. */
+/** Reglas que valen para cualquier idea: tarjetas con id único y enlaces sin repetir ni a sí misma. */
 function checkIdea(
-  idea: { id: string; explanation?: string | undefined; cards: { id: string }[]; links: Link[] },
+  idea: { id: string; cards: { id: string }[]; links: Link[] },
   ctx: z.RefinementCtx,
 ): void {
-  if (idea.explanation === undefined) delete idea.explanation;
   const cards = new Set<string>();
   idea.cards.forEach((card, i) => {
     if ("answerMedia" in card && (card as { answerMedia?: unknown }).answerMedia === undefined) {

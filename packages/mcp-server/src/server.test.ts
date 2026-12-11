@@ -40,7 +40,6 @@ async function connect(store: Store = memoryStore()) {
 const mitocondria = {
   title: "La mitocondria produce ATP",
   rubric: ["Produce ATP", "Por respiración celular"],
-  explanation: "Convierte la energía química de los nutrientes en ATP utilizable.",
   topics: ["célula"],
   cards: [
     { prompt: "¿Qué produce la mitocondria?", answer: "ATP" },
@@ -236,7 +235,7 @@ describe("servidor MCP", () => {
       })
     ).data;
     expect(graded.phase).not.toBe("new");
-    expect(graded.feedback).toEqual({ showExplanation: false, repeatInSession: false, askWhy: false });
+    expect(graded.feedback).toEqual({ repeatInSession: false, askWhy: false });
     expect(graded.nextIdeaId).toBe(session.items[1].ideaId);
     expect(graded.sessionFinished).toBe(false);
 
@@ -261,13 +260,12 @@ describe("servidor MCP", () => {
     const first = session.items[0];
     const second = session.items[1];
 
-    // Primer fallo: abre explicación y repite en la sesión, aún sin preguntar el porqué.
+    // Primer fallo: repite en la sesión, aún sin preguntar el porqué.
     const fail1 = (
       await tool("record_review", { ideaId: first.ideaId, cardId: first.card.id, pace: "light", grade: "again", queue: session.queue })
     ).data;
-    expect(fail1.feedback).toEqual({ showExplanation: true, repeatInSession: true, askWhy: false });
+    expect(fail1.feedback).toEqual({ repeatInSession: true, askWhy: false });
     expect(fail1.repeatGap).toBe(3);
-    expect(fail1.explanation).toBe(mitocondria.explanation);
     expect(fail1.queue.pending).toEqual([second.ideaId, first.ideaId]);
 
     // Acierto en la segunda idea.
@@ -282,7 +280,7 @@ describe("servidor MCP", () => {
     const fail2 = (
       await tool("record_review", { ideaId: first.ideaId, cardId: first.card.id, pace: "light", grade: "again", queue: ok2.queue })
     ).data;
-    expect(fail2.feedback).toEqual({ showExplanation: true, repeatInSession: true, askWhy: true });
+    expect(fail2.feedback).toEqual({ repeatInSession: true, askWhy: true });
 
     // Acierto con easy: la asienta en fase review y termina la cola.
     clock = new Date("2026-12-08T09:03:00.000Z");
@@ -601,6 +599,14 @@ describe("servidor MCP", () => {
       expect(restored).not.toHaveProperty("archivedFrom");
       expect(restored).not.toHaveProperty("archivedAt");
       expect(JSON.parse(readFileSync(file, "utf8")).archived).toEqual({});
+
+      // Un archivo versión 9 guardado antes de quitar `explanation` se sigue abriendo y la descarta al leer.
+      const rawV9 = JSON.parse(readFileSync(file, "utf8")) as { ideas: Record<string, unknown>[] };
+      rawV9.ideas[0]!.explanation = "texto heredado";
+      writeFileSync(file, JSON.stringify(rawV9));
+      const legacyIdeas = await jsonFileStore(file).listIdeas();
+      expect(legacyIdeas.length).toBeGreaterThan(0);
+      expect(legacyIdeas.every((item) => !("explanation" in item.idea))).toBe(true);
 
       const old = join(dir, "antiguo.json");
       writeFileSync(old, JSON.stringify({ version: STORE_VERSION - 1, notebooks: [], ideas: [], states: {}, reviews: [] }));
@@ -1374,11 +1380,10 @@ describe("servidor MCP", () => {
       bridge: true,
     });
     expect(bridgeFail.isError).toBe(false);
-    expect(bridgeFail.data.feedback).toEqual({ showExplanation: true, repeatInSession: false, askWhy: false });
+    expect(bridgeFail.data.feedback).toEqual({ repeatInSession: false, askWhy: false });
     expect(bridgeFail.data.repeatGap).toBeUndefined();
     expect(bridgeFail.data.sessionFinished).toBe(true);
     expect(bridgeFail.data.nextIdeaId).toBeNull();
-    expect(bridgeFail.data.explanation).toBe(mitocondria.explanation);
 
     // Con cola pendiente sin terminar, bridge: true se rechaza.
     const badBridge = await tool("record_review", {
@@ -1413,7 +1418,7 @@ describe("servidor MCP", () => {
     expect((await store.getIdea(ids[0]!))!.state).toEqual(stateBefore);
   });
 
-  it("add_cards respeta el tope único de 50 tarjetas por idea y add_ideas no guarda explicación vacía", async () => {
+  it("add_cards respeta el tope único de 50 tarjetas por idea", async () => {
     const { tool, notebook, store } = await seeded();
     const added = (
       await tool("add_ideas", {
@@ -1421,9 +1426,8 @@ describe("servidor MCP", () => {
         provider: "claude",
         ideas: [
           {
-            title: "Sin explicación vacía",
+            title: "Tope de tarjetas",
             rubric: ["r"],
-            explanation: "   ",
             cards: Array.from({ length: 45 }, (_, i) => ({ prompt: `¿P${i}?`, answer: "R" })),
           },
         ],
@@ -1432,7 +1436,6 @@ describe("servidor MCP", () => {
     ).data;
     const ideaId = added.ids[0] as string;
     const saved = await store.getIdea(ideaId);
-    expect("explanation" in saved!.idea).toBe(false);
     expect(saved?.idea.cards).toHaveLength(45);
 
     // Intentar pasar de 50 con add_cards falla sin modificar la idea.
@@ -1759,7 +1762,6 @@ describe("servidor MCP", () => {
     const batch = Array.from({ length: 12 }, (_, i) => ({
       title: `Idea ${i}`,
       rubric: [`Punto ${i}`],
-      explanation: `Explicación ${i}`,
       cards: [
         { prompt: `¿P${i}?`, answer: `R${i}` },
         { form: "explain" as const, prompt: `¿Por qué ${i}?` },
@@ -1794,7 +1796,6 @@ describe("servidor MCP", () => {
       queue: session.queue,
     });
     expect(rev.isError).toBe(false);
-    expect(rev.data.explanation).toBeDefined();
     expect(listIdeasCalls).toBe(1);
     expect(getIdeaCalls).toBe(0);
 

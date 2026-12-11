@@ -260,19 +260,16 @@ describe("formato", () => {
       }),
     ).toThrow();
 
-    const emptyExpl = Idea.parse({ ...base, cards: mkCards(1), explanation: "" });
-    expect("explanation" in emptyExpl).toBe(false);
-    const blankExpl = Idea.parse({ ...base, cards: mkCards(1), explanation: "   \n\t " });
-    expect("explanation" in blankExpl).toBe(false);
-    const trimmedExpl = Idea.parse({ ...base, cards: mkCards(1), explanation: "  porque sí  " });
-    expect(trimmedExpl.explanation).toBe("porque sí");
-    const colEmpty = parseCollectionFile({
+    // Compatibilidad con colecciones e ideas anteriores que aún lleven `explanation`: se descarta sin fallar.
+    const legacyExpl = Idea.parse({ ...base, cards: mkCards(1), explanation: "porque sí" });
+    expect("explanation" in legacyExpl).toBe(false);
+    const colLegacy = parseCollectionFile({
       format: "mnemia.collection",
       version: 2,
       collection,
-      ideas: [{ id: "a", title: "t", rubric: ["x"], explanation: "", cards: mkCards(1) }],
+      ideas: [{ id: "a", title: "t", rubric: ["x"], explanation: "antes", cards: mkCards(1) }],
     });
-    expect("explanation" in colEmpty.ideas[0]!).toBe(false);
+    expect("explanation" in colLegacy.ideas[0]!).toBe(false);
   });
 
   it("desempata ids de repasos por orden de punto de código Unicode (fuera del plano básico)", () => {

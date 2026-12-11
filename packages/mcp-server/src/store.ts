@@ -970,7 +970,16 @@ export function jsonFileStore(path: string, opts: JsonFileStoreOptions = {}): St
           `${path} is from another version of Mnemia (${saved.version ?? 1}; this one uses ${STORE_VERSION}). Move it away to start over.`,
         );
       }
-      return { ...empty(), ...saved, settings: { ...defaultSettings(), ...saved.settings } };
+      const data = { ...empty(), ...saved, settings: { ...defaultSettings(), ...saved.settings } };
+      // Compatibilidad con archivos versión 9 anteriores que aún lleven `explanation` en sus ideas.
+      if (Array.isArray(data.ideas)) {
+        data.ideas = data.ideas.map((idea) => {
+          if (!idea || typeof idea !== "object" || !("explanation" in idea)) return idea;
+          const { explanation: _legacy, ...clean } = idea as Idea & { explanation?: unknown };
+          return clean;
+        });
+      }
+      return data;
     },
     async (data, owned) => {
       const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`;
