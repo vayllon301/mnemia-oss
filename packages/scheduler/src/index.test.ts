@@ -44,6 +44,19 @@ describe("planificador", () => {
     expect(order).toEqual(["a1", "b1", "a2", "b2"]);
   });
 
+  it("elige nuevas por turnos antes de aplicar ambos topes, incluso al reservar la puente", () => {
+    const items = [...Array.from({ length: 20 }, (_, i) => "a" + i), "b0", "b1", "c0"]
+      .map((id) => ({ idea: idea(id, id[0]!), state: newSchedulingState(now) }));
+    const expected = ["a0", "b0", "c0", "a1", "b1"];
+    expect(buildSession(items, now, { newLimit: 5 }).map(i => i.idea.id)).toEqual(expected);
+    for (const pace of ["light", "deep"] as const) {
+      const plan = planSession(items, now, { pace, limit: 5 });
+      expect(plan.items.map(i => i.entry.idea.id)).toEqual(expected);
+      expect(planSession(items, now, { pace, interleave: false, limit: 2 }).items.map(i => i.entry.idea.id))
+        .toEqual(["a0", "a1"]);
+    }
+  });
+
   it("la sesión trae lo vencido antes que lo nuevo y respeta los límites", () => {
     const seen = scheduler.review(newSchedulingState(now), "good", now);
     const later = new Date(new Date(seen.due).getTime() + 1000);
