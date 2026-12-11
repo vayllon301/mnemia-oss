@@ -1,7 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { createMcpHandler } from "@modelcontextprotocol/server";
-import { asksForList, MAX_ANSWER_LENGTH, MAX_IDEAS_PER_PROPOSAL, proposalWarnings, type ProposedIdea } from "./proposal.js";
+import {
+  asksForList,
+  isBinaryChoicePrompt,
+  isYesNoAnswer,
+  MAX_ANSWER_LENGTH,
+  MAX_IDEAS_PER_PROPOSAL,
+  proposalWarnings,
+  type ProposedIdea,
+} from "./proposal.js";
 import { createMnemiaServer, SERVER_INSTRUCTIONS } from "./server.js";
 import { memoryStore } from "./store.js";
 
@@ -38,22 +46,72 @@ describe("avisos de una propuesta", () => {
     expect(proposalWarnings([good])).toEqual([]);
   });
 
-  it("avisa de rúbricas largas, formas repetidas, falta de recordar, preguntas que enumeran y respuestas largas", () => {
+  it("admite varias tarjetas de la misma forma para variar el ángulo en ritmo ligero", () => {
+    expect(
+      proposalWarnings([
+        {
+          ...good,
+          cards: [
+            good.cards[0]!,
+            { form: "recall", prompt: "¿Por qué la segunda instrucción lee un valor obsoleto en un riesgo de datos?", answer: "Porque la primera todavía no ha escrito su resultado en el registro." },
+            good.cards[1]!,
+          ],
+        },
+      ]),
+    ).toEqual([]);
+  });
+
+  it("avisa de rúbricas largas, falta de recordar, listas, respuestas largas, sí/no y elecciones binarias", () => {
     const warnings = proposalWarnings([
       { ...good, rubric: ["a", "b", "c", "d"] },
-      { ...good, cards: [good.cards[0]!, { ...good.cards[0]!, prompt: "¿Otra?" }] },
       { ...good, cards: [{ form: "explain", prompt: "¿Por qué?" }] },
       { ...good, cards: [{ form: "recall", prompt: "List the addressing modes.", answer: "…" }] },
       { ...good, cards: [{ form: "recall", prompt: "¿Enumera los tres tipos de riesgo?", answer: "…" }] },
       { ...good, cards: [{ form: "recall", prompt: "¿Qué es?", answer: "x".repeat(MAX_ANSWER_LENGTH + 1) }] },
+      { ...good, cards: [{ form: "recall", prompt: "¿Un riesgo de datos ocurre en lectura tras escritura?", answer: "Sí." }] },
+      { ...good, cards: [{ form: "recall", prompt: "What strengthens a memory more: rereading it or recalling it?", answer: "Recalling it." }] },
     ]);
-    expect(warnings).toHaveLength(6);
+    expect(warnings).toHaveLength(7);
     expect(warnings[0]).toMatch(/^Idea 1 .*rubric has 4 points/);
-    expect(warnings[1]).toMatch(/^Idea 2 .*more than one card in the form "recall"/);
-    expect(warnings[2]).toMatch(/^Idea 3 .*no card in the "recall" form/);
+    expect(warnings[1]).toMatch(/^Idea 2 .*no card in the "recall" form/);
+    expect(warnings[2]).toMatch(/^Idea 3 .*asks for a list/);
     expect(warnings[3]).toMatch(/^Idea 4 .*asks for a list/);
-    expect(warnings[4]).toMatch(/^Idea 5 .*asks for a list/);
-    expect(warnings[5]).toMatch(/^Idea 6 .*answer has 301 characters/);
+    expect(warnings[4]).toMatch(/^Idea 5 .*answer has 301 characters/);
+    expect(warnings[5]).toMatch(/^Idea 6 .*bare yes\/no/);
+    expect(warnings[6]).toMatch(/^Idea 7 .*binary choice/);
+  });
+
+  it("detecta respuestas sí/no y elecciones binarias sin falsos positivos cuando se explica el porqué", () => {
+    for (const ans of ["Yes.", "no", "Sí", "True", "Falso.", "Sim!", "Não", "Oui", "Non", "Ja", "Nein", "Richtig"]) {
+      expect(isYesNoAnswer(ans), ans).toBe(true);
+    }
+    expect(isYesNoAnswer("Yes, because the membrane blocks the solute.")).toBe(false);
+    expect(isYesNoAnswer("ATP")).toBe(false);
+
+    expect(isBinaryChoicePrompt("Does osmosis move water or solute?", "Water.")).toBe(true);
+    expect(isBinaryChoicePrompt("Is HTTP stateful or stateless?", "Stateless.")).toBe(true);
+    expect(isBinaryChoicePrompt("TCP or UDP: which guarantees ordered delivery?", "TCP")).toBe(true);
+    expect(isBinaryChoicePrompt("¿Qué consume más memoria: un proceso o un hilo?", "Un proceso.")).toBe(true);
+    expect(isBinaryChoicePrompt("A memória é volátil ou persistente?", "Volátil.")).toBe(true);
+    expect(isBinaryChoicePrompt("Ist TCP zustandslos oder zustandsbehaftet?", "Zustandsbehaftet.")).toBe(true);
+
+    // No avisa si la respuesta explica el porqué, si no elige una opción del enunciado, o con el artículo "o" en portugués.
+    expect(
+      isBinaryChoicePrompt(
+        "Does a B-tree index speed up reads or writes, and why?",
+        "Reads; writes slow down because each change must also update the index tree.",
+      ),
+    ).toBe(false);
+    expect(isBinaryChoicePrompt("What happens when a cache read misses or hits?", "On a miss it fetches from lower memory.")).toBe(false);
+    expect(isBinaryChoicePrompt("Qual molécula é o ATP?", "ATP")).toBe(false);
+    expect(isBinaryChoicePrompt("O que é o ribossomo?", "Ribossomo.")).toBe(false);
+
+    // No avisa en respuestas de código con comillas invertidas cuando el valor literal es true/false.
+    expect(
+      proposalWarnings([
+        { ...good, cards: [{ form: "recall", prompt: "What does `Boolean('0')` return in JavaScript?", answer: "true" }] },
+      ]),
+    ).toEqual([]);
   });
 
   it("no toma por enumeración una pregunta que solo contiene el verbo, y avisa de un lote grande", () => {
@@ -150,9 +208,10 @@ describe("add_ideas revisa la propuesta", () => {
     }
   });
 
-  it("da instrucciones al conectarse", async () => {
+  it("da instrucciones al conectarse y caben bajo el corte de 4096 caracteres de Claude", async () => {
     const { client } = await connect();
     expect(client.getInstructions()).toBe(SERVER_INSTRUCTIONS);
+    expect(SERVER_INSTRUCTIONS.length).toBeLessThanOrEqual(4096);
   });
 
   it("exige respuesta en recordar y aplicar, y no en las demás formas", async () => {
@@ -184,6 +243,21 @@ describe("add_ideas revisa la propuesta", () => {
     const second = await tool("add_ideas", { notebookId: notebook.id, ideas: [good, lista], warningsReviewed: true });
     expect(second.isError).toBe(false);
     expect((await tool("list_inbox")).data.ideas).toHaveLength(2);
+
+    // add_cards también revisa la calidad de las tarjetas añadidas.
+    const ideaId = second.data.ids[0] as string;
+    const badCard = await tool("add_cards", {
+      ideaId,
+      cards: [{ form: "recall", prompt: "Is a data hazard caused by RAW?", answer: "Yes." }],
+    });
+    expect(badCard.isError).toBe(true);
+    expect(badCard.data).toContain("bare yes/no");
+    const overridden = await tool("add_cards", {
+      ideaId,
+      cards: [{ form: "recall", prompt: "Is a data hazard caused by RAW?", answer: "Yes." }],
+      warningsReviewed: true,
+    });
+    expect(overridden.isError).toBe(false);
   });
 });
 

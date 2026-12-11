@@ -4,11 +4,11 @@ import type { Form, Media } from "@mnemia/format";
  * Avisos sobre una propuesta de ideas antes de guardarla.
  *
  * Son señales baratas de los fallos que más se repiten cuando una IA propone ideas: ideas que son
- * listas, tarjetas que piden enumerar, respuestas que no caben en una calificación, imágenes de
- * pregunta que revelan la respuesta y lotes sin seleccionar. Hipótesis sin datos: los umbrales
- * (3 puntos de rúbrica, 300 caracteres de respuesta, 10 ideas por lote) salen de revisar propuestas
- * reales a mano, no de una medición. Por eso son avisos que quien propone puede dar por revisados,
- * y no reglas del formato.
+ * listas, tarjetas que piden enumerar, respuestas que no caben en una calificación o que se reducen
+ * a un sí/no o a elegir entre dos opciones del enunciado, imágenes de pregunta que revelan la
+ * respuesta y lotes sin seleccionar. Hipótesis sin datos: los umbrales (3 puntos de rúbrica, 300
+ * caracteres de respuesta, 10 ideas por lote) salen de revisar propuestas reales a mano, no de una
+ * medición. Por eso son avisos que quien propone puede dar por revisados, y no reglas del formato.
  */
 
 export const MAX_RUBRIC_POINTS = 3;
@@ -255,6 +255,105 @@ export function asksForList(prompt: string): boolean {
   return ASKS_FOR_LIST.some((pattern) => pattern.test(text));
 }
 
+const YES_NO_ANSWERS = new Set([
+  "yes",
+  "no",
+  "true",
+  "false",
+  "si",
+  "verdadero",
+  "falso",
+  "cierto",
+  "sim",
+  "nao",
+  "verdadeiro",
+  "oui",
+  "non",
+  "vrai",
+  "faux",
+  "ja",
+  "nein",
+  "wahr",
+  "falsch",
+  "richtig",
+]);
+
+/** Checks whether the whole answer is just a bare yes/no or true/false token. */
+export function isYesNoAnswer(answer: string): boolean {
+  return YES_NO_ANSWERS.has(normalizeForMatch(answer));
+}
+
+const LEADING_ARTICLE = /^(?:a|an|the|el|la|un|una|um|uma|le|une|der|die|das|ein|eine) /;
+const PORTUGUESE_CUE = /[ãõç]|(?<![\p{L}\p{N}])(?:é|em|onde|um|uma|qual|quais|nao|sao|voce|pelo|pela|dos|das)(?![\p{L}\p{N}])/iu;
+const CHOICE_CONNECTOR_WITH_O = /(?<![\p{L}\p{N}])(?:or|o|ou|oder)(?![\p{L}\p{N}])/giu;
+const CHOICE_CONNECTOR_NO_O = /(?<![\p{L}\p{N}])(?:or|ou|oder)(?![\p{L}\p{N}])/giu;
+
+/**
+ * Checks whether a card is a trivial binary choice ("A or B?") whose short answer just repeats one
+ * of the two options from the prompt without explaining why.
+ */
+export function isBinaryChoicePrompt(prompt: string, answer: string): boolean {
+  const normAns = normalizeForMatch(answer);
+  if (normAns.length < 2 || STOPWORDS.has(normAns)) return false;
+  const ansWords = normAns.split(" ");
+  if (ansWords.length > 4) return false;
+  const stripped = normAns.replace(LEADING_ARTICLE, "");
+  const ansForms = stripped !== normAns && stripped.length >= 2 && !STOPWORDS.has(stripped) ? [normAns, stripped] : [normAns];
+
+  const connector = PORTUGUESE_CUE.test(prompt.normalize("NFC")) ? CHOICE_CONNECTOR_NO_O : CHOICE_CONNECTOR_WITH_O;
+  for (const clause of prompt.split(/[:;,.!?\n—–]+/)) {
+    connector.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = connector.exec(clause)) !== null) {
+      const left = normalizeForMatch(clause.slice(0, match.index));
+      const right = normalizeForMatch(clause.slice(match.index + match[0].length));
+      if (!left || !right) continue;
+      if (right.split(" ").length > 4) continue;
+      for (const form of ansForms) {
+        if (left === form || left.endsWith(` ${form}`) || right === form || right.startsWith(`${form} `)) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+/** Checks a list of cards for quality and media-spoiler warnings (used by `add_ideas`, `add_cards`, and `update_idea`). */
+export function cardWarnings(where: string, cards: readonly ProposedCard[], opts: ProposalWarningOptions = {}): string[] {
+  const warnings: string[] = [];
+  cards.forEach((card, cardIndex) => {
+    const card_ = `${where}, card ${cardIndex + 1}`;
+    if (asksForList(card.prompt)) {
+      warnings.push(
+        `${card_}: the question asks for a list ("${card.prompt}"). A list cannot be given a single grade: ` +
+          "ask about one item, about the criterion that organizes them or about a concrete case.",
+      );
+    }
+    if (card.answer !== undefined) {
+      if (card.answer.length > MAX_ANSWER_LENGTH) {
+        warnings.push(
+          `${card_}: the answer has ${card.answer.length} characters (recommended maximum: ${MAX_ANSWER_LENGTH}). ` +
+            "If it does not fit in a couple of sentences, the question asks for more than one thing.",
+        );
+      } else if (isYesNoAnswer(card.answer) && !card.prompt.includes("`")) {
+        warnings.push(
+          `${card_}: the answer ("${card.answer}") is a bare yes/no or true/false. ` +
+            "Rewrite the question so the person must recall the mechanism, reason or outcome instead of guessing a 50/50 choice. " +
+            "If the token itself is the exact fact being asked (for example a code return value or a translation), resubmit with `warningsReviewed: true`.",
+        );
+      } else if (isBinaryChoicePrompt(card.prompt, card.answer)) {
+        warnings.push(
+          `${card_}: the question gives away a binary choice ("${card.prompt}") whose answer just picks one option ("${card.answer}"). ` +
+            "Remove the choices from the prompt or ask for the mechanism or reason.",
+        );
+      }
+    }
+  });
+  warnings.push(...mediaSpoilerWarnings(where, cards, opts.svgTextByUrl));
+  return warnings;
+}
+
 export function proposalWarnings(ideas: readonly ProposedIdea[], opts: ProposalWarningOptions = {}): string[] {
   const warnings: string[] = [];
   if (ideas.length > MAX_IDEAS_PER_PROPOSAL) {
@@ -272,33 +371,9 @@ export function proposalWarnings(ideas: readonly ProposedIdea[], opts: ProposalW
       );
     }
     if (!idea.cards.some((c) => c.form === "recall")) {
-      warnings.push(`${where}: it has no card in the "recall" form, which is the one the light pace uses.`);
+      warnings.push(`${where}: it has no card in the "recall" form, which is used when first learning an idea and in the light pace.`);
     }
-    const seen = new Set<Form>();
-    const repeated = new Set<Form>();
-    for (const card of idea.cards) (seen.has(card.form) ? repeated : seen).add(card.form);
-    if (repeated.size > 0) {
-      warnings.push(
-        `${where}: there is more than one card in the form ${[...repeated].map((f) => `"${f}"`).join(", ")}. ` +
-          "When proposing an idea, each card has a different form.",
-      );
-    }
-    idea.cards.forEach((card, cardIndex) => {
-      const card_ = `${where}, card ${cardIndex + 1}`;
-      if (asksForList(card.prompt)) {
-        warnings.push(
-          `${card_}: the question asks for a list ("${card.prompt}"). A list cannot be given a single grade: ` +
-            "ask about one item, about the criterion that organizes them or about a concrete case.",
-        );
-      }
-      if (card.answer !== undefined && card.answer.length > MAX_ANSWER_LENGTH) {
-        warnings.push(
-          `${card_}: the answer has ${card.answer.length} characters (recommended maximum: ${MAX_ANSWER_LENGTH}). ` +
-            "If it does not fit in a couple of sentences, the question asks for more than one thing.",
-        );
-      }
-    });
-    warnings.push(...mediaSpoilerWarnings(where, idea.cards, opts.svgTextByUrl));
+    warnings.push(...cardWarnings(where, idea.cards, opts));
   });
   return warnings;
 }

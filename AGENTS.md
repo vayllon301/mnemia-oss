@@ -29,8 +29,8 @@ una, y el planificador decide cuándo repasarlas.
   entrega una calificación por repaso; nunca toca intervalos.
 - Respuesta correcta siempre visible; recuperar antes de verla.
 - Temas intercalados.
-- Dos ritmos de sesión: ligero (forma recordar, poca fricción) y profundo
-  (cambia la forma de preguntar).
+- Dos ritmos de sesión: ligero (formas breves —recordar, y aplicar al asentarse—,
+  poca fricción) y profundo (cambia la forma de preguntar).
 - Nada de botón «ya me la sé» ni ajustes manuales de intervalos.
 - Si una regla es una hipótesis sin datos, dilo en el código.
 

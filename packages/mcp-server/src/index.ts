@@ -60,7 +60,10 @@ export {
 } from "./media.js";
 export {
   asksForList,
+  cardWarnings,
   FORMS_NEEDING_ANSWER,
+  isBinaryChoicePrompt,
+  isYesNoAnswer,
   MAX_ANSWER_LENGTH,
   MAX_IDEAS_PER_PROPOSAL,
   MAX_RUBRIC_POINTS,

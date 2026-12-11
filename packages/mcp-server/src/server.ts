@@ -44,7 +44,7 @@ import {
   type MediaHost,
   type MediaUploadFileMeta,
 } from "./media.js";
-import { FORMS_NEEDING_ANSWER, mediaSpoilerWarnings, proposalWarnings } from "./proposal.js";
+import { cardWarnings, FORMS_NEEDING_ANSWER, proposalWarnings } from "./proposal.js";
 import { matchesExpectedUpdatedAt, nextUpdatedAt, type Store, type StoredIdea, type StoreReviewInput } from "./store.js";
 
 export const SERVER_NAME = "mnemia";
@@ -79,7 +79,7 @@ const unknownNotebook = (id: string) =>
 // en cuál escribir lo que se guarda: sin ello, la IA tiende a escribir en el de las instrucciones.
 /** Guía para que la IA saque buenas ideas de la conversación. */
 export const EXTRACT_IDEAS_GUIDE = `Turn what was learned in this conversation into Mnemia ideas.
-Follow "Make It Stick": people learn by recalling an idea, not by recognizing it.
+Follow "Make It Stick": people learn by recalling and applying an idea, not by recognizing it.
 
 Language
 - This guide is in English, but it does not set the language you use. Talk to the person in their own language.
@@ -88,30 +88,41 @@ Language
   notebook, use the language of the conversation and pass its code to create_notebook.
 
 What to propose
-- Few and good: what the person did not know, found hard to understand or said they want to remember. Between 3 and
-  10 per conversation is normal. Leave out trivial things, what they already knew and facts people look up (isolated
-  figures, catalogs). Say what you left out; if the person asks for more, add it.
+- Durable and transferable: extract principles, mechanisms, trade-offs, failure modes and decision rules that will still
+  matter months from now. Generalize concrete chat cases (a specific bug, snippet, filename or one-off example) into
+  the reusable rule behind them.
+- No minimum quota: 1 or 2 sharp ideas beat 5 weak ones (up to 10 only for dense study sessions). If nothing in the
+  conversation genuinely shifted understanding, say so. Leave out trivial facts, what the person already knew and
+  lookup details (isolated figures, catalogs, syntax); say what you left out so they can ask for more if they want it.
 - An idea is ONE thing. If answering it means enumerating (types, steps, advantages), do not make a "list the N"
-  card: make one idea for each item worth remembering, or one about the criterion that organizes them, and link
-  them.
-- Do not create duplicates: check list_ideas first.
+  card: make one idea for each item worth remembering, or one about the criterion that organizes them, and link them.
+- Match the notebook: read its "description" in list_notebooks and check list_ideas both to avoid duplicates and to
+  match its level of abstraction.
 
 Each idea
-- "title": the idea as a complete statement in one sentence ("X does Y because Z"), not a label ("Types of X").
-- "rubric": 1 to 3 points that a correct answer must have. If it needs more, it is several ideas.
+- "title": a concise complete statement of the transferable principle ("X happens because Y"), not a label ("Types of X").
+- "rubric": 1 to 3 non-obvious criteria that separate genuine understanding from a vague answer (not fragments of the
+  title). If it needs more, it is several ideas.
 - "explanation": the reason behind the idea with a concrete example, in a few sentences.
 - "topics": 1 to 3 topics, so that reviews can interleave them.
 - "excerpt": the sentence in the conversation that the idea comes from, as it was written.
 
 Each card ("cards")
-- Put first a card in the "recall" form whose answer is the idea in the title. Add another, in a different form,
-  only if it contributes something: "explain" (explain the reason), "apply" (use it in a concrete case with data,
-  other than the example in the explanation), "connect" (relate it to another idea) or "tell" (tell the whole idea).
-- The question makes sense on its own, without the conversation in view, has a single correct answer and does not
-  give it away in its wording. A case or a "why" is better than "define X".
-- "answer": the answer to THAT question, in one or two sentences. It is required in "recall" and "apply"; in the
-  other forms, include it if the rubric does not answer that question. Everything the question asks for is in the
-  answer, and the answer contains nothing that the question does not ask for.
+- Start with a "recall" card. For conceptual or procedural ideas, add a second complementary card so reviews rotate
+  angles instead of memorizing wording (multiple cards of the same form are allowed).
+- Forms:
+  - "recall": tests the mechanism, cause, distinction or decision rule in 1-2 sentences — never a bare "What is X?"
+    definition, a yes/no question or a binary "A or B?" guess.
+  - "apply": uses the idea in a fresh concrete scenario (different from the example in "explanation"), answered in 1-2
+    sentences. Rotates with "recall" in light pace once the idea is settled.
+  - "explain": asks why or how in the person's own words.
+  - "connect": contrasts or links the idea to another idea.
+  - "tell": explains the whole idea from scratch.
+- Every question stands on its own without the conversation in view, has a clear answer and never leaks the answer in
+  its wording. A "why", a failure mode, a trade-off or a concrete case beats "define X".
+- "answer": the answer to THAT question, in one or two sentences. Required in "recall" and "apply"; in the other forms,
+  include it if the rubric does not answer that question. Everything the question asks for is in the answer, and the
+  answer contains nothing that the question does not ask for.
 - "media" and "answerMedia" (optional): attach images or diagrams ONLY when the visual is part of the question or
   clarifies a structure, mechanism or visual identification (never decorative filler). "media" is shown WITH the
   question and must NEVER contain text, labels or alt descriptions that give away the answer; "answerMedia" is shown
@@ -122,21 +133,23 @@ Each card ("cards")
   its author and license in "attribution" and "license" if they are known). Only use URLs returned by those tools:
   addresses of images on other websites are rejected.
 
-Example
-- Bad: title "Types of hazards in a pipelined processor"; card "List and define the three types".
-- Good: title "There is a data hazard when an instruction needs a result that an earlier one has not written yet";
-  "recall": "What has to happen between two instructions for there to be a data hazard?", with its answer;
-  "apply": "add x1,x2,x3 and then sub x4,x1,x5, without forwarding: which hazard is there, and why?", with its
-  answer.
+Examples
+- Bad (list): title "Types of hazards in a pipelined processor"; card "List and define the three types".
+- Bad (superficial): card "Does a data hazard happen on read-after-write or write-after-read?" -> "Read-after-write."
+- Bad (too specific to chat): title "In orders_repo.ts, moving user_id before created_at fixed the slow query".
+- Good: title "In a composite B-tree index, equality columns go before range columns so the scan stays narrow";
+  "recall": "Why should equality filters come before range filters in a composite B-tree index?", with its answer;
+  "apply": "Queries filter WHERE status = ? AND created_at > ?. Which index order serves them better, and why?", with
+  its answer.
 
 How to save them
 - "conversationTitle" (in add_ideas): a short title for the conversation, 2 to 6 words in the person's language (for
-  example "Photosynthesis and respiration"). The inbox groups ideas by conversation with it: use the same title in
-  every add_ideas call of the same conversation.
+  example "Composite index ordering"). The inbox groups ideas by conversation with it: use the same title in every
+  add_ideas call of the same conversation.
 - Save each idea in the notebook for its subject (list_notebooks); if none fits, suggest creating one.
-Show the ideas to the person before saving them with add_ideas. add_ideas checks the proposal: if it returns
-warnings, it has saved nothing; fix what they point out and call it again. Ideas go to the inbox for the person to
-accept (accept_ideas) or archive (archive_ideas), and their first review is from the next day on.
+Show a concise preview of the ideas and their cards before saving them with add_ideas. add_ideas checks the proposal:
+if it returns warnings, it has saved nothing; fix what they point out and call it again. Ideas go to the inbox for the
+person to accept (accept_ideas) or archive (archive_ideas), and their first review is from the next day on.
 Then link them with link_ideas only when one is needed to understand another ("prerequisite") or when two are easily
 confused ("contrast"); use "related" sparingly. A pair is either contrast or related, not both.`;
 
@@ -148,17 +161,28 @@ export const SERVER_INSTRUCTIONS = `Mnemia stores the ideas a person wants to re
 The person decides what is saved and how each review went.
 - Language: these instructions and the tools are in English, but that does not set the language you use. Always talk
   to the person in their own language. Write ideas and cards in the language of the notebook (its "language" in
-  list_notebooks or, if the ideas it already has are in another language, the language of those ideas) and, for a new notebook, in the
-  language of the conversation. Ask each review question in the language of its card.
-- Notebooks and ideas are referred to by id: start with list_notebooks.
-- Propose ideas: when the person asks for it, or at the end of a conversation in which they learned something, offer
-  to save what is worth keeping. Few and good (3 to 10 per conversation is normal): what they did not know, found hard
-  or want to remember; leave out trivial things and facts people look up, and say what you left out. One thing per
-  idea: instead of a "list the N" card, make one idea per item worth remembering and link them. Check list_ideas to
-  avoid duplicates. Put first a "recall" card that asks for the idea in the title; add other forms only if they add
-  something. Nothing in "media" may give the answer away. The extract_ideas prompt has the full guide.
-- Always show the proposal before saving it with add_ideas; nothing becomes active until the person accepts it. If
-  add_ideas returns warnings, it saved nothing: fix them and call it again. Use one conversationTitle per conversation.
+  list_notebooks or, if the ideas it already has are in another language, the language of those ideas) and, for a new
+  notebook, in the language of the conversation. Ask each review question in the language of its card.
+- Notebooks and ideas are referred to by id: start with list_notebooks. Read each notebook's \`description\` and check
+  list_ideas to match its abstraction level as well as avoid duplicates.
+- What to propose: offer to save what is worth keeping when the person asks or after a conversation where they learned
+  something. There is no minimum: 1 or 2 sharp ideas beat 5 weak ones (up to 10 only for dense study), and if nothing
+  genuinely shifted understanding, say so. Extract durable, transferable principles — mechanisms, trade-offs, failure
+  modes and decision rules that will still matter months from now. Generalize concrete chat cases (specific bugs,
+  snippets or examples) into the underlying rule; skip trivial facts, what they already knew and lookup details, and
+  say what you left out. One thing per idea: instead of a "list the N" card, make one idea per item worth remembering
+  or for the organizing criterion, and link them.
+- Writing ideas and cards: \`title\` is a concise statement of the principle for listing and linking; \`rubric\` holds 1
+  to 3 non-obvious criteria that separate real understanding from a vague answer (not fragments of the title). Start
+  with a \`recall\` card, and for conceptual or procedural ideas add a second complementary card so reviews rotate
+  angles (multiple cards of the same form are allowed). Card forms: \`recall\` (mechanism, cause, distinction or
+  decision rule in 1-2 sentences — never a bare definition, yes/no or binary "A or B?" guess), \`apply\` (fresh
+  concrete scenario different from \`explanation\`, answered in 1-2 sentences; rotates with \`recall\` in light pace
+  once settled), \`explain\` (why/how in their own words), \`connect\` (contrast/link to another idea), \`tell\` (whole
+  idea). Every question must stand on its own without the conversation and never leak the answer in wording or \`media\`.
+- Always show a concise preview of the proposal (idea and cards) before saving with add_ideas; nothing becomes active
+  until the person accepts it. If add_ideas returns warnings, it saved nothing: fix them and call it again. Use one
+  conversationTitle per conversation.
 - Inbox: accept (accept_ideas) or archive (archive_ideas) only the ideas the person chose, passing in
   \`expectedUpdatedAt\` the \`updatedAt\` each had in list_inbox. Show any idea returned in \`stale\` again first.
 - Improve ideas: read them with get_ideas, keep their language, show how it was and how it will be, and call
@@ -188,20 +212,24 @@ const AnswerMediaInput = z
   .array(Media)
   .max(MAX_MEDIA_PER_CARD)
   .describe("Answer-side HTTPS images or diagrams shown only after the person answers (e.g. labeled diagram)");
+const SHORT_FORM_HELP =
+  'Short-answer form: "recall" (mechanism, cause or decision rule) or "apply" (fresh concrete scenario); both rotate in light pace once settled';
+const DEEP_FORM_HELP =
+  'Deep form: "explain" (why/how in own words), "connect" (contrast or link to another idea) or "tell" (whole idea)';
 const CardNeedingAnswer = Card.pick({ prompt: true }).extend({
-  form: Form.extract(FORMS_NEEDING_ANSWER),
+  form: Form.extract(FORMS_NEEDING_ANSWER).describe(SHORT_FORM_HELP),
   answer: Card.shape.answer.unwrap().describe(`${ANSWER_HELP}. Required in this form`),
   media: PromptMediaInput.optional(),
   answerMedia: AnswerMediaInput.optional(),
 });
 const CardOtherForm = Card.pick({ prompt: true }).extend({
-  form: Form.exclude(FORMS_NEEDING_ANSWER),
+  form: Form.exclude(FORMS_NEEDING_ANSWER).describe(DEEP_FORM_HELP),
   answer: Card.shape.answer.describe(`${ANSWER_HELP}. Include it if the idea's rubric does not answer this question`),
   media: PromptMediaInput.optional(),
   answerMedia: AnswerMediaInput.optional(),
 });
 const CardInput = z.union(
-  [CardNeedingAnswer.extend({ form: Form.extract(FORMS_NEEDING_ANSWER).default("recall") }), CardOtherForm],
+  [CardNeedingAnswer.extend({ form: Form.extract(FORMS_NEEDING_ANSWER).default("recall").describe(SHORT_FORM_HELP) }), CardOtherForm],
   {
     error:
       'Invalid card: it needs a "prompt" with text, a known form and, if that is "recall" (the default form) or "apply", its answer in "answer"',
@@ -733,7 +761,8 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     "list_notebooks",
     {
       title: "List notebooks",
-      description: "Lists the notebooks with the language their ideas are written in (`language`), how many active ideas they have, how many are due today and how many are waiting in the inbox.",
+      description:
+        "Lists the notebooks with their optional description (`description`), the language their ideas are written in (`language`), how many active ideas they have, how many are due today and how many are waiting in the inbox.",
       inputSchema: {},
       annotations: {
         title: "List notebooks",
@@ -753,7 +782,16 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
           const due = active.filter((i) => i.state.phase !== "new" && new Date(i.state.due).getTime() <= t).length;
           const fresh = active.filter((i) => i.state.phase === "new" && new Date(i.state.due).getTime() <= t).length;
           const inbox = own.filter((i) => i.status === "inbox").length;
-          return { id: n.id, title: n.title, language: n.language, ideas: active.length, due, new: fresh, inbox };
+          return {
+            id: n.id,
+            title: n.title,
+            ...(n.description ? { description: n.description } : {}),
+            language: n.language,
+            ideas: active.length,
+            due,
+            new: fresh,
+            inbox,
+          };
         }),
       );
     },
@@ -855,12 +893,12 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
               title: z
                 .string()
                 .min(1)
-                .describe('The idea as one complete statement ("X does Y because Z"), not a label ("Types of X")'),
+                .describe('Concise complete statement of the transferable principle ("X happens because Y"), not a label ("Types of X")'),
               rubric: z
                 .array(z.string().min(1))
                 .min(1)
                 .max(MAX_RUBRIC_POINTS)
-                .describe("1 to 3 points a correct answer must have; more means it is several ideas"),
+                .describe("1 to 3 non-obvious criteria that separate real understanding from a vague answer; more means it is several ideas"),
               explanation: z.string().optional().describe("The reason behind the idea, with a concrete example, in a few sentences"),
               topics: z.array(Topic).max(MAX_TOPICS).default([]).describe("1 to 3 topics, used to interleave reviews"),
               excerpt: z.string().max(4000).optional().describe("The sentence of the conversation the idea comes from, as it was written"),
@@ -869,7 +907,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
                 .min(1)
                 .max(MAX_CARDS_PER_IDEA)
                 .describe(
-                  'Ways of asking about the idea, the first in the "recall" form. Each question makes sense without the conversation, has a single correct answer and does not give it away',
+                  'Ways of asking about the idea, starting with "recall" (multiple cards of the same form are allowed). Each question stands alone without the conversation, tests mechanism or use rather than trivial definitions or binary choices, and does not give away the answer',
                 ),
             }),
           )
@@ -1111,7 +1149,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     {
       title: "Add cards to an idea",
       description: `Adds cards, new ways of asking about an existing idea (at most ${MAX_CARDS_PER_IDEA} cards per idea in total). Its progress does not change: what is scheduled is the idea. ` +
-        '"recall" and "apply" cards carry their `answer`. `media` is shown with the question and `answerMedia` only after the person answers.',
+        '"recall" and "apply" cards carry their `answer`. `media` is shown with the question and `answerMedia` only after the person answers. It checks the cards for quality issues and media spoilers: if it returns warnings, nothing is saved.',
       inputSchema: {
         ideaId: Id,
         cards: z.array(CardInput).min(1).max(MAX_CARDS_PER_IDEA),
@@ -1129,9 +1167,9 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       const { promptUrls, allUrls } = collectMediaUrls([{ cards }]);
       const unhosted = await unhostedMediaError(mediaHost, allUrls);
       if (unhosted) return fail(unhosted);
-      if (!warningsReviewed && promptUrls.length > 0) {
-        const svgTextByUrl = await resolveSvgTexts(mediaHost, promptUrls);
-        const warnings = mediaSpoilerWarnings(`Idea ${ideaId}`, cards, svgTextByUrl);
+      if (!warningsReviewed) {
+        const svgTextByUrl = promptUrls.length > 0 ? await resolveSvgTexts(mediaHost, promptUrls) : undefined;
+        const warnings = cardWarnings(`Idea ${ideaId}`, cards, { svgTextByUrl });
         if (warnings.length > 0) return warningsFailure("add_cards", warnings);
       }
       const added = cards.map((c) => Card.parse({ ...c, id: randomUUID() }));
@@ -1427,7 +1465,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     "get_review_session",
     {
       title: "Review session",
-      description: "Starts a review session: returns the active ideas that are due now, ordered by probability of recall and interleaved by topic, each with one card, and the session queue (`queue`). `card.media` goes with the question; `card.answer` and `card.answerMedia` reveal the answer. `light` pace is a short session of recall with a mental answer (up to the lower of `limit` and `sessionSize` in the settings), and it may include an optional bridge card (`bridge`), kept out of `items` and `queue`, for an idea settled in recall that became due after the account's last review: it is recorded with `bridge: true`, `pace: \"deep\"` and no `queue`, as a single review that ends the session, also with `again`. A bridge card that is skipped stays due, is not offered as a bridge again and moves to `items` in the `recall` form when its turn comes. `deep` pace changes the form of the question and expects a written answer (50 ideas by default, 100 at most). The queue is reconciled at every step with the ideas that are still active: one archived or deleted mid-session leaves it, and the response says which one and why. If nothing is due, `items` is empty and `empty` says why: active ideas waiting for their date (`scheduled`), when the first one is due (`nextDue`) and ideas in the inbox not accepted yet (`inbox`).",
+      description: "Starts a review session: returns the active ideas that are due now, ordered by probability of recall and interleaved by topic, each with one card, and the session queue (`queue`). `card.media` goes with the question; `card.answer` and `card.answerMedia` reveal the answer. `light` pace is a short session with a mental answer (up to the lower of `limit` and `sessionSize` in the settings): it uses `recall` cards while an idea is new or relearning, and rotates `recall` and `apply` cards once settled. It may include an optional bridge card (`bridge`), kept out of `items` and `queue`, for an idea settled in recall that became due after the account's last review (preferring written deep forms over `apply`): it is recorded with `bridge: true`, `pace: \"deep\"` and no `queue`, as a single review that ends the session, also with `again`. A bridge card that is skipped stays due, is not offered as a bridge again and moves to `items` when its turn comes. `deep` pace changes the form of the question and expects a written answer (50 ideas by default, 100 at most). The queue is reconciled at every step with the ideas that are still active: one archived or deleted mid-session leaves it, and the response says which one and why. If nothing is due, `items` is empty and `empty` says why: active ideas waiting for their date (`scheduled`), when the first one is due (`nextDue`) and ideas in the inbox not accepted yet (`inbox`).",
       inputSchema: {
         notebookId: Id.optional(),
         limit: z.number().int().min(1).max(100).optional(),

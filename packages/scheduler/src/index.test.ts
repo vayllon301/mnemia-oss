@@ -133,21 +133,28 @@ describe("planificador", () => {
     expect(again[1]!.entry).toBe(items[1]);
   });
 
-  it("en ligero pregunta en forma recordar; en profundo rota por todas las tarjetas si la idea está asentada", () => {
-    // Las tarjetas vienen desordenadas: en profundo se recorren de la forma más sencilla a la más exigente.
+  it("en ligero usa recordar sin asentar y rota recordar y aplicar al asentarse; en profundo rota por todas", () => {
+    // Las tarjetas vienen desordenadas: se recorren de la forma más sencilla a la más exigente.
     const i = idea("x", "t", ["apply", "recall", "explain"]);
     const at = (reps: number, phase: "new" | "learning" | "review" | "relearning" = "review") => ({
       ...newSchedulingState(now),
       reps,
       phase,
     });
-    expect([0, 1, 2].map((r) => pickCard(i, at(r), "light").form)).toEqual(["recall", "recall", "recall"]);
+    // Ya asentada: en ligero rota entre recall y apply (sin explain); en profundo rota por todas.
+    expect([0, 1, 2, 3].map((r) => pickCard(i, at(r), "light").form)).toEqual(["recall", "apply", "recall", "apply"]);
     expect([0, 1, 2, 3].map((r) => pickCard(i, at(r), "deep").form)).toEqual(["recall", "explain", "apply", "recall"]);
-    // Sin asentar (nueva, o tras fallarla) se sigue en recordar aunque el ritmo sea profundo.
+    // Con varias tarjetas de recordar, también rota entre ellas en ligero.
+    const twoRecall = idea("r2", "t", ["recall", "recall", "explain"]);
+    expect([0, 1, 2].map((r) => pickCard(twoRecall, at(r), "light").id)).toEqual(["r2-0", "r2-1", "r2-0"]);
+    // Sin asentar (nueva, o tras fallarla) se sigue en recordar en ambos ritmos.
+    expect(pickCard(i, at(0, "new"), "light").form).toBe("recall");
+    expect(pickCard(i, at(1, "learning"), "light").form).toBe("recall");
+    expect(pickCard(i, at(5, "relearning"), "light").form).toBe("recall");
     expect(pickCard(i, at(0, "new"), "deep").form).toBe("recall");
     expect(pickCard(i, at(1, "learning"), "deep").form).toBe("recall");
     expect(pickCard(i, at(5, "relearning"), "deep").form).toBe("recall");
-    // Sin tarjeta de recordar, el ritmo ligero usa las que haya.
+    // Sin tarjeta de recordar ni aplicar, el ritmo ligero usa las que haya.
     expect(pickCard(idea("y", "t", ["explain"]), at(5), "light").form).toBe("explain");
   });
 

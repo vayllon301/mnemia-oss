@@ -90,11 +90,13 @@ describe("idioma del servidor MCP", () => {
     expect(missing.data).toContain("language");
     expect((await tool("list_notebooks")).data).toEqual([]);
 
-    await tool("create_notebook", { title: "Biologie", language: "de" });
+    await tool("create_notebook", { title: "Biologie", language: "de", description: "Cell biology principles" });
     await tool("create_notebook", { title: "Biologia", language: "pt-BR" });
-    expect((await tool("list_notebooks")).data).toMatchObject([
-      { title: "Biologie", language: "de" },
+    const listed = (await tool("list_notebooks")).data as { title: string; language: string; description?: string }[];
+    expect(listed).toMatchObject([
+      { title: "Biologie", language: "de", description: "Cell biology principles" },
       { title: "Biologia", language: "pt-BR" },
     ]);
+    expect(listed[1]).not.toHaveProperty("description");
   });
 });

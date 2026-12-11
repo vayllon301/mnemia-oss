@@ -379,12 +379,31 @@ describe("situación de idea, puente, retención y actividad diaria", () => {
     const picked = pickBridge(candidates, "light", { now, recalledIds });
     expect(picked?.item.idea.id).toBe("fuerte");
     expect(picked?.card.form).toBe("explain");
+    // Si la idea tiene formas elaboradas (`explain`, `connect`, `tell`), la puente las prefiere antes que `apply`.
     const next = pickBridge(
-      [{ idea: multi("fuerte", ["apply", "recall", "explain"]), state: settled(30, 2) }],
+      [{ idea: multi("fuerte", ["apply", "recall", "explain", "connect"]), state: settled(30, 2) }],
       "light",
       { now, recalledIds },
     );
-    expect(next?.card.form).toBe("apply");
+    expect(next?.card.form).toBe("connect");
+    // Si solo tiene `recall` y `apply`, la puente recurre a `apply`.
+    const applyFallback = pickBridge(
+      [{ idea: multi("fuerte", ["recall", "apply"]), state: settled(30, 1) }],
+      "light",
+      { now, recalledIds },
+    );
+    expect(applyFallback?.card.form).toBe("apply");
+    // Una candidata con forma elaborada (`explain`) tiene prioridad sobre otra más estable que solo tenga `apply`.
+    const writtenOverApply = pickBridge(
+      [
+        { idea: multi("fuerte", ["recall", "apply"]), state: settled(80, 5) },
+        { idea: multi("media", ["recall", "explain"]), state: settled(10, 2) },
+      ],
+      "light",
+      { now, recalledIds },
+    );
+    expect(writtenOverApply?.item.idea.id).toBe("media");
+    expect(writtenOverApply?.card.form).toBe("explain");
 
     // En planSession (ligero), la idea puente se reserva fuera de items y no se pregunta dos veces.
     const planned = planSession(candidates, now, { pace: "light", sessionSize: 15, recalledIds });
@@ -393,7 +412,8 @@ describe("situación de idea, puente, retención y actividad diaria", () => {
     expect(planned.items.some((i) => i.entry.idea.id === "fuerte")).toBe(false);
     expect(planned.items.every((i) => i.card.form === "recall")).toBe(true);
 
-    // Si solo queda esa idea vencida (p. ej. tras saltar la puente), entra en items en la siguiente sesión.
+    // Si solo queda esa idea vencida (p. ej. tras saltar la puente), entra en items en la siguiente sesión
+    // rotando entre sus tarjetas ligeras (`recall` y `apply`).
     const alone = planSession(
       [{ idea: multi("fuerte", ["apply", "recall", "explain"]), state: settled(30, 1), status: "active" as const }],
       now,
@@ -401,7 +421,7 @@ describe("situación de idea, puente, retención y actividad diaria", () => {
     );
     expect(alone.bridge).toBeUndefined();
     expect(alone.items.map((i) => i.entry.idea.id)).toEqual(["fuerte"]);
-    expect(alone.items[0]?.card.form).toBe("recall");
+    expect(alone.items[0]?.card.form).toBe("apply");
   });
 
   it("la tarjeta puente no atrapa una idea vencida dos sesiones seguidas al saltarla", () => {

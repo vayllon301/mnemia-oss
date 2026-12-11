@@ -138,9 +138,13 @@ export function buildSession(
 /**
  * Elige con qué tarjeta guardada preguntar por una idea.
  *
- * - En ritmo ligero, o mientras la idea no esté asentada (nueva, aprendiéndose
- *   o reaprendiéndose tras un fallo), se pregunta en forma `recall`, si la
- *   idea tiene alguna tarjeta así: fallar no debe llevar a una forma más difícil.
+ * - Mientras la idea no esté asentada (nueva, aprendiéndose o reaprendiéndose
+ *   tras un fallo), se pregunta en forma `recall`, si la idea tiene alguna
+ *   tarjeta así: fallar no debe llevar a una forma más difícil.
+ * - En ritmo ligero con la idea asentada, se rota por las tarjetas de respuesta
+ *   breve (`recall` y `apply`, ordenadas por la escalera), si las hay: así una
+ *   sesión corta sigue respondiéndose en segundos sin repetir siempre la misma
+ *   redacción ni limitarse a datos planos.
  * - En ritmo profundo con la idea asentada, se rota por todas las tarjetas, de
  *   la forma más sencilla a la más exigente.
  *
@@ -152,8 +156,17 @@ export function pickCard(idea: Idea, state: SchedulingState, pace: Pace = "light
   const recall = idea.cards.filter((c) => c.form === "recall");
   const settled = state.phase === "review";
   const ladder = (c: Card) => Form.options.indexOf(c.form);
-  const candidates =
-    (pace === "light" || !settled) && recall.length > 0 ? recall : [...idea.cards].sort((a, b) => ladder(a) - ladder(b));
+  let candidates: Card[];
+  if (!settled && recall.length > 0) {
+    candidates = recall;
+  } else if (pace === "light") {
+    const quick = idea.cards
+      .filter((c) => c.form === "recall" || c.form === "apply")
+      .sort((a, b) => ladder(a) - ladder(b));
+    candidates = quick.length > 0 ? quick : [...idea.cards].sort((a, b) => ladder(a) - ladder(b));
+  } else {
+    candidates = [...idea.cards].sort((a, b) => ladder(a) - ladder(b));
+  }
   // El formato garantiza al menos una tarjeta por idea.
   return candidates[state.reps % candidates.length]!;
 }
@@ -235,18 +248,20 @@ export interface BridgeOptions {
  * Tarjeta puente al final de una sesión ligera (ADR 0003): reserva una única
  * idea activa, vencida, asentada (`phase === "review"`), con evidencia de
  * acierto en `recall`, vencida después del último repaso de la cuenta y con
- * alguna tarjeta profunda (`explain`, `apply`, `connect` o `tell`), para
- * ofrecerla al final en lugar de su tarjeta de recordar.
+ * alguna tarjeta profunda (`explain`, `connect` o `tell`; o `apply` si no hay
+ * ninguna de esas tres), para ofrecerla al final en ritmo profundo.
  *
  * Hipótesis sin datos de uso detrás:
- * - Elegir la candidata más estable (para subir el esfuerzo donde ya hay base)
- *   y rotar por sus tarjetas profundas en el orden de la escalera de formas.
+ * - Elegir la candidata más estable (para subir el esfuerzo donde ya hay base),
+ *   preferir las formas de respuesta elaborada (`explain`, `connect`, `tell`)
+ *   porque `apply` ya rota en el propio ritmo ligero, y rotar por ellas en el
+ *   orden de la escalera de formas.
  * - Reservarla fuera de `items` para que sea un único repaso de la idea en la
  *   sesión (si se acepta cuenta para FSRS según ADR 0001).
  * - Exigir `state.due > lastReviewedAt` para evitar estado adicional y que una
  *   puente saltada no vuelva a reservarse sesión tras sesión: en cuanto la
  *   persona repasa cualquier otra idea, la saltada deja de ser elegible como
- *   puente y entra en `items` con su tarjeta de recordar.
+ *   puente y entra en `items`.
  */
 export function pickBridge(
   candidates: ScheduledIdea[],
@@ -262,7 +277,7 @@ export function pickBridge(
         ? new Date(options.lastReviewedAt).getTime()
         : latestStateReviewMs(candidates, nowMs);
   const ladder = (c: Card) => Form.options.indexOf(c.form);
-  let best: { item: ScheduledIdea; deepCards: Card[] } | undefined;
+  let best: { item: ScheduledIdea; deepCards: Card[]; hasWritten: boolean } | undefined;
   for (const item of candidates) {
     if (item.status && item.status !== "active") continue;
     if (item.state.phase !== "review") continue;
@@ -270,14 +285,22 @@ export function pickBridge(
     if (dueMs > nowMs) continue;
     if (lastReviewMs !== undefined && dueMs <= lastReviewMs) continue;
     if (!options.recalledIds.has(item.idea.id)) continue;
-    const deepCards = item.idea.cards.filter((c) => c.form !== "recall").sort((a, b) => ladder(a) - ladder(b));
+    const writtenCards = item.idea.cards
+      .filter((c) => c.form === "explain" || c.form === "connect" || c.form === "tell")
+      .sort((a, b) => ladder(a) - ladder(b));
+    const hasWritten = writtenCards.length > 0;
+    const deepCards = hasWritten
+      ? writtenCards
+      : item.idea.cards.filter((c) => c.form === "apply").sort((a, b) => ladder(a) - ladder(b));
     if (deepCards.length === 0) continue;
     if (
       !best ||
-      item.state.stability > best.item.state.stability ||
-      (item.state.stability === best.item.state.stability && item.state.reps > best.item.state.reps)
+      (hasWritten && !best.hasWritten) ||
+      (hasWritten === best.hasWritten &&
+        (item.state.stability > best.item.state.stability ||
+          (item.state.stability === best.item.state.stability && item.state.reps > best.item.state.reps)))
     ) {
-      best = { item, deepCards };
+      best = { item, deepCards, hasWritten };
     }
   }
   if (!best) return undefined;
