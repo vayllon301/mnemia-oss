@@ -67,6 +67,66 @@ async function seeded(timeZone: string | null = "Europe/Madrid") {
 }
 
 describe("servidor MCP", () => {
+  it("conecta temas dentro y fuera de un cuaderno sin calificar ni exponer tarjetas", async () => {
+    const { client, tool, notebook, ids, store } = await seeded();
+    const context = async (goal: string, args = {}) => (await tool("get_learning_context", { goal, ...args })).data;
+    const prompts = (await client.listPrompts()).prompts.map(p => p.name);
+    for (const goal of ["study", "connect", "analogy", "tension", "health"]) {
+      expect(prompts).toContain("learning_" + goal);
+      const prompt = await client.getPrompt({ name: "learning_" + goal });
+      expect(JSON.stringify(prompt.messages)).toContain("get_learning_context");
+    }
+    expect(await context("connect")).toMatchObject({ enoughSettled: false, settled: [] });
+    expect((await tool("get_learning_context", { goal: "connect", focusId: ids[1] })).isError).toBe(true);
+    await tool("record_review", { ideaId: ids[0], form: "recall", grade: "easy" });
+    const analogy = await context("analogy", { focusId: ids[1] });
+    expect(analogy).toMatchObject({ enoughSettled: true, focus: { id: ids[1], phase: "new" }, settled: [{ id: ids[0] }] });
+    expect(analogy.settled[0]).not.toHaveProperty("cards");
+    expect(analogy.settled[0]).not.toHaveProperty("excerpt");
+    await tool("record_review", { ideaId: ids[1], form: "recall", grade: "easy" });
+    const other = (await tool("create_notebook", { title: "Energía", language: "es" })).data;
+    const source = (await store.listIdeas(notebook.id))[0]!;
+    await store.addIdeas([{
+      idea: {
+        ...source.idea,
+        id: "solar", notebookId: other.id, topics: ["energía"],
+        title: "Un panel transforma luz en electricidad",
+        rubric: ["Energía luminosa de entrada", "Energía eléctrica de salida"],
+        cards: [{ id: "panel", form: "recall", prompt: "¿Qué transforma un panel solar fotovoltaico?", media: [] }],
+      },
+      state: source.state,
+    }]);
+    const before = await store.listIdeas();
+    const scoped = await context("connect", { notebookId: notebook.id, focusId: ids[0] });
+    expect(scoped).toMatchObject({ enoughSettled: true, settled: [{ id: ids[1] }] });
+    expect((await context("tension", { focusId: ids[0] })).settled.map((i: { id: string }) => i.id)).toEqual([ids[1], "solar"]);
+    expect((await context("connect", { limit: 2, offset: 2 })).settled).toHaveLength(1);
+    expect((await tool("get_learning_context", { goal: "analogy", notebookId: notebook.id, focusId: "solar" })).isError).toBe(true);
+    expect((await tool("get_learning_context", { notebookId: "unknown" })).isError).toBe(true);
+    expect(await store.listIdeas()).toEqual(before);
+    expect(await store.listReviews()).toHaveLength(2);
+    await client.close();
+  });
+
+  it("separa fallos recientes de la fase actual y limita la salud a ideas activas", async () => {
+    const { client, tool, ids, notebook } = await seeded();
+    const extra = (await tool("add_ideas", { notebookId: notebook.id, ideas: [cloroplasto] })).data;
+    await tool("record_review", { ideaId: ids[1], form: "recall", grade: "again" });
+    await tool("record_review", { ideaId: ids[1], form: "recall", grade: "again" });
+    const study = (await tool("get_learning_context")).data;
+    expect(study).toMatchObject({ active: 2, weak: [{ id: ids[1] }], recentFailures: [{ id: ids[1], recentMisses: { count: 2 } }] });
+    const health = async () => (await tool("get_learning_context", { goal: "health" })).data;
+    expect((await health()).candidates[0]).toMatchObject({ id: ids[1], signals: ["repeated-miss", "recall-only"] });
+    await tool("accept_ideas", { ideaIds: extra.ids });
+    expect((await health()).candidates[0].sameTitleIds).toEqual(extra.ids);
+    clock = new Date("2027-01-10T09:00:00.000Z");
+    expect((await tool("get_learning_context")).data.recentFailures).toEqual([]);
+    await tool("archive_ideas", { ideaIds: [ids[1]] });
+    expect((await health()).candidates).toMatchObject([{ id: extra.ids[0], sameTitleIds: [] }]);
+    expect((await tool("get_learning_context", { goal: "analogy", focusId: ids[1] })).isError).toBe(true);
+    await client.close();
+  });
+
   it("se presenta con nombre, web e icono, para que el cliente no ponga el icono genérico", async () => {
     const { client } = await connect();
     const info = client.getServerVersion();
@@ -117,6 +177,7 @@ describe("servidor MCP", () => {
       "archive_ideas",
       "create_notebook",
       "get_ideas",
+      "get_learning_context",
       "get_review_session",
       "get_settings",
       "get_stats",

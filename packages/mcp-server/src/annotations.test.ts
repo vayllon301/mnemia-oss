@@ -49,7 +49,7 @@ describe("anotaciones de herramientas MCP", () => {
 
   it("expone anotaciones completas y coherentes en cada herramienta", async () => {
     const tools = await listToolsFor();
-    expect(tools).toHaveLength(18);
+    expect(tools).toHaveLength(19);
     const byName = new Map(tools.map((t) => [t.name, t.annotations]));
 
     for (const tool of tools) {
@@ -62,7 +62,7 @@ describe("anotaciones de herramientas MCP", () => {
       expect(tool.annotations?.openWorldHint).toBe(false);
     }
 
-    for (const readOnly of ["list_notebooks", "list_ideas", "get_ideas", "list_inbox", "get_settings", "get_review_session", "get_stats"]) {
+    for (const readOnly of ["list_notebooks", "list_ideas", "get_ideas", "get_learning_context", "list_inbox", "get_settings", "get_review_session", "get_stats"]) {
       expect(byName.get(readOnly), readOnly).toMatchObject({
         readOnlyHint: true,
         destructiveHint: false,
@@ -120,7 +120,7 @@ describe("anotaciones de herramientas MCP", () => {
         },
       },
     });
-    expect(tools).toHaveLength(21);
+    expect(tools).toHaveLength(22);
     const byName = new Map(tools.map((t) => [t.name, t.annotations]));
     expect(byName.get("save_diagram")).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
     expect(byName.get("create_image_upload_link")).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });

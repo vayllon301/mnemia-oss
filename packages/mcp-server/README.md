@@ -52,6 +52,7 @@ French and German, and stays quiet in others.
 | Proposals | `add_ideas`, `list_inbox`, `accept_ideas`, `archive_ideas`, `restore_ideas` |
 | Ideas | `list_ideas`, `get_ideas`, `update_idea`, `add_cards`, `link_ideas`, `unlink_ideas` |
 | Reviews | `get_review_session`, `record_review`, `get_stats` |
+| Study advice and exercises | `get_learning_context` |
 | Settings | `get_settings`, `update_settings` |
 | Media *(when a host attaches `media`)* | `save_diagram`, `create_image_upload_link`, `upload_image` (`io.modelcontextprotocol/files`) |
 
@@ -61,6 +62,35 @@ otherwise 24 hours later), once you have accepted it. When nothing is due,
 `get_review_session` returns no `items`, and `empty` says why: `scheduled` is how many
 active ideas are waiting, `nextDue` is when the first of them is due (`null` if there
 are none) and `inbox` is how many ideas you have not accepted yet.
+
+## Learning across subjects
+
+Try “Find two ideas I know from different subjects. Let me work out the
+connection, its limits and a prediction in a new case.” Clients with MCP
+prompts also offer `learning_connect`, `learning_analogy`, `learning_tension`,
+`learning_study` and `learning_health`.
+
+`get_learning_context` is read-only. It returns active ideas for the signed-in
+person, optionally scoped by `notebookId`. Each group defaults to 8 entries
+(`limit` 2–20, `offset` per group). Choose a `goal`:
+
+| Goal | What the assistant receives |
+| --- | --- |
+| `study` (default) | Ready count, ideas in learning or relearning, misses in the last 30 days and a sample of settled ideas |
+| `connect` | Settled ideas to compare across contexts, including within one notebook |
+| `analogy` | A familiar example for learning a concept in the conversation or an unfamiliar saved idea |
+| `tension` | Settled ideas to examine for competing objectives, exceptions and changes of assumptions |
+| `health` | Candidates with repeated titles, repeated misses, wording warnings or only recall cards |
+
+For an exercise, `focusId` pins one source idea. It must be settled (FSRS
+phase `review`) except when learning by analogy. The server samples across
+topics and provides rubrics. The chat assistant checks for a defensible
+relationship and can decline to suggest a pair. It asks one question at a
+time, gives feedback and leaves the schedule and streak alone. Keep this
+separate from a scheduled review because titles and rubrics can reveal answers.
+
+Health signals are prompts for inspection. Check the actual cards and ask
+for approval before making any change. Nothing is automatically merged or saved.
 
 ## Use your own storage
 
