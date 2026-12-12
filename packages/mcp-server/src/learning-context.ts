@@ -90,7 +90,10 @@ export function learningContext(
     ...base, guide: base.guide + " " + exercise,
     settledCount: settled.length,
     hasMoreSources: known.length > offset + limit,
-    enoughSettled: known.length >= (goal === "analogy" || focus ? 1 : 2),
+    // En analogía, un foco asentado ya es el ejemplo conocido.
+    enoughSettled: goal === "analogy" && focus?.state.phase === "review"
+      ? true
+      : known.length >= (goal === "analogy" || focus ? 1 : 2),
     focus: focus ? source(focus) : null,
     settled: diverse(known).map(source),
     ...(goal === "analogy" && !focus ? { targets: diverse(targets).map(source) } : {}),
