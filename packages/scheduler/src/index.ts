@@ -8,3 +8,4 @@ export * from "./queue.js";
 export * from "./streak.js";
 export * from "./overview.js";
 export * from "./time.js";
+export * from "./progress.js";

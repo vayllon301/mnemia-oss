@@ -465,6 +465,7 @@ describe("servidor MCP", () => {
       inbox: 0,
       cards: 3,
       reviews: 1,
+      progress: { byForm: [{ form: "recall", attempts: 1, again: 0 }], practiceIdeaId: null },
       // Un repaso basta para que hoy cuente.
       streak: { days: 1, todayDone: true, remainingToday: 0, freezes: 0 },
     });

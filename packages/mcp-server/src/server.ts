@@ -28,6 +28,7 @@ import {
   currentIdeaId,
   isFinished,
   isValidTimeZone,
+  learningProgress,
   lastReviewedAt,
   lightFeedback,
   planSession,
@@ -1798,7 +1799,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     "get_stats",
     {
       title: "Stats",
-      description: "Summary of progress, streak (if there is a time zone in the settings), retention and calibration.",
+      description: "Summary of progress, streak (if there is a time zone in the settings), retention and calibration. Progress counts the first review per active idea, form and local day over 30 days. A suggested practice is optional, never a diagnosis or a scheduled review.",
       inputSchema: {},
       annotations: {
         title: "Stats",
@@ -1826,6 +1827,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         cards: ideas.reduce((n, i) => n + i.idea.cards.length, 0),
         reviews: reviews.length,
         streak: settings.timeZone ? streak(reviews, at, { timeZone: settings.timeZone }) : null,
+        progress: learningProgress(new Set(ideas.filter(i => i.status === "active").map(i => i.idea.id)), reviews, at, settings.timeZone),
         retention: retention(liveReviews, at),
         calibration: calibration(reviews),
       });
