@@ -35,6 +35,8 @@ export interface Settings {
   timeZone: string | null;
   /** Ideas por sesión ligera (1–100, por defecto 15). */
   sessionSize: number;
+  /** Missing in older stores means enabled. Only the owner can change it outside MCP. */
+  personalizedExplanations?: boolean;
 }
 
 /** Idea almacenada con su progreso y su situación para la persona. */
@@ -181,6 +183,8 @@ export interface Store {
   review(review: StoreReviewInput): Promise<ReviewOutcome>;
   /** Todos los repasos (incluidos los de ideas borradas), ordenados por `(reviewedAt, id)`. */
   listReviews(): Promise<Review[]>;
+  /** Optional indexed lookup for a small teaching context. */
+  listReviewsForIdeas?(ids: string[]): Promise<Review[]>;
   getSettings(): Promise<Settings>;
   updateSettings(patch: Partial<Settings>, options?: { at?: Date }): Promise<Settings>;
 }
@@ -209,7 +213,7 @@ export interface StoreData {
   settings: Settings;
 }
 
-export const defaultSettings = (): Settings => ({ timeZone: null, sessionSize: DEFAULT_SESSION_SIZE });
+export const defaultSettings = (): Settings => ({ timeZone: null, sessionSize: DEFAULT_SESSION_SIZE, personalizedExplanations: true });
 
 const empty = (): StoreData => ({
   version: STORE_VERSION,
@@ -411,7 +415,9 @@ export function applySettingsPatch(current: Settings, patch: Partial<Settings>):
     }
     sessionSize = patch.sessionSize;
   }
-  return { timeZone, sessionSize };
+  const personalizedExplanations = patch.personalizedExplanations ?? current.personalizedExplanations ?? true;
+  if (typeof personalizedExplanations !== "boolean") throw new RangeError("Expected a boolean preference");
+  return { timeZone, sessionSize, personalizedExplanations };
 }
 
 /**
@@ -736,7 +742,7 @@ function documentStore(
         const current = { ...defaultSettings(), ...d.settings };
         const next = applySettingsPatch(current, patch);
         const tzChanged = next.timeZone !== current.timeZone;
-        const changed = tzChanged || next.sessionSize !== current.sessionSize;
+        const changed = tzChanged || next.sessionSize !== current.sessionSize || next.personalizedExplanations !== current.personalizedExplanations;
         if (!changed) return [next, false];
         d.settings = next;
         if (tzChanged) {

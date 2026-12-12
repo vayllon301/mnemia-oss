@@ -3,10 +3,11 @@ import { interleaveByTopic } from "@mnemia/scheduler";
 import { proposalWarnings } from "./proposal.js";
 import type { StoredIdea } from "./store.js";
 
-export const goals = ["study", "connect", "analogy", "tension", "health"] as const;
+export const goals = ["teach", "study", "connect", "analogy", "tension", "health"] as const;
 type Goal = (typeof goals)[number];
 
 export const guides: Record<Goal, string> = {
+  teach: "Teach the requested topic directly. Build on a relevant settled idea, skip familiar basics and use a concrete analogy only when sound, explaining its limits. Briefly check uncertain prerequisites or distinguish contrasts when helpful. Phase is not mastery, a past miss is not a current gap and a contrast link is not evidence of a mistake. With no useful match, explain normally. Never grade, save or mention private study history unasked.",
   study: "Suggest one concrete next step using what is due and recent mistakes. Distinguish a recent miss from a current difficulty. For a scheduled review start get_review_session and reveal only its question.",
   connect: "Choose two settled ideas with a shared mechanism in different contexts. A different notebook is neither required nor sufficient. Ask the learner to map the mechanism, then where the analogy breaks, then to predict an outcome in a third unfamiliar case.",
   analogy: "Use one settled idea to teach the new concept in the conversation or an unfamiliar idea here. A settled focus is the familiar example. Otherwise the focus is the target. Give just enough of the new case to reason about it. Ask the learner to predict what happens from the familiar mechanism, identify a limit, then transfer it to a fresh example.",
@@ -20,7 +21,7 @@ export function learningContext(
   ideas: StoredIdea[],
   reviews: Review[],
   now: Date,
-  goal: Goal,
+  goal: Exclude<Goal, "teach">,
   limit: number,
   offset: number,
   focusId?: string,

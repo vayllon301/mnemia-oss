@@ -71,7 +71,7 @@ describe("servidor MCP", () => {
     const { client, tool, notebook, ids, store } = await seeded();
     const context = async (goal: string, args = {}) => (await tool("get_learning_context", { goal, ...args })).data;
     const prompts = (await client.listPrompts()).prompts.map(p => p.name);
-    for (const goal of ["study", "connect", "analogy", "tension", "health"]) {
+    for (const goal of ["teach", "study", "connect", "analogy", "tension", "health"]) {
       expect(prompts).toContain("learning_" + goal);
       const prompt = await client.getPrompt({ name: "learning_" + goal });
       expect(JSON.stringify(prompt.messages)).toContain("get_learning_context");
@@ -97,6 +97,10 @@ describe("servidor MCP", () => {
       state: source.state,
     }]);
     const before = await store.listIdeas();
+    const teach = await context("teach", { topic: "energia", terms: ["mitocondria"] });
+    expect(teach.ideas.map((i: { id: string }) => i.id)).toEqual(["solar", ids[0]]);
+    expect(teach.ideas[1].lastAttempt.grade).toBe("easy");
+    expect((await context("teach", { topic: "energia", notebookId: notebook.id })).ideas).toEqual([]);
     const scoped = await context("connect", { notebookId: notebook.id, focusId: ids[0] });
     expect(scoped).toMatchObject({ enoughSettled: true, settled: [{ id: ids[1] }] });
     expect((await context("tension", { focusId: ids[0] })).settled.map((i: { id: string }) => i.id)).toEqual([ids[1], "solar"]);
@@ -105,6 +109,26 @@ describe("servidor MCP", () => {
     expect((await tool("get_learning_context", { notebookId: "unknown" })).isError).toBe(true);
     expect(await store.listIdeas()).toEqual(before);
     expect(await store.listReviews()).toHaveLength(2);
+    await client.close();
+  });
+
+  it("explica sin abrir otros cuadernos a mano, acota la evidencia y respeta la desactivación", async () => {
+    const { client, tool, ids, store } = await seeded();
+    const teach = async (topic: string) => (await tool("get_learning_context", { goal: "teach", topic })).data;
+    await tool("link_ideas", { links: [{ from: ids[0], to: ids[1], type: "contrast" }] });
+    await tool("record_review", { ideaId: ids[0], form: "recall", grade: "again" });
+    const result = await teach("celula");
+    expect(result.ideas).toMatchObject([
+      { id: ids[0], missesLast30Days: 1, lastAttempt: { grade: "again" }, links: [{ type: "contrast", ideaId: ids[1] }] },
+      { id: ids[1], missesLast30Days: 0, lastAttempt: null },
+    ]);
+    expect(Object.keys(result.ideas[0]).sort()).toEqual(["id", "lastAttempt", "links", "missesLast30Days", "phase", "rubric", "title"]);
+    expect((await teach("cel")).ideas).toEqual([]);
+    await tool("archive_ideas", { ideaIds: [ids[1]] });
+    expect((await teach("célula")).ideas).toMatchObject([{ id: ids[0], links: [] }]);
+    await store.updateSettings({ personalizedExplanations: false });
+    expect(await teach("célula")).toMatchObject({ enabled: false, ideas: [] });
+    expect(await store.listReviews()).toHaveLength(1);
     await client.close();
   });
 
@@ -647,7 +671,7 @@ describe("servidor MCP", () => {
       // Otra instancia (otro arranque del servidor) lee cuadernos, situación y ajustes.
       const reloaded = jsonFileStore(file);
       expect(await reloaded.listNotebooks()).toMatchObject([{ id: "n1", title: "Biología" }]);
-      expect(await reloaded.getSettings()).toEqual({ timeZone: "Europe/Madrid", sessionSize: 10 });
+      expect(await reloaded.getSettings()).toEqual({ timeZone: "Europe/Madrid", sessionSize: 10, personalizedExplanations: true });
       expect((await reloaded.getIdea("i1"))?.status).toBe("inbox");
       expect(await reloaded.getIdea("__proto__")).toMatchObject({
         status: "archived",
@@ -877,12 +901,13 @@ describe("servidor MCP", () => {
   it("get_settings, update_settings y restore_ideas funcionan en autoalojado y no esconden ideas ya disponibles", async () => {
     const store = memoryStore(undefined, { now: () => clock });
     const { tool } = await connect(store);
-    expect((await tool("get_settings")).data).toEqual({ timeZone: null, sessionSize: 15 });
+    expect((await tool("get_settings")).data).toEqual({ timeZone: null, sessionSize: 15, personalizedExplanations: true });
 
     // Configura Madrid y crea una idea a las 23:30 de Madrid (22:30 UTC) → disponible a las 23:00 UTC.
     expect((await tool("update_settings", { timeZone: "Europe/Madrid", sessionSize: 8 })).data).toEqual({
       timeZone: "Europe/Madrid",
       sessionSize: 8,
+      personalizedExplanations: true,
     });
     const nb = (await tool("create_notebook", { title: "Geografía", language: "es" })).data;
     clock = new Date("2026-12-07T22:30:00.000Z");

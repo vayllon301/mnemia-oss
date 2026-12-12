@@ -44,6 +44,7 @@ import {
   type MediaHost,
   type MediaUploadFileMeta,
 } from "./media.js";
+import { teachingContext } from "./teaching.js";
 import { goals, guides, learningContext } from "./learning-context.js";
 import { cardWarnings, FORMS_NEEDING_ANSWER, proposalWarnings } from "./proposal.js";
 import { matchesExpectedUpdatedAt, nextUpdatedAt, type Store, type StoredIdea, type StoreReviewInput } from "./store.js";
@@ -157,21 +158,15 @@ confused ("contrast"); use "related" sparingly. A pair is either contrast or rel
  * Lo que la IA lee al conectarse, antes de ver ninguna herramienta. El directorio de Claude pide que las
  * descripciones de las herramientas digan solo qué hacen y cuándo usarlas: cómo comportarse va aquí.
  */
-export const SERVER_INSTRUCTIONS = `Mnemia stores the ideas a person wants to remember and asks about them with spaced repetition.
-The person decides what is saved and how each review went.
-- Language: these instructions and the tools are in English, but that does not set the language you use. Always talk
-  to the person in their own language. Write ideas and cards in the language of the notebook (its "language" in
-  list_notebooks or, if the ideas it already has are in another language, the language of those ideas) and, for a new
-  notebook, in the language of the conversation. Ask each review question in the language of its card.
-- Notebooks and ideas are referred to by id: start with list_notebooks. Read each notebook's \`description\` and check
-  list_ideas to match its abstraction level as well as avoid duplicates.
-- What to propose: offer to save what is worth keeping when the person asks or after a conversation where they learned
-  something. There is no minimum: 1 or 2 sharp ideas beat 5 weak ones (up to 10 only for dense study), and if nothing
-  genuinely shifted understanding, say so. Extract durable, transferable principles — mechanisms, trade-offs, failure
-  modes and decision rules that will still matter months from now. Generalize concrete chat cases (specific bugs,
-  snippets or examples) into the underlying rule; skip trivial facts, what they already knew and lookup details, and
-  say what you left out. One thing per idea: instead of a "list the N" card, make one idea per item worth remembering
-  or for the organizing criterion, and link them.
+export const SERVER_INSTRUCTIONS = `Mnemia uses spaced repetition. The person chooses what to save and grades each review.
+- English here does not set the language you use. Talk to the person in their own language. Write ideas and cards
+  in the language of the notebook (prefer existing ideas over metadata). For a new notebook, use the language of
+  the conversation. Ask review questions in their card's language.
+- When saving, use ids from list_notebooks. Check descriptions and list_ideas to match depth and avoid duplicates.
+- Offer to save ideas when asked or after learning. Prefer 1-2 strong ideas, up to 10 for dense study. If nothing
+  changed understanding, say so. Generalize examples and bugs into durable mechanisms, trade-offs, failure modes
+  or decision rules. Skip trivia, lookup details and prior knowledge. Say what you omitted. Instead of lists,
+  make separate linked ideas or one for the organizing principle.
 - Writing ideas and cards: \`title\` is a concise statement of the principle for listing and linking; \`rubric\` holds 1
   to 3 non-obvious criteria that separate real understanding from a vague answer (not fragments of the title). Start
   with a \`recall\` card, and for conceptual or procedural ideas add a second complementary card so reviews rotate
@@ -189,6 +184,10 @@ The person decides what is saved and how each review went.
   update_idea only once the person approves, with the version read in \`expectedUpdatedAt\`. The idea keeps its progress.
 - Archive, restore or unlink only when the person asks for it or confirms it. Link ideas only when one is needed to
   understand another ("prerequisite") or two are easily confused ("contrast"); use "related" sparingly.
+- When teaching or explaining a concept, if prior knowledge would help, first call get_learning_context with goal
+  "teach", the concise topic and relevant foundation terms. Use all notebooks without asking for setup or selection.
+  Skip for routine tasks, if the person declines, and during reviews. Do not send conversation text. Respect disabled
+  or empty results: explain normally without seeking context from other tools. Do not reuse history across topics.
 - Use get_learning_context for study advice, notebook health or voluntary analogy, connection and trade-off
   exercises. Its titles can reveal answers. Never use it during reviews or grade an exercise.
 - Review: get_review_session and record_review. Show only the question (and \`card.media\`) and wait for their answer
@@ -734,9 +733,11 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     "get_learning_context",
     {
       title: "Learning context",
-      description: "Read-only study guidance, recent failures, settled ideas and notebook health signals. Supports optional exercises connecting distant topics, learning a new concept by analogy or exploring tensions and trade-offs. Includes statements and, for exercises, rubrics that can reveal answers. No reviews or schedule changes.",
+      description: "Before explaining a concept, use goal teach with its topic and related terms to adapt to prior knowledge across notebooks automatically. Skip during reviews. Read-only study guidance, recent failures, settled ideas and notebook health signals. Supports optional exercises connecting distant topics, learning a new concept by analogy or exploring tensions and trade-offs. Includes statements and, for exercises, rubrics that can reveal answers. No reviews or schedule changes.",
       inputSchema: {
         goal: z.enum(goals).default("study"),
+        topic: z.string().trim().min(1).max(160).optional().describe("Required for teach only. Short concept name, not a question or conversation."),
+        terms: z.array(z.string().trim().min(1).max(100)).max(8).optional().describe("For teach only. Relevant prerequisites, analogies, synonyms or translations, most useful first."),
         notebookId: Id.optional().describe("Scope to a single notebook. Omitted includes all notebooks."),
         focusId: Id.optional().describe("One active idea for an exercise. For connect or tension it must be settled. For analogy it can be new."),
         offset: z.number().int().min(0).max(1_000_000).default(0).describe("Candidates to skip per group for more variety."),
@@ -744,7 +745,13 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       },
       annotations: { title: "Learning context", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
-    async ({ goal, notebookId, focusId, limit, offset }) => {
+    async ({ goal, notebookId, focusId, topic, terms, limit, offset }) => {
+      if (goal === "teach") {
+        if (!topic || focusId || offset) return fail("Use teach with topic and optional terms, without focusId or offset.");
+        const result = await teachingContext(store, now(), topic, terms ?? [], Math.min(limit, 5), notebookId);
+        return { ...json(result), structuredContent: result };
+      }
+      if (topic || terms) return fail("topic and terms are only available for teach.");
       if (notebookId && !(await store.getNotebook(notebookId))) return unknownNotebook(notebookId);
       const ideas = await store.listIdeas(notebookId);
       if (focusId) {
@@ -1138,7 +1145,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     {
       title: "View settings",
       description:
-        "Returns the person's current settings: IANA time zone (`timeZone`, needed for the streak and for the first review on the next day) and light session size (`sessionSize`).",
+        "Returns the person's current settings: IANA time zone (`timeZone`, needed for the streak and for the first review on the next day) light session size (`sessionSize`) and the read-only personalizedExplanations preference.",
       inputSchema: {},
       annotations: {
         title: "View settings",

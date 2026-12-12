@@ -68,7 +68,7 @@ are none) and `inbox` is how many ideas you have not accepted yet.
 Try “Find two ideas I know from different subjects. Let me work out the
 connection, its limits and a prediction in a new case.” Clients with MCP
 prompts also offer `learning_connect`, `learning_analogy`, `learning_tension`,
-`learning_study` and `learning_health`.
+`learning_study`, `learning_health` and `learning_teach`.
 
 `get_learning_context` is read-only. It returns active ideas for the signed-in
 person, optionally scoped by `notebookId`. Each group defaults to 8 entries
@@ -76,11 +76,20 @@ person, optionally scoped by `notebookId`. Each group defaults to 8 entries
 
 | Goal | What the assistant receives |
 | --- | --- |
+| `teach` | Up to five active ideas relevant to an explanation, including linked prerequisites or contrasts, last attempt and misses in 30 days |
 | `study` (default) | Ready count, ideas in learning or relearning, misses in the last 30 days and a sample of settled ideas |
 | `connect` | Settled ideas to compare across contexts, including within one notebook |
 | `analogy` | A familiar example for learning a concept in the conversation or an unfamiliar saved idea |
 | `tension` | Settled ideas to examine for competing objectives, exceptions and changes of assumptions |
 | `health` | Candidates with repeated titles, repeated misses, wording warnings or only recall cards |
+
+For example, before explaining Adam, a client can call
+`get_learning_context({goal: "teach", topic: "Adam", terms: ["gradient descent", "momentum"]})`.
+Use short terms in the language of the notes. The server matches whole phrases in
+titles, topics and rubrics across notebooks by default. It returns no unrelated
+fallback. The client decides when to call. The store setting `personalizedExplanations`
+defaults to true. Set it to false in the host store to disable this automatic context.
+The MCP tool `update_settings` cannot change it. Explicit study tools remain available.
 
 For an exercise, `focusId` pins one source idea. It must be settled (FSRS
 phase `review`) except when learning by analogy. The server samples across
