@@ -8,7 +8,7 @@ export interface StreakOptions {
    * servidor, y su zona no es la de la persona.
    */
   timeZone: string;
-  /** Repasos que bastan para que un día cuente. */
+  /** Repasos que bastan para que un día cuente. Por defecto, uno. */
   minReviews?: number;
   /** Se gana un día de protección por cada tantos días activos. */
   daysPerFreeze?: number;
@@ -61,10 +61,15 @@ export function reviewsByDay(
 }
 
 /**
- * Racha tolerante: cinco repasos bastan para que un día cuente y los días de
+ * Racha tolerante: un repaso basta para que un día cuente y los días de
  * protección cubren un día sin repasar. Premia repasar, no acumular puntos.
  * Los repasos fechados después de `now` no cuentan. Los umbrales son valores
  * de partida del diseño, sin estudio detrás.
+ *
+ * El día cuenta con un solo repaso porque FSRS decide cuántas ideas tocan: con
+ * un cuaderno pequeño hay días en que solo vence una o dos, y quien las repasa
+ * todas ha hecho lo que tocaba. Con un mínimo mayor (fueron cinco) esos días
+ * rompían la racha sin que la persona pudiera evitarlo.
  *
  * Limitación conocida: la racha se recalcula entera con la zona horaria actual
  * (`timeZone`) en lugar de congelar el día local de cada repaso pasado, así que
@@ -74,7 +79,7 @@ export function reviewsByDay(
 export function streak(
   reviews: Pick<Review, "reviewedAt">[],
   now: Date,
-  { timeZone, minReviews = 5, daysPerFreeze = 7, maxFreezes = 2 }: StreakOptions,
+  { timeZone, minReviews = 1, daysPerFreeze = 7, maxFreezes = 2 }: StreakOptions,
 ): Streak {
   const dayOf = calendarDay(timeZone);
   const perDay = new Map<number, number>();

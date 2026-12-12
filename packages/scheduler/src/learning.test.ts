@@ -201,25 +201,34 @@ describe("racha tolerante", () => {
   const day = (d: number, n = 5, month = 12) =>
     Array.from({ length: n }, () => ({ reviewedAt: new Date(Date.UTC(2026, month - 1, d, 9)).toISOString() }));
 
-  it("cinco repasos bastan y hoy cuenta al llegar a cinco", () => {
-    expect(streak([...day(5), ...day(6), ...day(7, 3)], now, { timeZone })).toEqual({
+  it("un repaso basta y hoy cuenta desde el primero", () => {
+    expect(streak([...day(5), ...day(6)], now, { timeZone })).toEqual({
       days: 2,
       todayDone: false,
-      remainingToday: 2,
+      remainingToday: 1,
       freezes: 0,
     });
-    expect(streak([...day(5), ...day(6), ...day(7)], now, { timeZone })).toMatchObject({ days: 3, todayDone: true });
-    expect(streak([], now, { timeZone })).toEqual({ days: 0, todayDone: false, remainingToday: 5, freezes: 0 });
+    expect(streak([...day(5, 1), ...day(6, 1), ...day(7, 1)], now, { timeZone })).toEqual({
+      days: 3,
+      todayDone: true,
+      remainingToday: 0,
+      freezes: 0,
+    });
+    expect(streak([], now, { timeZone })).toEqual({ days: 0, todayDone: false, remainingToday: 1, freezes: 0 });
+    // Quien use el planificador puede pedir más repasos por día.
     expect(streak([...day(6, 2)], now, { timeZone, minReviews: 2 }).days).toBe(1);
+    expect(streak([...day(6, 2)], now, { timeZone, minReviews: 3 }).days).toBe(0);
+    expect(streak([...day(7, 3)], now, { timeZone, minReviews: 5 })).toMatchObject({ todayDone: false, remainingToday: 2 });
     // Un repaso fechado después de ahora no cuenta, aunque caiga en el día de hoy.
     const soon = { reviewedAt: new Date(now.getTime() + 1000).toISOString() };
-    expect(streak([...day(7, 4), soon], now, { timeZone })).toMatchObject({ todayDone: false, remainingToday: 1 });
+    expect(streak([...day(6), soon], now, { timeZone })).toMatchObject({ days: 1, todayDone: false, remainingToday: 1 });
   });
 
   it("un día sin repasar rompe la racha si no hay protección", () => {
     expect(streak([...day(4), ...day(5)], now, { timeZone }).days).toBe(0);
-    // Un día con menos repasos de los que bastan cuenta como perdido.
-    expect(streak([...day(4), ...day(5, 4), ...day(6)], now, { timeZone }).days).toBe(1);
+    // Con un mínimo mayor, un día con menos repasos de los que bastan cuenta como perdido.
+    expect(streak([...day(4), ...day(5, 4), ...day(6)], now, { timeZone, minReviews: 5 }).days).toBe(1);
+    expect(streak([...day(4), ...day(5, 4), ...day(6)], now, { timeZone }).days).toBe(3);
   });
 
   it("siete días activos dan una protección que cubre un día perdido, pero no dos", () => {
@@ -254,8 +263,8 @@ describe("racha tolerante", () => {
       ...Array.from({ length: 3 }, () => ({ reviewedAt: "2026-10-24T22:30:00.000Z" })),
       ...Array.from({ length: 2 }, () => ({ reviewedAt: "2026-10-25T22:30:00.000Z" })),
     ];
-    expect(streak(longDay, new Date("2026-10-25T22:45:00.000Z"), { timeZone })).toMatchObject({ days: 1, todayDone: true });
-    expect(streak(longDay, new Date("2026-10-25T22:45:00.000Z"), { timeZone: "UTC" }).todayDone).toBe(false);
+    expect(streak(longDay, new Date("2026-10-25T22:45:00.000Z"), { timeZone, minReviews: 5 })).toMatchObject({ days: 1, todayDone: true });
+    expect(streak(longDay, new Date("2026-10-25T22:45:00.000Z"), { timeZone: "UTC", minReviews: 5 }).todayDone).toBe(false);
     // El 29 de marzo empieza el horario de verano: a las 22:10 UTC en Madrid ya es día 30 (con UTC+1 fijo sería 29).
     const spring = Array.from({ length: 5 }, () => ({ reviewedAt: "2026-03-29T22:10:00.000Z" }));
     expect(streak(spring, new Date("2026-03-30T10:00:00.000Z"), { timeZone }).todayDone).toBe(true);
