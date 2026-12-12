@@ -151,6 +151,137 @@ describe("servidor MCP", () => {
     await client.close();
   });
 
+  it("intercala por cuaderno antes que por tema, expone títulos/enlaces y señala prerrequisitos débiles", async () => {
+    const { client, tool, notebook, ids, store } = await seeded();
+    // Añadir dos ideas más en el primer cuaderno con temas distintos y asentarlas todas.
+    const extra = (
+      await tool("add_ideas", {
+        notebookId: notebook.id,
+        ideas: [
+          {
+            title: "La ósmosis mueve agua hacia mayor soluto",
+            rubric: ["Membrana semipermeable", "Gradiente de concentración"],
+            topics: ["membrana"],
+            cards: [{ form: "recall", prompt: "¿Hacia dónde se desplaza el agua por ósmosis?", answer: "Hacia el lado con mayor concentración de soluto." }],
+          },
+          {
+            title: "El ATP libera energía al romper un fosfato",
+            rubric: ["Hidrólisis del fosfato terminal", "Pasa a ADP"],
+            topics: ["metabolismo"],
+            cards: [{ form: "recall", prompt: "¿Cómo libera energía el ATP en la célula?", answer: "Por hidrólisis de su grupo fosfato terminal a ADP." }],
+          },
+        ],
+      })
+    ).data;
+    await tool("accept_ideas", { ideaIds: extra.ids });
+    clock = new Date("2026-12-09T09:00:00.000Z");
+    for (const id of [...ids, ...extra.ids]) {
+      await tool("record_review", { ideaId: id, form: "recall", grade: "easy" });
+    }
+    const other = (await tool("create_notebook", { title: "Economía", language: "es" })).data;
+    const sample = (await store.listIdeas(notebook.id))[0]!;
+    await store.addIdeas([
+      {
+        idea: {
+          ...sample.idea,
+          id: "coste-oportunidad",
+          notebookId: other.id,
+          topics: ["decisiones"],
+          title: "Elegir una opción cuesta la mejor alternativa descartada",
+          rubric: ["Alternativa renunciada", "No solo gasto monetario"],
+          cards: [{ id: "co-1", form: "recall", prompt: "¿Qué mide el coste de oportunidad?", media: [] }],
+        },
+        state: sample.state,
+      },
+    ]);
+
+    // Con limit=2, el segundo cuaderno aparece en la primera página aunque el primero tenga más temas.
+    const connectPage = (await tool("get_learning_context", { goal: "connect", limit: 2 })).data;
+    expect(connectPage.settled.map((i: { notebookTitle: string }) => i.notebookTitle)).toEqual(["Biología", "Economía"]);
+    expect(connectPage.settled[0]).toHaveProperty("links");
+
+    // Prerrequisito aún nuevo de una idea que se falla repetidamente -> sale en weakPrerequisites y en health.
+    const base = (
+      await tool("add_ideas", {
+        notebookId: notebook.id,
+        ideas: [
+          {
+            title: "Un gradiente es una diferencia entre dos regiones",
+            rubric: ["Diferencia espacial", "Impulsa flujo"],
+            topics: ["física"],
+            cards: [{ form: "recall", prompt: "¿Qué es un gradiente físico?", answer: "Una diferencia de magnitud entre dos regiones." }],
+          },
+        ],
+      })
+    ).data;
+    await tool("accept_ideas", { ideaIds: base.ids });
+    await tool("link_ideas", { links: [{ from: ids[1], to: base.ids[0], type: "prerequisite" }] });
+    clock = new Date("2026-12-10T09:00:00.000Z");
+    await tool("record_review", { ideaId: ids[1], form: "recall", grade: "again" });
+    await tool("record_review", { ideaId: ids[1], form: "recall", grade: "again" });
+
+    const study = (await tool("get_learning_context", { goal: "study" })).data;
+    expect(study.weakPrerequisites).toEqual([
+      expect.objectContaining({
+        ideaId: ids[1],
+        prerequisite: expect.objectContaining({ id: base.ids[0], phase: "new" }),
+      }),
+    ]);
+    const health = (await tool("get_learning_context", { goal: "health" })).data;
+    const flagged = health.candidates.find((c: { id: string }) => c.id === ids[1]);
+    expect(flagged.signals).toContain("unmastered-prerequisite");
+    await client.close();
+  });
+
+  it("add_ideas admite enlaces al capturar, valida destinos y crea el inverso en contrast/related", async () => {
+    const { client, tool, notebook, ids, store } = await seeded();
+    // Si un destino no existe, falla sin guardar nada.
+    const bad = await tool("add_ideas", {
+      notebookId: notebook.id,
+      ideas: [
+        {
+          title: "La respiración celular produce ATP con oxígeno",
+          rubric: ["Usa oxígeno", "Produce ATP"],
+          topics: ["célula"],
+          links: [{ type: "prerequisite", ideaId: "no-existe" }],
+          cards: [{ form: "recall", prompt: "¿Qué requiere la respiración aerobia para producir ATP?", answer: "Oxígeno." }],
+        },
+      ],
+    });
+    expect(bad.isError).toBe(true);
+    expect(await store.listIdeas(notebook.id)).toHaveLength(2);
+
+    // Enlaces válidos: prerrequisito (solo en la nueva) y contraste (en ambas ideas).
+    const added = await tool("add_ideas", {
+      notebookId: notebook.id,
+      ideas: [
+        {
+          title: "La fermentación produce ATP sin oxígeno",
+          rubric: ["Sin oxígeno", "Menor rendimiento de ATP"],
+          topics: ["célula"],
+          links: [
+            { type: "prerequisite", ideaId: ids[0] },
+            { type: "contrast", ideaId: ids[1] },
+            { type: "related", ideaId: ids[1] },
+          ],
+          cards: [{ form: "recall", prompt: "¿En qué condición produce ATP la fermentación?", answer: "En ausencia de oxígeno." }],
+        },
+      ],
+    });
+    expect(added.isError).toBeFalsy();
+    const newId = added.data.ids[0] as string;
+    const savedNew = (await store.getIdea(newId))!.idea;
+    // `contrast` desplaza a `related` sobre el mismo destino.
+    expect(savedNew.links).toEqual([
+      { type: "prerequisite", ideaId: ids[0] },
+      { type: "contrast", ideaId: ids[1] },
+    ]);
+    // El destino del contraste recibe el enlace inverso; el del prerrequisito no.
+    expect((await store.getIdea(ids[1]!))!.idea.links).toEqual([{ type: "contrast", ideaId: newId }]);
+    expect((await store.getIdea(ids[0]!))!.idea.links).toEqual([]);
+    await client.close();
+  });
+
   it("se presenta con nombre, web e icono, para que el cliente no ponga el icono genérico", async () => {
     const { client } = await connect();
     const info = client.getServerVersion();

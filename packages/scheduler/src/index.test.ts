@@ -4,10 +4,13 @@ import {
   buildSession,
   calibration,
   createScheduler,
+  DAILY_BUDGET_PRESETS,
+  newLimitForSession,
   newSchedulingState,
   pickCard,
   planPractice,
   planSession,
+  previewSessions,
   replayReviews,
   stateAfterReview,
 } from "./index.js";
@@ -221,5 +224,99 @@ describe("planificador", () => {
       { id: "r2", ideaId: "i", form: "recall", grade: "good", reviewedAt: now.toISOString(), confidence: 1 },
     ]);
     expect(r?.overconfidence).toBeCloseTo(0.5);
+  });
+
+  it("escala el límite de nuevas según el tamaño de sesión elegido", () => {
+    expect(DAILY_BUDGET_PRESETS.map((p) => [p.minutes, p.sessionSize, newLimitForSession(p.sessionSize)])).toEqual([
+      [5, 15, 10],
+      [10, 30, 20],
+      [20, 60, 30],
+    ]);
+    const items = Array.from({ length: 40 }, (_, i) => ({
+      idea: idea(`n${i}`, `t${i % 4}`),
+      state: newSchedulingState(now),
+    }));
+    expect(planSession(items, now, { pace: "light", sessionSize: 15 }).items).toHaveLength(10);
+    expect(planSession(items, now, { pace: "light", sessionSize: 30 }).items).toHaveLength(20);
+    expect(planSession(items, now, { pace: "light", sessionSize: 60 }).items).toHaveLength(30);
+    expect(previewSessions(items, now, { sessionSize: 30 }).next.light.new).toBe(20);
+  });
+
+  it("respeta prerrequisitos al introducir nuevas y tolera ciclos sin atascar la sesión", () => {
+    const base = idea("base", "a");
+    const advanced: Idea = { ...idea("avanzada", "b"), links: [{ type: "prerequisite", ideaId: "base" }] };
+    const independent = idea("otra", "c");
+    const items = [
+      { idea: advanced, state: newSchedulingState(now) },
+      { idea: base, state: newSchedulingState(now) },
+      { idea: independent, state: newSchedulingState(now) },
+    ];
+    // `avanzada` espera mientras `base` sigue nueva.
+    expect(buildSession(items, now, { newLimit: 5 }).map((i) => i.idea.id)).toEqual(["base", "otra"]);
+
+    // En cuanto `base` ya ha tenido un repaso, `avanzada` puede entrar.
+    const startedBase = scheduler.review(newSchedulingState(now), "good", now);
+    expect(
+      buildSession(
+        [
+          { idea: advanced, state: newSchedulingState(now) },
+          { idea: base, state: startedBase },
+        ],
+        now,
+        { newLimit: 5 },
+      ).map((i) => i.idea.id),
+    ).toEqual(["avanzada"]);
+
+    // Un ciclo entre nuevas no bloquea la sesión.
+    const c1: Idea = { ...idea("c1", "a"), links: [{ type: "prerequisite", ideaId: "c2" }] };
+    const c2: Idea = { ...idea("c2", "b"), links: [{ type: "prerequisite", ideaId: "c1" }] };
+    expect(
+      buildSession(
+        [
+          { idea: c1, state: newSchedulingState(now) },
+          { idea: c2, state: newSchedulingState(now) },
+        ],
+        now,
+      ).map((i) => i.idea.id),
+    ).toEqual(["c1", "c2"]);
+  });
+
+  it("en ritmo profundo retrocede a prerrequisitos en ideas que se resisten y empareja contrastes", () => {
+    const baseState = scheduler.review(newSchedulingState(now), "easy", now); // aún no vence
+    const hardState = {
+      ...scheduler.review(scheduler.review(newSchedulingState(now), "easy", now), "again", new Date(now.getTime() + 60_000)),
+      due: now.toISOString(),
+      phase: "relearning" as const,
+      lapses: 2,
+    };
+    const dueState = { ...baseState, due: now.toISOString(), phase: "review" as const, lapses: 0 };
+
+    const base = idea("base", "fundamentos");
+    const hard: Idea = { ...idea("dificil", "cache"), links: [{ type: "prerequisite", ideaId: "base" }] };
+    const c1: Idea = { ...idea("write-through", "cache"), links: [{ type: "contrast", ideaId: "write-back" }] };
+    const c2: Idea = { ...idea("write-back", "cache"), links: [{ type: "contrast", ideaId: "write-through" }] };
+    const filler = idea("pipeline", "cpu");
+
+    const items = [
+      { idea: base, state: baseState },
+      { idea: hard, state: hardState },
+      { idea: c1, state: dueState },
+      { idea: filler, state: dueState },
+      { idea: c2, state: dueState },
+    ];
+
+    // En profundo: `base` entra antes que `dificil` por retroceso a prerrequisito,
+    // y `write-through` + `write-back` salen seguidas como bloque de contraste.
+    const deep = planSession(items, now, { pace: "deep" });
+    const deepIds = deep.items.map((i) => i.entry.idea.id);
+    expect(deepIds).toContain("base");
+    expect(deepIds.indexOf("base")).toBeLessThan(deepIds.indexOf("dificil"));
+    expect(Math.abs(deepIds.indexOf("write-through") - deepIds.indexOf("write-back"))).toBe(1);
+    expect(previewSessions(items, now, { sessionSize: 15 }).next.deep.due).toBe(deep.items.length);
+
+    // En ligero: no arrastra `base` (que aún no vence) ni agrupa los contrastes del mismo tema.
+    const light = planSession(items, now, { pace: "light" });
+    const lightIds = light.items.map((i) => i.entry.idea.id);
+    expect(lightIds).not.toContain("base");
   });
 });

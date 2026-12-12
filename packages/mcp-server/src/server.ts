@@ -9,6 +9,7 @@ import {
   Id,
   Idea,
   IdeaStatus,
+  Link,
   LinkType,
   MAX_CARDS_PER_IDEA,
   MAX_MEDIA_PER_CARD,
@@ -106,6 +107,9 @@ Each idea
 - "rubric": 1 to 3 non-obvious criteria that separate genuine understanding from a vague answer (not fragments of the
   title). If it needs more, it is several ideas.
 - "topics": 1 to 3 topics, so that reviews can interleave them.
+- "links" (optional): attach a "prerequisite" link when an existing idea from list_ideas is needed to understand this
+  one, or a "contrast" link when this idea is easily confused with an existing one. Use "related" sparingly. If two
+  ideas proposed in the same batch need a link between them, add it right after with link_ideas.
 - "excerpt": the sentence in the conversation that the idea comes from, as it was written.
 
 Each card ("cards")
@@ -182,8 +186,8 @@ export const SERVER_INSTRUCTIONS = `Mnemia uses spaced repetition. The person ch
   \`expectedUpdatedAt\` the \`updatedAt\` each had in list_inbox. Show any idea returned in \`stale\` again first.
 - Improve ideas: read them with get_ideas, keep their language, show how it was and how it will be, and call
   update_idea only once the person approves, with the version read in \`expectedUpdatedAt\`. The idea keeps its progress.
-- Archive, restore or unlink only when the person asks for it or confirms it. Link ideas only when one is needed to
-  understand another ("prerequisite") or two are easily confused ("contrast"); use "related" sparingly.
+- Archive, restore or unlink only when asked or confirmed. Link prerequisites and contrasts right in add_ideas (or
+  link_ideas for same-batch links); use "related" sparingly.
 - When teaching or explaining a concept, if prior knowledge would help, first call get_learning_context with goal
   "teach", the concise topic and relevant foundation terms. Use all notebooks without asking for setup or selection.
   Skip for routine tasks, if the person declines, and during reviews. Do not send conversation text. Respect disabled
@@ -752,15 +756,19 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         return { ...json(result), structuredContent: result };
       }
       if (topic || terms) return fail("topic and terms are only available for teach.");
-      if (notebookId && !(await store.getNotebook(notebookId))) return unknownNotebook(notebookId);
-      const ideas = await store.listIdeas(notebookId);
+      const [notebooks, ideas, reviews] = await Promise.all([
+        store.listNotebooks(),
+        store.listIdeas(notebookId),
+        store.listReviews(),
+      ]);
+      if (notebookId && !notebooks.some((n) => n.id === notebookId)) return unknownNotebook(notebookId);
       if (focusId) {
         if (goal === "study" || goal === "health") return fail("focusId is only available for exercises.");
         const focus = ideas.find(i => i.idea.id === focusId && i.status === "active");
         if (!focus) return fail("No active focus idea in this scope.");
         if (goal !== "analogy" && focus.state.phase !== "review") return fail("This focus is still being learned. The analogy exercise accepts new ideas.");
       }
-      return json(learningContext(ideas, await store.listReviews(), now(), goal, limit, offset, focusId));
+      return json(learningContext(ideas, reviews, now(), goal, limit, offset, focusId, notebooks));
     },
   );
 
@@ -943,6 +951,11 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
                 .max(MAX_RUBRIC_POINTS)
                 .describe("1 to 3 non-obvious criteria that separate real understanding from a vague answer; more means it is several ideas"),
               topics: z.array(Topic).max(MAX_TOPICS).default([]).describe("1 to 3 topics, used to interleave reviews"),
+              links: z
+                .array(Link)
+                .max(20)
+                .default([])
+                .describe('Optional links to existing ideas (from list_ideas): "prerequisite" (must be known first), "contrast" (easily confused), or "related"'),
               excerpt: z.string().max(4000).optional().describe("The sentence of the conversation the idea comes from, as it was written"),
               cards: z
                 .array(CardInput)
@@ -971,16 +984,37 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       const unhosted = await unhostedMediaError(mediaHost, allUrls);
       if (unhosted) return fail(unhosted);
       const svgTextByUrl = warningsReviewed ? undefined : await resolveSvgTexts(mediaHost, promptUrls);
+      const linkedIds = [...new Set(ideas.flatMap((i) => i.links.map((l) => l.ideaId)))];
+      if (linkedIds.length > 0) {
+        const missing: string[] = [];
+        for (const targetId of linkedIds) {
+          if (!(await store.getIdea(targetId))) missing.push(targetId);
+        }
+        if (missing.length > 0) return fail(`These linked ideas do not exist: ${missing.join(", ")}.`);
+      }
       const warnings = warningsReviewed ? [] : proposalWarnings(ideas, { svgTextByUrl });
       if (warnings.length > 0) return warningsFailure("add_ideas", warnings);
       const at = now();
+      // Normaliza enlaces por idea: sin duplicados y `contrast` desplaza a `related` sobre el mismo destino.
+      const normalizeLinks = (raw: Link[]) => {
+        const contrasted = new Set(raw.filter((l) => l.type === "contrast").map((l) => l.ideaId));
+        const seen = new Set<string>();
+        return raw.filter((l) => {
+          if (l.type === "related" && contrasted.has(l.ideaId)) return false;
+          const key = `${l.type}:${l.ideaId}`;
+          if (seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        });
+      };
       // Regla 5 de docs/capa-aprendizaje.md: las ideas de una conversación esperan en la bandeja
       // y su primer repaso se calcula con la zona horaria vigente DENTRO de `store.addIdeas`.
-      const created = ideas.map(({ excerpt, cards, ...i }) => ({
+      const created = ideas.map(({ excerpt, cards, links, ...i }) => ({
         idea: Idea.parse({
           ...i,
           id: randomUUID(),
           notebookId,
+          links: normalizeLinks(links),
           cards: cards.map((c) => ({ ...c, id: randomUUID() })),
           source: { provider, ...(excerpt ? { excerpt } : {}), ...(conversationTitle ? { conversationTitle } : {}) },
           createdAt: at.toISOString(),
@@ -996,6 +1030,25 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
           return unknownNotebook(notebookId);
         }
         throw err;
+      }
+      // Contraste y relacionada son simétricos: escribir también el enlace inverso en las ideas existentes.
+      const reciprocal = saved.flatMap((s) =>
+        s.idea.links
+          .filter((l) => l.type !== "prerequisite")
+          .map((l) => ({ targetId: l.ideaId, fromId: s.idea.id, type: l.type })),
+      );
+      if (reciprocal.length > 0) {
+        const targetIds = [...new Set(reciprocal.map((r) => r.targetId))];
+        await store.updateIdeas(targetIds, (found) => {
+          const { changed, has, add, remove } = linkChanges(found, now());
+          for (const { targetId, fromId, type } of reciprocal) {
+            if (!found.has(targetId)) continue;
+            if (type === "related" && has(targetId, "contrast", fromId)) continue;
+            if (type === "contrast") remove(targetId, "related", fromId);
+            add(targetId, type, fromId);
+          }
+          return { save: changed, result: undefined };
+        });
       }
       return json({
         added: saved.length,

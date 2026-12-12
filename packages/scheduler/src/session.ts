@@ -20,6 +20,28 @@ export const LIGHT_SESSION_SIZE = 15;
 export const DEFAULT_NEW_LIMIT = 10;
 
 /**
+ * Presupuestos diarios de referencia para ritmo ligero (~20 s por idea):
+ * 5 min (15 ideas), 10 min (30 ideas) y 20 min (60 ideas).
+ */
+export const DAILY_BUDGET_PRESETS = [
+  { minutes: 5, sessionSize: 15 },
+  { minutes: 10, sessionSize: 30 },
+  { minutes: 20, sessionSize: 60 },
+] as const;
+
+/**
+ * Tope de ideas nuevas derivado del tamaño de sesión elegido (hipótesis sin
+ * datos de uso detrás): 2/3 del tamaño de sesión, entre 1 y 30. Para el valor
+ * por defecto (15 ideas, ~5 min) coincide con `DEFAULT_NEW_LIMIT` (10); para
+ * 30 ideas (~10 min) son 20, y para 60 (~20 min) se acota a 30 para no disparar
+ * la carga de repasos en los días siguientes.
+ */
+export function newLimitForSession(sessionSize: number): number {
+  if (!Number.isFinite(sessionSize) || sessionSize <= 0) return DEFAULT_NEW_LIMIT;
+  return Math.max(1, Math.min(30, Math.round((sessionSize * 2) / 3)));
+}
+
+/**
  * Tope por defecto de ideas en una respuesta de sesión profunda. El ritmo
  * profundo no tiene tope corto de hábito, pero una respuesta acotada evita
  * devolver cientos de ideas de golpe; el número es una hipótesis inicial.
@@ -50,6 +72,13 @@ export interface SessionOptions {
    * con ideas que todavía no tocan (ver `buildSession`). Por defecto, `false`.
    */
   ahead?: boolean;
+  /**
+   * Usar enlaces activos de comprensión (ritmo profundo, docs/capa-aprendizaje.md):
+   * bloques de contraste para ideas enlazadas con `contrast` y retroceso a
+   * prerrequisitos activos cuando una idea vencida se resiste. Por defecto, `false`
+   * en `buildSession`; `planSession` lo activa en ritmo `"deep"`.
+   */
+  useLinks?: boolean;
 }
 
 /** Clave de agrupación para intercalar: primer tema, o el cuaderno. */
@@ -100,12 +129,17 @@ export function interleaveByTopic<T extends { idea: Idea }>(items: T[], limit = 
  * las ideas nuevas con fecha futura, cuya espera es deliberada.
  */
 export function buildSession(items: ScheduledIdea[], now = new Date(), options: SessionOptions = {}): ScheduledIdea[] {
-  const { due, fresh, early } = selectSession(items, now, options);
-  return orderSession(due, fresh, early, options.interleave ?? true);
+  const { due, fresh, early, prereqBefore } = selectSession(items, now, options);
+  return orderSession(due, fresh, early, options.interleave ?? true, options.useLinks ?? false, prereqBefore);
+}
+
+/** Idea vencida que se resiste: reaprendiéndose o con dos o más fallos previos. */
+function isStruggling(item: ScheduledIdea): boolean {
+  return item.state.phase === "relearning" || item.state.lapses >= 2;
 }
 
 // El plan reserva la puente antes de ordenar las vencidas. La selección de
-// nuevas sí necesita conocer todos los temas antes de aplicar ambos topes.
+// nuevas sí necesita conocer todos los temas y prerrequisitos antes de aplicar ambos topes.
 function selectSession(
   items: ScheduledIdea[],
   now: Date = new Date(),
@@ -115,11 +149,13 @@ function selectSession(
     interleave = true,
     retrievability,
     ahead = false,
+    useLinks = false,
   }: SessionOptions,
 ) {
   const t = now.getTime();
   const dueAt = (i: ScheduledIdea) => new Date(i.state.due).getTime();
   const active = items.filter((i) => !i.status || i.status === "active");
+  const activeById = new Map(active.map((i) => [i.idea.id, i]));
   // A igual probabilidad de recuerdo, lo más atrasado primero.
   const due = active
     .filter((i) => i.state.phase !== "new" && dueAt(i) <= t)
@@ -127,26 +163,164 @@ function selectSession(
     .sort((a, b) => a.key - b.key || dueAt(a.item) - dueAt(b.item))
     .map(({ item }) => item);
   const pickedDue = due.slice(0, limit);
-  const slots = Math.min(newLimit, limit - pickedDue.length);
-  const fresh = slots > 0 ? active.filter((i) => i.state.phase === "new" && dueAt(i) <= t) : [];
-  const pickedFresh = interleave ? interleaveByTopic(fresh, slots) : fresh.slice(0, slots);
-  const room = limit - pickedDue.length - pickedFresh.length;
+
+  // Retroceso a prerrequisitos (solo con `useLinks`, ritmo profundo): si una
+  // idea vencida se resiste y tiene un prerrequisito activo listo (no nuevo con
+  // fecha futura), se trae a la sesión justo antes para comprobar la base.
+  const prereqBefore = new Map<string, string[]>();
+  if (useLinks && pickedDue.length > 0) {
+    const dueIds = new Set(pickedDue.map((i) => i.idea.id));
+    const pinnedIds = new Set<string>();
+    for (const item of [...pickedDue]) {
+      if (!isStruggling(item)) continue;
+      for (const link of item.idea.links) {
+        if (link.type !== "prerequisite" || link.ideaId === item.idea.id) continue;
+        const prereq = activeById.get(link.ideaId);
+        if (!prereq) continue;
+        // Respetar siempre la espera deliberada de ideas nuevas con fecha futura.
+        if (prereq.state.phase === "new" && dueAt(prereq) > t) continue;
+        const list = prereqBefore.get(item.idea.id) ?? [];
+        if (!list.includes(prereq.idea.id)) list.push(prereq.idea.id);
+        prereqBefore.set(item.idea.id, list);
+        pinnedIds.add(item.idea.id);
+        pinnedIds.add(prereq.idea.id);
+        if (dueIds.has(prereq.idea.id)) continue;
+        if (pickedDue.length < limit) {
+          pickedDue.push(prereq);
+          dueIds.add(prereq.idea.id);
+        } else {
+          // Sustituir la última idea no comprometida del final (menor prioridad).
+          let dropIndex = -1;
+          for (let idx = pickedDue.length - 1; idx >= 0; idx--) {
+            const candidate = pickedDue[idx]!;
+            if (!pinnedIds.has(candidate.idea.id) && !isStruggling(candidate)) {
+              dropIndex = idx;
+              break;
+            }
+          }
+          if (dropIndex >= 0) {
+            dueIds.delete(pickedDue[dropIndex]!.idea.id);
+            pickedDue.splice(dropIndex, 1);
+            pickedDue.push(prereq);
+            dueIds.add(prereq.idea.id);
+          }
+        }
+      }
+    }
+  }
+
+  const pickedIds = new Set(pickedDue.map((i) => i.idea.id));
+  const slots = Math.min(newLimit, Math.max(0, limit - pickedDue.length));
+  const fresh =
+    slots > 0 ? active.filter((i) => i.state.phase === "new" && dueAt(i) <= t && !pickedIds.has(i.idea.id)) : [];
+  // Prerrequisitos al introducir nuevas: una idea nueva cuyo prerrequisito activo
+  // aún está sin empezar (`phase === "new"`) espera detrás de las que ya tienen base.
+  // Si todas quedaran bloqueadas (por ejemplo por un ciclo), se relaja para no atascar la sesión.
+  const readyFresh = fresh.filter(
+    (item) =>
+      !item.idea.links.some((l) => {
+        if (l.type !== "prerequisite" || l.ideaId === item.idea.id) return false;
+        const prereq = activeById.get(l.ideaId);
+        return prereq !== undefined && prereq.state.phase === "new";
+      }),
+  );
+  const freshPool = readyFresh.length > 0 ? readyFresh : fresh;
+  const pickedFresh = interleave ? interleaveByTopic(freshPool, slots) : freshPool.slice(0, slots);
+  for (const item of pickedFresh) pickedIds.add(item.idea.id);
+
+  const room = Math.max(0, limit - pickedDue.length - pickedFresh.length);
   const pickedAhead =
     ahead && room > 0
       ? active
-          .filter((i) => i.state.phase !== "new" && dueAt(i) > t)
+          .filter((i) => i.state.phase !== "new" && dueAt(i) > t && !pickedIds.has(i.idea.id))
           .map((item) => ({ item, key: retrievability ? retrievability(item.state, now) : dueAt(item) }))
           .sort((a, b) => a.key - b.key || dueAt(a.item) - dueAt(b.item))
           .slice(0, room)
           .map(({ item }) => item)
       : [];
-  return { due: pickedDue, fresh: pickedFresh, early: pickedAhead };
+  return { due: pickedDue, fresh: pickedFresh, early: pickedAhead, prereqBefore };
 }
 
-function orderSession(due: ScheduledIdea[], fresh: ScheduledIdea[], early: ScheduledIdea[], interleave: boolean) {
-  return interleave
-    ? [...interleaveByTopic(due), ...fresh, ...interleaveByTopic(early)]
-    : [...due, ...fresh, ...early];
+/**
+ * Ordena las ideas vencidas con enlaces activos (ritmo profundo):
+ * 1. Empareja ideas enlazadas con `contrast` (en cualquiera de los dos sentidos)
+ *    para entrenar la discriminación entre ellas.
+ * 2. Coloca cualquier prerrequisito traído por retroceso justo antes de la idea
+ *    que se resiste (tolerando ciclos si los hubiera).
+ */
+function orderWithLinks(items: ScheduledIdea[], prereqBefore: ReadonlyMap<string, string[]>): ScheduledIdea[] {
+  if (items.length <= 1) return items;
+  const byId = new Map(items.map((i) => [i.idea.id, i]));
+  const contrasts = new Map<string, string[]>();
+  const addContrast = (a: string, b: string) => {
+    if (a === b || !byId.has(a) || !byId.has(b)) return;
+    const list = contrasts.get(a) ?? [];
+    if (!list.includes(b)) list.push(b);
+    contrasts.set(a, list);
+  };
+  for (const item of items) {
+    for (const link of item.idea.links) {
+      if (link.type === "contrast") {
+        addContrast(item.idea.id, link.ideaId);
+        addContrast(link.ideaId, item.idea.id);
+      }
+    }
+  }
+
+  // 1. Emparejar contrastes manteniendo el orden relativo del resto.
+  const paired: ScheduledIdea[] = [];
+  const placed = new Set<string>();
+  for (const item of items) {
+    if (placed.has(item.idea.id)) continue;
+    placed.add(item.idea.id);
+    paired.push(item);
+    for (const partnerId of contrasts.get(item.idea.id) ?? []) {
+      if (placed.has(partnerId)) continue;
+      // No adelantar un dependiente antes de su prerrequisito si todavía falta colocarlo.
+      const needed = prereqBefore.get(partnerId) ?? [];
+      if (needed.some((p) => byId.has(p) && !placed.has(p))) continue;
+      const partner = byId.get(partnerId);
+      if (partner) {
+        placed.add(partnerId);
+        paired.push(partner);
+      }
+    }
+  }
+
+  if (prereqBefore.size === 0) return paired;
+
+  // 2. Garantizar que cada prerrequisito de retroceso aparece antes de la idea que lo necesita.
+  const out: ScheduledIdea[] = [];
+  const emitted = new Set<string>();
+  const visiting = new Set<string>();
+  const emit = (item: ScheduledIdea) => {
+    const id = item.idea.id;
+    if (emitted.has(id) || visiting.has(id)) return;
+    visiting.add(id);
+    for (const prereqId of prereqBefore.get(id) ?? []) {
+      const prereq = byId.get(prereqId);
+      if (prereq && !emitted.has(prereqId) && !visiting.has(prereqId)) emit(prereq);
+    }
+    visiting.delete(id);
+    emitted.add(id);
+    out.push(item);
+  };
+  for (const item of paired) emit(item);
+  return out;
+}
+
+function orderSession(
+  due: ScheduledIdea[],
+  fresh: ScheduledIdea[],
+  early: ScheduledIdea[],
+  interleave: boolean,
+  useLinks = false,
+  prereqBefore: ReadonlyMap<string, string[]> = new Map(),
+) {
+  const orderedDue = interleave ? interleaveByTopic(due) : [...due];
+  const finalDue = useLinks ? orderWithLinks(orderedDue, prereqBefore) : orderedDue;
+  const orderedEarly = interleave ? interleaveByTopic(early) : [...early];
+  return [...finalDue, ...fresh, ...orderedEarly];
 }
 
 /**
@@ -380,21 +554,25 @@ export function planSession(
     pace = "light",
     sessionSize = LIGHT_SESSION_SIZE,
     limit,
-    newLimit = DEFAULT_NEW_LIMIT,
+    newLimit,
     interleave = true,
     retrievability,
     ahead = false,
+    useLinks,
     recalledIds,
     lastReviewedAt: lastReviewOpt,
   }: PlanSessionOptions = {},
 ): PlannedSession {
   const effectiveLimit = limitFor(pace, sessionSize, limit);
+  const effectiveNewLimit = newLimit ?? newLimitForSession(sessionSize);
+  const effectiveUseLinks = useLinks ?? pace === "deep";
 
-  const { due, fresh, early } = selectSession(items, now, {
+  const { due, fresh, early, prereqBefore } = selectSession(items, now, {
     limit: effectiveLimit,
-    newLimit,
+    newLimit: effectiveNewLimit,
     interleave,
     ahead,
+    useLinks: effectiveUseLinks,
     ...(retrievability ? { retrievability } : {}),
   });
 
@@ -411,7 +589,7 @@ export function planSession(
       : undefined;
 
   const remainingDue = bridgePick ? due.filter((entry) => entry.idea.id !== bridgePick.item.idea.id) : due;
-  const ordered = orderSession(remainingDue, fresh, early, interleave);
+  const ordered = orderSession(remainingDue, fresh, early, interleave, effectiveUseLinks, prereqBefore);
 
   return {
     items: ordered.map((entry) => ({ entry, card: pickCard(entry.idea, entry.state, pace) })),
@@ -490,12 +668,13 @@ export function previewSessions(
   now: Date,
   options: Pick<PlanSessionOptions, "sessionSize" | "retrievability" | "recalledIds" | "lastReviewedAt">,
 ) {
-  const ready = items.filter(i => (!i.status || i.status === "active") && new Date(i.state.due) <= now);
-  const fresh = ready.filter(i => i.state.phase === "new").length;
+  const active = items.filter((i) => !i.status || i.status === "active");
+  const ready = active.filter((i) => new Date(i.state.due) <= now);
+  const fresh = ready.filter((i) => i.state.phase === "new").length;
   const preview = (pace: Pace): SessionPreview => {
-    const plan = planSession(ready, now, { ...options, pace });
-    const newCount = plan.items.filter(i => i.entry.state.phase === "new").length;
-    const topics = new Set(plan.items.flatMap(i => i.entry.idea.topics.slice(0, 1)));
+    const plan = planSession(active, now, { ...options, pace });
+    const newCount = plan.items.filter((i) => i.entry.state.phase === "new").length;
+    const topics = new Set(plan.items.flatMap((i) => i.entry.idea.topics.slice(0, 1)));
     return {
       due: plan.items.length - newCount,
       new: newCount,

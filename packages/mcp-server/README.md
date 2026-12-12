@@ -77,11 +77,11 @@ person, optionally scoped by `notebookId`. Each group defaults to 8 entries
 | Goal | What the assistant receives |
 | --- | --- |
 | `teach` | Up to five active ideas relevant to an explanation, including linked prerequisites or contrasts, last attempt and misses in 30 days |
-| `study` (default) | Ready count, ideas in learning or relearning, misses in the last 30 days and a sample of settled ideas |
-| `connect` | Settled ideas to compare across contexts, including within one notebook |
+| `study` (default) | Ready count, ideas in learning or relearning, misses in the last 30 days, weak prerequisites of struggling ideas and a sample of settled ideas |
+| `connect` | Settled ideas sampled across notebooks and topics (with notebook titles, rubrics and existing links) to compare across contexts |
 | `analogy` | A familiar example for learning a concept in the conversation or an unfamiliar saved idea |
 | `tension` | Settled ideas to examine for competing objectives, exceptions and changes of assumptions |
-| `health` | Candidates with repeated titles, repeated misses, wording warnings or only recall cards |
+| `health` | Candidates with repeated titles, repeated misses, unmastered prerequisites, wording warnings or only recall cards |
 
 For example, before explaining Adam, a client can call
 `get_learning_context({goal: "teach", topic: "Adam", terms: ["gradient descent", "momentum"]})`.
