@@ -195,6 +195,8 @@ export const SERVER_INSTRUCTIONS = `Mnemia uses spaced repetition. The person ch
   or empty results: explain normally without seeking context from other tools. Do not reuse history across topics.
 - Use get_learning_context for study advice, notebook health or voluntary analogy, connection and trade-off
   exercises. Its titles can reveal answers. Never use it during reviews or grade an exercise.
+- If the person opts into practice from get_stats, fetch practiceIdeaId with get_ideas. Ask only a recall card's
+  prompt, hiding the title and answer until they try. Then show the answer. Never use record_review for practice.
 - Review: get_review_session and record_review. Show only the question (and \`card.media\`) and wait for their answer
   before showing the correct one (and \`card.answerMedia\`, never before). Never use get_ideas during a review. The
   person decides the grade; record it with the session \`queue\` and follow its \`feedback\`. Light pace: a mental
@@ -1799,7 +1801,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     "get_stats",
     {
       title: "Stats",
-      description: "Summary of progress, streak (if there is a time zone in the settings), retention and calibration. Progress counts the first review per active idea, form and local day over 30 days. A suggested practice is optional, never a diagnosis or a scheduled review.",
+      description: "Summary of progress, streak (if there is a time zone in the settings), retention and calibration. Progress counts the first review per active idea, form and local day over 30 days. Optional practice suggestions exclude ideas due today or overdue.",
       inputSchema: {},
       annotations: {
         title: "Stats",
@@ -1827,7 +1829,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         cards: ideas.reduce((n, i) => n + i.idea.cards.length, 0),
         reviews: reviews.length,
         streak: settings.timeZone ? streak(reviews, at, { timeZone: settings.timeZone }) : null,
-        progress: learningProgress(new Set(ideas.filter(i => i.status === "active").map(i => i.idea.id)), reviews, at, settings.timeZone),
+        progress: learningProgress(ideas, reviews, at, settings.timeZone),
         retention: retention(liveReviews, at),
         calibration: calibration(reviews),
       });
