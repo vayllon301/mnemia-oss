@@ -5,6 +5,7 @@ import {
   Rating,
   State,
   type Card as FsrsCard,
+  type FSRS,
   type FSRSParameters,
   type Grade as FsrsGrade,
 } from "ts-fsrs";
@@ -36,7 +37,7 @@ export interface SchedulerOptions {
   fuzz?: boolean;
 }
 
-const gradeToRating: Record<Grade, FsrsGrade> = {
+export const gradeToRating: Record<Grade, FsrsGrade> = {
   again: Rating.Again,
   hard: Rating.Hard,
   good: Rating.Good,
@@ -49,9 +50,30 @@ const stateToPhase: Record<State, SchedulingState["phase"]> = {
   [State.Review]: "review",
   [State.Relearning]: "relearning",
 };
-const phaseToState = Object.fromEntries(
-  Object.entries(stateToPhase).map(([k, v]) => [v, Number(k) as State]),
-) as Record<SchedulingState["phase"], State>;
+const phaseToState: Record<SchedulingState["phase"], State> = {
+  new: State.New,
+  learning: State.Learning,
+  review: State.Review,
+  relearning: State.Relearning,
+};
+
+export function createFsrsEngine(options: SchedulerOptions = {}): FSRS {
+  const params: FSRSParameters = generatorParameters({
+    request_retention: options.desiredRetention ?? 0.9,
+    maximum_interval: options.maximumIntervalDays ?? 36_500,
+    enable_fuzz: options.fuzz ?? true,
+  });
+  return fsrs(params);
+}
+
+export const defaultFsrsEngine: FSRS = createFsrsEngine();
+const schedulerEngines = new WeakMap<object, FSRS>();
+
+export function getFsrsEngine(scheduler: Scheduler): FSRS | undefined {
+  return schedulerEngines.get(scheduler);
+}
+
+export { createEmptyCard, State as FsrsState };
 
 function toFsrs(s: SchedulingState, now: Date): FsrsCard {
   const last = s.lastReview ? new Date(s.lastReview) : undefined;
@@ -88,14 +110,13 @@ export function newSchedulingState(now: Date = new Date()): SchedulingState {
 }
 
 export function createScheduler(options: SchedulerOptions = {}) {
-  const params: FSRSParameters = generatorParameters({
-    request_retention: options.desiredRetention ?? 0.9,
-    maximum_interval: options.maximumIntervalDays ?? 36_500,
-    enable_fuzz: options.fuzz ?? true,
-  });
-  const engine = fsrs(params);
+  const hasCustomOptions =
+    options.desiredRetention !== undefined ||
+    options.maximumIntervalDays !== undefined ||
+    options.fuzz !== undefined;
+  const engine = hasCustomOptions ? createFsrsEngine(options) : defaultFsrsEngine;
 
-  return {
+  const scheduler = {
     /** Aplica una respuesta y devuelve el nuevo estado. */
     review(state: SchedulingState, grade: Grade, now: Date = new Date()): SchedulingState {
       return fromFsrs(engine.next(toFsrs(state, now), now, gradeToRating[grade]).card);
@@ -121,6 +142,8 @@ export function createScheduler(options: SchedulerOptions = {}) {
       return out;
     },
   };
+  schedulerEngines.set(scheduler, engine);
+  return scheduler;
 }
 
 export type Scheduler = ReturnType<typeof createScheduler>;

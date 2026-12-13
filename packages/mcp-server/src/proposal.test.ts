@@ -198,13 +198,16 @@ describe("add_ideas revisa la propuesta", () => {
     for (const name of ["add_ideas", "add_cards"]) {
       const schema = tools.find((t) => t.name === name)!.inputSchema as any;
       const cards = name === "add_ideas" ? schema.properties.ideas.items.properties.cards : schema.properties.cards;
-      const [needs, free] = cards.items.anyOf;
-      expect(needs.required).toEqual(expect.arrayContaining(["prompt", "answer"]));
-      expect(needs.required).not.toContain("form");
-      expect(needs.properties.form).toMatchObject({ enum: ["recall", "apply"], default: "recall" });
-      expect(free.required).toEqual(expect.arrayContaining(["prompt", "form"]));
-      expect(free.required).not.toContain("answer");
-      expect(free.properties.form.enum).toEqual(["explain", "connect", "tell"]);
+      const cardSchema = cards.items;
+      expect(cardSchema.anyOf).toBeUndefined();
+      expect(cardSchema.type).toBe("object");
+      expect(cardSchema.required).toEqual(["prompt"]);
+      expect(cardSchema.properties.form).toMatchObject({
+        enum: ["recall", "explain", "apply", "connect", "tell"],
+        default: "recall",
+      });
+      expect(cardSchema.properties.answer.description).toContain("recall");
+      expect(cardSchema.properties.answer.description).toContain("apply");
     }
   });
 

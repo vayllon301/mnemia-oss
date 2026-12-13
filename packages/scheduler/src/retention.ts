@@ -1,5 +1,13 @@
 import { compareCodePoints, type Review } from "@mnemia/format";
-import { createScheduler, newSchedulingState, type Scheduler } from "./fsrs.js";
+import {
+  createEmptyCard,
+  defaultFsrsEngine,
+  FsrsState,
+  getFsrsEngine,
+  gradeToRating,
+  newSchedulingState,
+  type Scheduler,
+} from "./fsrs.js";
 
 export interface RetentionOptions {
   /** Ventana hacia atrás desde `now`, en días. Por defecto, 30. */
@@ -52,13 +60,13 @@ export function retention(
     if (list) list.push(r);
     else byIdea.set(r.ideaId, [r]);
   }
-  const engine = scheduler ?? createScheduler();
+  const fsrsEngine = scheduler ? getFsrsEngine(scheduler) : defaultFsrsEngine;
   let total = 0;
   let hits = 0;
   for (const list of byIdea.values()) {
     let hasInWindow = false;
     for (const r of list) {
-      const at = new Date(r.reviewedAt).getTime();
+      const at = Date.parse(r.reviewedAt);
       if (at >= cutoff && at <= nowMs) {
         hasInWindow = true;
         break;
@@ -66,19 +74,34 @@ export function retention(
     }
     if (!hasInWindow) continue;
     const ordered = list
-      .map((r) => ({ id: r.id, grade: r.grade, at: new Date(r.reviewedAt).getTime() }))
+      .map((r) => ({ id: r.id, grade: r.grade, at: Date.parse(r.reviewedAt) }))
       .sort((a, b) => a.at - b.at || compareCodePoints(a.id, b.id));
-    let state = newSchedulingState(new Date(0));
-    for (const r of ordered) {
-      if (r.at > nowMs) continue;
-      const elapsedMs = state.lastReview ? r.at - new Date(state.lastReview).getTime() : 0;
-      const dueMs = new Date(state.due).getTime();
-      // Hipótesis: un repaso solo cuenta para retención si la idea ya había vencido (`r.at >= dueMs`).
-      if (r.at >= cutoff && state.phase === "review" && elapsedMs >= MS_PER_DAY && r.at >= dueMs) {
-        total += 1;
-        if (r.grade !== "again") hits += 1;
+    if (fsrsEngine) {
+      let card = createEmptyCard(new Date(0));
+      for (const r of ordered) {
+        if (r.at > nowMs) continue;
+        const elapsedMs = card.last_review ? r.at - card.last_review.getTime() : 0;
+        const dueMs = card.due.getTime();
+        // Hipótesis: un repaso solo cuenta para retención si la idea ya había vencido (`r.at >= dueMs`).
+        if (r.at >= cutoff && card.state === FsrsState.Review && elapsedMs >= MS_PER_DAY && r.at >= dueMs) {
+          total += 1;
+          if (r.grade !== "again") hits += 1;
+        }
+        card = fsrsEngine.next(card, new Date(r.at), gradeToRating[r.grade]).card;
       }
-      state = engine.review(state, r.grade, new Date(r.at));
+    } else {
+      let state = newSchedulingState(new Date(0));
+      for (const r of ordered) {
+        if (r.at > nowMs) continue;
+        const elapsedMs = state.lastReview ? r.at - Date.parse(state.lastReview) : 0;
+        const dueMs = Date.parse(state.due);
+        // Hipótesis: un repaso solo cuenta para retención si la idea ya había vencido (`r.at >= dueMs`).
+        if (r.at >= cutoff && state.phase === "review" && elapsedMs >= MS_PER_DAY && r.at >= dueMs) {
+          total += 1;
+          if (r.grade !== "again") hits += 1;
+        }
+        state = scheduler!.review(state, r.grade, new Date(r.at));
+      }
     }
   }
   return total === 0 ? null : hits / total;

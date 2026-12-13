@@ -1,4 +1,8 @@
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import * as constants from "./constants.js";
 import {
   Card,
   Collection,
@@ -317,5 +321,30 @@ describe("formato", () => {
     expect(hasControlChars("a\u007fb")).toBe(true);
     expect(hasControlChars("idea-normal-123")).toBe(false);
     expect(isWellFormedUnicode("\ud800")).toBe(false);
+  });
+
+  it("el punto de entrada constants expone las constantes y validadores sin importar zod", () => {
+    expect(constants.FORMAT_VERSION).toBe(2);
+    expect(constants.MAX_CARDS_PER_IDEA).toBe(MAX_CARDS_PER_IDEA);
+    expect(constants.MAX_ID_LENGTH).toBe(MAX_ID_LENGTH);
+    expect(constants.MAX_MEDIA_PER_CARD).toBe(MAX_MEDIA_PER_CARD);
+    expect(constants.isWellFormedUnicode("💡")).toBe(true);
+    expect(constants.isWellFormedUnicode("\ud800")).toBe(false);
+    expect(constants.hasControlChars("ok")).toBe(false);
+    expect(constants.hasControlChars("a\u0000b")).toBe(true);
+
+    const here = dirname(fileURLToPath(import.meta.url));
+    const src = readFileSync(join(here, "constants.ts"), "utf8");
+    expect(src).not.toMatch(/\bzod\b/);
+    const distDir = join(here, "..", "dist");
+    const distEntry = join(distDir, "constants.js");
+    if (existsSync(distEntry)) {
+      const entryCode = readFileSync(distEntry, "utf8");
+      expect(entryCode).not.toMatch(/from\s+["']zod["']/);
+      for (const m of entryCode.matchAll(/from\s+["'](\.\/[^"']+)["']/g)) {
+        const chunkCode = readFileSync(join(distDir, m[1]!), "utf8");
+        expect(chunkCode).not.toMatch(/from\s+["']zod["']/);
+      }
+    }
   });
 });

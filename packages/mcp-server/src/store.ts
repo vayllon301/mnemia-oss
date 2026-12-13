@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { link, mkdir, open, readdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { link, mkdir, open, readdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import {
   alignReview,
@@ -137,6 +137,14 @@ export interface Store {
   /** Ideas con su progreso y situación; solo las del cuaderno si se indica. */
   listIdeas(notebookId?: string): Promise<StoredIdea[]>;
   getIdea(id: string): Promise<StoredIdea | undefined>;
+  /** Lectura en lote por ids (mismo orden que `ids`, con `undefined` si falta alguna). */
+  getIdeas?(ids: string[]): Promise<(StoredIdea | undefined)[]>;
+  /** Situación actual de un subconjunto de ideas (los ids ausentes no aparecen en el mapa). */
+  getIdeaStatuses?(ids: string[]): Promise<Map<string, IdeaStatus>>;
+  /** Comprueba si ya existe un repaso con este id. */
+  hasReview?(id: string): Promise<boolean>;
+  /** Ideas pendientes en la bandeja; solo las del cuaderno si se indica. */
+  listInboxIdeas?(notebookId?: string): Promise<StoredIdea[]>;
   /**
    * Inserta ideas de forma atómica validando que existan sus cuadernos y que
    * los ids sean únicos (sin reutilizar ids borrados). Si un elemento lleva
@@ -600,6 +608,30 @@ function documentStore(
         const idea = d.ideas.find((i) => i.id === id);
         return idea && stored(d, idea, true);
       }),
+    getIdeas: (ids) =>
+      read((d) => {
+        const byId = new Map(d.ideas.map((i) => [i.id, i]));
+        return ids.map((id) => {
+          const idea = byId.get(id);
+          return idea && stored(d, idea, true);
+        });
+      }),
+    getIdeaStatuses: (ids) =>
+      read((d) => {
+        const wanted = new Set(ids);
+        const statuses = new Map<string, IdeaStatus>();
+        for (const idea of d.ideas) {
+          if (wanted.has(idea.id)) statuses.set(idea.id, getOwn(d.status, idea.id) ?? "active");
+        }
+        return statuses;
+      }),
+    hasReview: (id) => read((d) => d.reviews.some((r) => r.id === id)),
+    listInboxIdeas: (notebookId) =>
+      read((d) =>
+        d.ideas
+          .filter((i) => (!notebookId || i.notebookId === notebookId) && (getOwn(d.status, i.id) ?? "active") === "inbox")
+          .map((i) => stored(d, i, false)),
+      ),
     addIdeas: (items) =>
       runWrite((d) => {
         const notebookIds = new Set(d.notebooks.map((n) => n.id));
@@ -642,7 +674,16 @@ function documentStore(
     updateIdeas: (ids, change) =>
       runWrite((d) => {
         const at = now();
-        const found = new Map(d.ideas.filter((i) => ids.includes(i.id)).map((i) => [i.id, i]));
+        const idSet = new Set(ids);
+        const found = new Map<string, Idea>();
+        const indexById = new Map<string, number>();
+        for (let idx = 0; idx < d.ideas.length; idx += 1) {
+          const idea = d.ideas[idx]!;
+          if (idSet.has(idea.id)) {
+            found.set(idea.id, idea);
+            indexById.set(idea.id, idx);
+          }
+        }
         // `change` recibe copias: lo que toque sin devolverlo en `save` no se guarda.
         const { save, result } = change(structuredClone(found));
         const pending: { index: number; id: string; idea: Idea; retiredCards: Record<string, RetiredCard> }[] = [];
@@ -662,7 +703,7 @@ function documentStore(
               `The form of card ${merged.cardId} cannot change (${merged.expectedForm} → ${merged.receivedForm}): create another card`,
             );
           }
-          pending.push({ index: d.ideas.indexOf(current), id, idea: updated, retiredCards: merged.retiredCards });
+          pending.push({ index: indexById.get(id)!, id, idea: updated, retiredCards: merged.retiredCards });
         }
         for (const edit of pending) {
           d.ideas[edit.index] = edit.idea;
@@ -883,10 +924,22 @@ async function removeOrphans(dataPath: string): Promise<void> {
   }
 }
 
+const ORPHAN_SWEEP_INTERVAL_MS = 60_000;
+
 async function withFileLock<T>(
   dataPath: string,
   fn: (owned: Owned) => Promise<T>,
-  { lockTimeoutMs, lockRetryMs }: { lockTimeoutMs: number; lockRetryMs: number },
+  {
+    lockTimeoutMs,
+    lockRetryMs,
+    shouldSweepOrphans,
+    onOrphansSwept,
+  }: {
+    lockTimeoutMs: number;
+    lockRetryMs: number;
+    shouldSweepOrphans: (reaped: boolean) => boolean;
+    onOrphansSwept: () => void;
+  },
 ): Promise<T> {
   const lockPath = `${dataPath}.lock`;
   const token = randomUUID();
@@ -895,6 +948,7 @@ async function withFileLock<T>(
   const owned: Owned = async () => (await readLock(lockPath))?.meta?.token === token;
   await mkdir(dirname(lockPath), { recursive: true });
   ownTokens.add(token);
+  let reaped = false;
   try {
     for (let attempt = 0; ; attempt += 1) {
       try {
@@ -907,6 +961,7 @@ async function withFileLock<T>(
       if (!seen) continue;
       if (isAbandoned(seen)) {
         await reapLock(lockPath, seen);
+        reaped = true;
         continue;
       }
       if (Date.now() >= deadline) {
@@ -918,7 +973,10 @@ async function withFileLock<T>(
       await new Promise((resolve) => setTimeout(resolve, Math.min(delay, deadline - Date.now())));
     }
     try {
-      await removeOrphans(dataPath);
+      if (shouldSweepOrphans(reaped)) {
+        await removeOrphans(dataPath);
+        onOrphansSwept();
+      }
       return await fn(owned);
     } finally {
       if (await owned().catch(() => false)) await unlink(lockPath).catch(() => undefined);
@@ -933,25 +991,59 @@ async function withFileLock<T>(
  * ejemplo Claude Desktop y Claude Code con la ruta por defecto) pueden usarlo a
  * la vez sin perder escrituras confirmadas: cada escritura toma el bloqueo,
  * relee el archivo dentro de él, escribe a un temporal propio con `fsync`,
- * comprueba que el bloqueo sigue siendo suyo y lo sustituye con `rename`. Cada
- * lectura lee del disco. Requiere un sistema de archivos local con enlaces
- * duros (no NFS, SMB, exFAT ni FAT).
+ * comprueba que el bloqueo sigue siendo suyo y lo sustituye con `rename`. Las
+ * lecturas comprueban `stat` y solo vuelven a leer y parsear el archivo si
+ * cambió en disco. Requiere un sistema de archivos local con enlaces duros (no
+ * NFS, SMB, exFAT ni FAT).
  */
 export function jsonFileStore(path: string, opts: JsonFileStoreOptions = {}): Store {
+  let lastOrphanSweepMs = 0;
+  let cached: { mtimeNs: bigint; size: bigint; ino: bigint; data: StoreData } | undefined;
   const lockOpts = {
     lockTimeoutMs: opts.lockTimeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS,
     lockRetryMs: opts.lockRetryMs ?? DEFAULT_LOCK_RETRY_MS,
+    shouldSweepOrphans: (reaped: boolean) => reaped || lastOrphanSweepMs === 0 || Date.now() - lastOrphanSweepMs >= ORPHAN_SWEEP_INTERVAL_MS,
+    onOrphansSwept: () => {
+      lastOrphanSweepMs = Date.now();
+    },
   };
   return documentStore(
     async () => {
+      if (cached) {
+        try {
+          const st = await stat(path, { bigint: true });
+          if (st.mtimeNs === cached.mtimeNs && st.size === cached.size && st.ino === cached.ino) {
+            return structuredClone(cached.data);
+          }
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+            cached = undefined;
+            return empty();
+          }
+          throw err;
+        }
+      }
       let raw: string;
+      let fileStat: { mtimeNs: bigint; size: bigint; ino: bigint };
+      let fh: Awaited<ReturnType<typeof open>>;
       try {
-        raw = await readFile(path, "utf8");
+        fh = await open(path, "r");
       } catch (err) {
-        if ((err as NodeJS.ErrnoException).code === "ENOENT") return empty();
+        if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+          cached = undefined;
+          return empty();
+        }
         throw err;
       }
+      try {
+        const st = await fh.stat({ bigint: true });
+        fileStat = { mtimeNs: st.mtimeNs, size: st.size, ino: st.ino };
+        raw = await fh.readFile("utf8");
+      } finally {
+        await fh.close();
+      }
       if (!raw.trim()) {
+        cached = undefined;
         throw new Error(
           `The data file ${path} is empty and cannot be read. Restore a copy, or move it away to start over.`,
         );
@@ -960,11 +1052,13 @@ export function jsonFileStore(path: string, opts: JsonFileStoreOptions = {}): St
       try {
         parsed = JSON.parse(raw);
       } catch {
+        cached = undefined;
         throw new Error(
           `The data file ${path} is truncated or is not valid JSON. Restore a copy, or move it away to start over.`,
         );
       }
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        cached = undefined;
         throw new Error(
           `The data file ${path} does not have a valid format. Restore a copy, or move it away to start over.`,
         );
@@ -972,6 +1066,7 @@ export function jsonFileStore(path: string, opts: JsonFileStoreOptions = {}): St
       const saved = parsed as Partial<StoreData> & { version?: number };
       // Los archivos de otra versión (los primeros no llevaban número) no se convierten solos.
       if (saved.version !== STORE_VERSION) {
+        cached = undefined;
         throw new Error(
           `${path} is from another version of Mnemia (${saved.version ?? 1}; this one uses ${STORE_VERSION}). Move it away to start over.`,
         );
@@ -985,15 +1080,20 @@ export function jsonFileStore(path: string, opts: JsonFileStoreOptions = {}): St
           return clean;
         });
       }
-      return data;
+      cached = { ...fileStat, data };
+      return structuredClone(data);
     },
     async (data, owned) => {
+      cached = undefined;
       const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`;
       try {
         const fh = await open(tmp, "wx");
+        let fileStat: { mtimeNs: bigint; size: bigint; ino: bigint };
         try {
           await fh.writeFile(JSON.stringify(data, null, 2), "utf8");
           await fh.sync();
+          const st = await fh.stat({ bigint: true });
+          fileStat = { mtimeNs: st.mtimeNs, size: st.size, ino: st.ino };
         } finally {
           await fh.close();
         }
@@ -1001,6 +1101,7 @@ export function jsonFileStore(path: string, opts: JsonFileStoreOptions = {}): St
           throw new Error(`The lock ${path}.lock was lost before saving: ${path} was not overwritten.`);
         }
         await rename(tmp, path);
+        cached = { ...fileStat, data: structuredClone(data) };
       } catch (err) {
         await unlink(tmp).catch(() => undefined);
         throw err;

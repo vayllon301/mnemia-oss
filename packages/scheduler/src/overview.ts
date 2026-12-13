@@ -3,6 +3,8 @@ import type { SchedulingState } from "./fsrs.js";
 import type { ScheduledIdea } from "./session.js";
 import { calendarDay, formatCalendarDay } from "./time.js";
 
+const MS_PER_DAY = 86_400_000;
+
 /** Cómo va un tema de un cuaderno, contando solo sus ideas activas. */
 export interface TopicSummary {
   notebookId: string;
@@ -30,15 +32,20 @@ export function summarizeTopics(
   now: Date,
   { retrievability }: { retrievability: (state: SchedulingState, now: Date) => number },
 ): TopicSummary[] {
-  const groups = new Map<string, TopicSummary & { sum: number }>();
+  const byNotebook = new Map<string, Map<string | null, TopicSummary & { sum: number }>>();
+  const nowMs = now.getTime();
   for (const { idea, state, status } of items) {
     if (status && status !== "active") continue;
     const topic = idea.topics[0] ?? null;
-    const key = JSON.stringify([idea.notebookId, topic]);
-    let group = groups.get(key);
+    let byTopic = byNotebook.get(idea.notebookId);
+    if (!byTopic) {
+      byTopic = new Map();
+      byNotebook.set(idea.notebookId, byTopic);
+    }
+    let group = byTopic.get(topic);
     if (!group) {
       group = { notebookId: idea.notebookId, topic, new: 0, learning: 0, settled: 0, due: 0, recall: null, sum: 0 };
-      groups.set(key, group);
+      byTopic.set(topic, group);
     }
     if (state.phase === "new") {
       group.new += 1;
@@ -46,13 +53,17 @@ export function summarizeTopics(
     }
     if (state.phase === "review") group.settled += 1;
     else group.learning += 1;
-    if (new Date(state.due).getTime() <= now.getTime()) group.due += 1;
+    if (Date.parse(state.due) <= nowMs) group.due += 1;
     group.sum += retrievability(state, now);
   }
   const size = (g: TopicSummary) => g.new + g.learning + g.settled;
-  return [...groups.values()]
-    .map(({ sum, ...g }) => ({ ...g, recall: g.learning + g.settled > 0 ? sum / (g.learning + g.settled) : null }))
-    .sort((a, b) => size(b) - size(a) || (a.topic ?? "").localeCompare(b.topic ?? ""));
+  const out: TopicSummary[] = [];
+  for (const byTopic of byNotebook.values()) {
+    for (const { sum, ...g } of byTopic.values()) {
+      out.push({ ...g, recall: g.learning + g.settled > 0 ? sum / (g.learning + g.settled) : null });
+    }
+  }
+  return out.sort((a, b) => size(b) - size(a) || (a.topic ?? "").localeCompare(b.topic ?? ""));
 }
 
 export interface DayDue {
@@ -106,13 +117,16 @@ export function hardestIdeas(
   { timeZone, days = 90, minDays = 3, limit = 5 }: { timeZone: string; days?: number; minDays?: number; limit?: number },
 ): HardIdea[] {
   const dayOf = calendarDay(timeZone);
+  const nowMs = now.getTime();
+  const minMs = nowMs - (days + 2) * MS_PER_DAY;
   const firstDay = dayOf(now) - (days - 1);
   const failed = new Map<string, Set<number>>();
   for (const r of reviews) {
     if (r.grade !== "again") continue;
-    const at = new Date(r.reviewedAt);
-    const day = dayOf(at);
-    if (at.getTime() > now.getTime() || day < firstDay) continue;
+    const atMs = Date.parse(r.reviewedAt);
+    if (!Number.isFinite(atMs) || atMs > nowMs || atMs < minMs) continue;
+    const day = dayOf(new Date(atMs));
+    if (day < firstDay) continue;
     const set = failed.get(r.ideaId);
     if (set) set.add(day);
     else failed.set(r.ideaId, new Set([day]));

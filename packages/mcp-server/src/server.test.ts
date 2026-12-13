@@ -1965,6 +1965,7 @@ describe("servidor MCP", () => {
     await base.updateSettings({ timeZone: "Europe/Madrid" });
     let listIdeasCalls = 0;
     let getIdeaCalls = 0;
+    let getIdeaStatusesCalls = 0;
     const spied: Store = {
       ...base,
       listIdeas: async (nbId) => {
@@ -1974,6 +1975,10 @@ describe("servidor MCP", () => {
       getIdea: async (id) => {
         getIdeaCalls += 1;
         return base.getIdea(id);
+      },
+      getIdeaStatuses: async (ids) => {
+        getIdeaStatusesCalls += 1;
+        return base.getIdeaStatuses!(ids);
       },
     };
     const { tool } = await connect(spied);
@@ -2002,11 +2007,12 @@ describe("servidor MCP", () => {
     expect(badBridge.data).toMatch(/always uses the deep pace/i);
     expect(await base.listReviews()).toHaveLength(0);
 
-    // Con una cola de 10 ideas pendientes (tope de nuevas por sesión), record_review hace una única lectura listIdeas() y cero getIdea().
+    // Con una cola de 10 ideas pendientes (tope de nuevas por sesión), record_review reconcilia en una única lectura getIdeaStatuses(), sin listIdeas() ni getIdea().
     const session = (await tool("get_review_session", { pace: "light" })).data;
     expect(session.queue.pending).toHaveLength(10);
     listIdeasCalls = 0;
     getIdeaCalls = 0;
+    getIdeaStatusesCalls = 0;
     const rev = await tool("record_review", {
       ideaId: session.items[0].ideaId,
       cardId: session.items[0].card.id,
@@ -2015,7 +2021,8 @@ describe("servidor MCP", () => {
       queue: session.queue,
     });
     expect(rev.isError).toBe(false);
-    expect(listIdeasCalls).toBe(1);
+    expect(getIdeaStatusesCalls).toBe(1);
+    expect(listIdeasCalls).toBe(0);
     expect(getIdeaCalls).toBe(0);
 
     // Sustitutos UTF-16 sueltos e ids de más de 200 caracteres se rechazan en los límites MCP.
@@ -2313,6 +2320,191 @@ describe("servidor MCP", () => {
 
         await client.close();
       }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("list_ideas y list_inbox filtran por query (sin distinguir mayúsculas) y paginan con limit y offset", async () => {
+    const base = memoryStore(undefined, { now: () => clock });
+    let listInboxCalls = 0;
+    let getIdeasCalls = 0;
+    let hasReviewCalls = 0;
+    const spied: Store = {
+      ...base,
+      listInboxIdeas: async (nbId) => {
+        listInboxCalls += 1;
+        return base.listInboxIdeas!(nbId);
+      },
+      getIdeas: async (ids) => {
+        getIdeasCalls += 1;
+        return base.getIdeas!(ids);
+      },
+      hasReview: async (id) => {
+        hasReviewCalls += 1;
+        return base.hasReview!(id);
+      },
+    };
+    const { tool, client } = await connect(spied);
+    const nb = (await tool("create_notebook", { title: "Biología", language: "es" })).data as { id: string };
+    const idea1 = {
+      title: "La mitocondria sintetiza energía celular",
+      rubric: ["Cadena de transporte de electrones"],
+      topics: ["metabolismo"],
+      cards: [{ prompt: "¿Qué molécula produce?", answer: "ATP" }],
+    };
+    const idea2 = {
+      title: "El cloroplasto realiza la fotosíntesis",
+      rubric: ["Convierte luz solar en glucosa"],
+      topics: ["botánica"],
+      cards: [{ prompt: "¿Qué pigmento captura la luz?", answer: "Clorofila" }],
+    };
+    const idea3 = {
+      title: "El ribosoma traduce ARN mensajero",
+      rubric: ["Ensambla cadenas polipeptídicas"],
+      topics: ["genética"],
+      cards: [{ prompt: "¿Dónde ocurre la síntesis proteica?", answer: "En el ribosoma" }],
+    };
+
+    clock = new Date("2026-12-07T09:00:00.000Z");
+    const [id1] = (await tool("add_ideas", { notebookId: nb.id, provider: "claude", ideas: [idea1], warningsReviewed: true })).data.ids as string[];
+    clock = new Date("2026-12-07T09:01:00.000Z");
+    const [id2] = (await tool("add_ideas", { notebookId: nb.id, provider: "claude", ideas: [idea2], warningsReviewed: true })).data.ids as string[];
+    clock = new Date("2026-12-07T09:02:00.000Z");
+    const [id3] = (await tool("add_ideas", { notebookId: nb.id, provider: "claude", ideas: [idea3], warningsReviewed: true })).data.ids as string[];
+
+    // list_inbox usa el atajo listInboxIdeas y pagina con total y hasMore.
+    listInboxCalls = 0;
+    const page1 = (await tool("list_inbox", { limit: 2, offset: 0 })).data as {
+      ideas: { id: string }[];
+      total: number;
+      hasMore: boolean;
+    };
+    expect(listInboxCalls).toBe(1);
+    expect(page1.ideas.map((i) => i.id)).toEqual([id1, id2]);
+    expect(page1.total).toBe(3);
+    expect(page1.hasMore).toBe(true);
+
+    const page2 = (await tool("list_inbox", { limit: 2, offset: 2 })).data as {
+      ideas: { id: string }[];
+      total: number;
+      hasMore: boolean;
+    };
+    expect(page2.ideas.map((i) => i.id)).toEqual([id3]);
+    expect(page2.total).toBe(3);
+    expect(page2.hasMore).toBe(false);
+
+    // query busca en título, temas, rúbrica, pregunta y respuesta sin distinguir mayúsculas.
+    const inboxByAnswer = (await tool("list_inbox", { query: "CLOROFILA" })).data as {
+      ideas: { id: string }[];
+      total: number;
+      hasMore: boolean;
+    };
+    expect(inboxByAnswer.ideas.map((i) => i.id)).toEqual([id2]);
+    expect(inboxByAnswer.total).toBe(1);
+    expect(inboxByAnswer.hasMore).toBe(false);
+
+    const byRubric = (await tool("list_ideas", { query: "POLIPEPTÍDICAS" })).data as { id: string }[];
+    expect(byRubric.map((i) => i.id)).toEqual([id3]);
+    const byTopic = (await tool("list_ideas", { query: "METABOLISMO" })).data as { id: string }[];
+    expect(byTopic.map((i) => i.id)).toEqual([id1]);
+    const byPrompt = (await tool("list_ideas", { query: "PIGMENTO" })).data as { id: string }[];
+    expect(byPrompt.map((i) => i.id)).toEqual([id2]);
+
+    // Paginación en list_ideas mantiene el formato de lista.
+    const pagedIdeas = (await tool("list_ideas", { limit: 1, offset: 1 })).data as { id: string }[];
+    expect(pagedIdeas).toHaveLength(1);
+    expect(pagedIdeas[0]!.id).toBe(id2);
+
+    // get_ideas y la validación de enlaces de add_ideas usan getIdeas en lote.
+    getIdeasCalls = 0;
+    const fetched = (await tool("get_ideas", { ideaIds: [id1!, id2!] })).data as { ideas: { id: string }[] };
+    expect(fetched.ideas).toHaveLength(2);
+    expect(getIdeasCalls).toBe(1);
+
+    getIdeasCalls = 0;
+    const linkedAdd = await tool("add_ideas", {
+      notebookId: nb.id,
+      provider: "claude",
+      ideas: [
+        {
+          title: "La ATP sintasa aprovecha el gradiente de protones",
+          rubric: ["Usa el gradiente electroquímico"],
+          links: [{ type: "prerequisite", ideaId: id1 }],
+          cards: [{ prompt: "¿Qué impulsa la ATP sintasa?", answer: "El gradiente de protones." }],
+        },
+      ],
+      warningsReviewed: true,
+    });
+    expect(linkedAdd.isError).toBe(false);
+    expect(getIdeasCalls).toBe(1);
+
+    // record_review usa hasReview en el reintento de una idea retirada de la cola.
+    await tool("accept_ideas", { ideaIds: [id1, id2] });
+    clock = new Date("2026-12-08T10:00:00.000Z");
+    const session = (await tool("get_review_session")).data as { items: { ideaId: string }[]; queue: unknown };
+    const firstId = session.items[0]!.ideaId;
+    await tool("record_review", {
+      reviewId: "retry-removed-1",
+      ideaId: firstId,
+      form: "recall",
+      grade: "good",
+      queue: session.queue,
+    });
+    await tool("archive_ideas", { ideaIds: [firstId] });
+    hasReviewCalls = 0;
+    const retried = (await tool("record_review", {
+      reviewId: "retry-removed-1",
+      ideaId: firstId,
+      form: "recall",
+      grade: "good",
+      queue: session.queue,
+    })).data;
+    expect(hasReviewCalls).toBe(1);
+    expect(retried.duplicate).toBe(true);
+
+    await client.close();
+  });
+
+  it("jsonFileStore invalida su caché de lectura por stat ante escrituras externas, mutaciones del llamador y borrado", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mnemia-stat-cache-"));
+    const file = join(dir, "store.json");
+    try {
+      const storeA = jsonFileStore(file);
+      const storeB = jsonFileStore(file);
+
+      await storeA.createNotebook({
+        id: "nb-1",
+        title: "Original",
+        language: "es",
+        createdAt: "2026-12-07T09:00:00.000Z",
+      });
+
+      // Dos lecturas seguidas (la segunda desde caché) y aislamiento ante mutación del objeto devuelto.
+      const firstRead = await storeA.listNotebooks();
+      expect(firstRead.map((n) => n.title)).toEqual(["Original"]);
+      firstRead[0]!.title = "Mutado en memoria";
+      const secondRead = await storeA.listNotebooks();
+      expect(secondRead.map((n) => n.title)).toEqual(["Original"]);
+
+      // Escritura atómica externa desde otra instancia (rename → nuevo ino/mtime): storeA la ve al instante.
+      await storeB.createNotebook({
+        id: "nb-2",
+        title: "Desde B",
+        language: "es",
+        createdAt: "2026-12-07T09:01:00.000Z",
+      });
+      expect((await storeA.listNotebooks()).map((n) => n.id)).toEqual(["nb-1", "nb-2"]);
+
+      // Sobrescritura externa en el mismo inodo (writeFileSync): storeA también invalida la caché.
+      const raw = JSON.parse(readFileSync(file, "utf8")) as { notebooks: { id: string; title: string }[] };
+      raw.notebooks[0]!.title = "Editado fuera";
+      writeFileSync(file, JSON.stringify(raw, null, 2), "utf8");
+      expect((await storeA.listNotebooks())[0]!.title).toBe("Editado fuera");
+
+      // Borrado externo del archivo: devuelve almacén vacío sin servir datos obsoletos.
+      unlinkSync(file);
+      expect(await storeA.listNotebooks()).toEqual([]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

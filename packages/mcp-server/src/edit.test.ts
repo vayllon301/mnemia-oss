@@ -81,20 +81,18 @@ describe("update_idea", () => {
     const { client } = await connect();
     const schema = (await client.listTools()).tools.find((t) => t.name === "update_idea")!.inputSchema as any;
     expect(schema.required).toEqual(["ideaId"]);
-    const [same, needs, free] = schema.properties.cards.items.anyOf;
-    // Solo el id: la tarjeta se queda como está.
-    expect(same).toMatchObject({ required: ["id"], additionalProperties: false });
-    for (const key of ["form", "prompt", "answer"]) expect(same.properties[key]).toEqual({ not: {} });
-    expect(needs.required).toEqual(expect.arrayContaining(["prompt", "form", "answer"]));
-    expect(needs.properties.form.enum).toEqual(["recall", "apply"]);
-    expect(needs.properties.form.default).toBeUndefined();
-    expect(free.required).toEqual(expect.arrayContaining(["prompt", "form"]));
-    expect(free.required).not.toContain("answer");
-    for (const branch of [needs, free]) {
-      expect(branch.additionalProperties).toBe(false);
-      expect(branch.properties.id).toBeDefined();
-      expect(branch.required).not.toContain("id");
-    }
+    const cardSchema = schema.properties.cards.items;
+    expect(cardSchema.anyOf).toBeUndefined();
+    expect(cardSchema.type).toBe("object");
+    expect(cardSchema.additionalProperties).toBe(false);
+    expect(cardSchema.properties.id).toBeDefined();
+    expect(cardSchema.properties.form.enum).toEqual(["recall", "explain", "apply", "connect", "tell"]);
+    expect(cardSchema.properties.form.default).toBeUndefined();
+    expect(cardSchema.properties.prompt).toBeDefined();
+    expect(cardSchema.properties.answer.description).toContain("recall");
+    expect(cardSchema.properties.answer.description).toContain("apply");
+    expect(cardSchema.properties.media).toBeDefined();
+    expect(cardSchema.properties.answerMedia).toBeDefined();
   });
 
   it("corrige una idea activa sin tocar su progreso, su situación ni sus enlaces", async () => {

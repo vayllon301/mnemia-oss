@@ -60,6 +60,17 @@ async function readText(request: Request, maxBytes: number): Promise<string | un
   }
 }
 
+// `responseMode: "json"` matches stateless JSON-RPC replies; suppress only the SDK's info warning about mid-call notifications.
+const quietLogger = {
+  debug: () => {},
+  info: () => {},
+  warn: (msg: string, ...args: unknown[]) => {
+    if (msg.includes("responseMode: 'json'")) return;
+    console.error(msg, ...args);
+  },
+  error: (msg: string, ...args: unknown[]) => console.error(msg, ...args),
+};
+
 /**
  * Atiende una petición MCP (Streamable HTTP) sin sesiones: cada POST crea un
  * servidor y un transporte nuevos sobre `store`. Así funciona igual en un
@@ -77,24 +88,25 @@ export async function handleMcpRequest(
   const text = await readText(request, MAX_MCP_BODY_BYTES);
   if (text === undefined) return jsonRpcError(413, "The request body exceeds the maximum size");
   if (exceedsJsonValues(text, MAX_MCP_BODY_VALUES)) return jsonRpcError(400, "The request has too many elements");
-  const checked = new Request(request.url, { method: "POST", headers: request.headers, body: text });
+  let parsedBody: unknown;
+  let hasParsedBody = false;
+  if (text.length > 0) {
+    try {
+      parsedBody = JSON.parse(text);
+      hasParsedBody = true;
+    } catch {
+      // Defer malformed JSON handling to the SDK so error codes and formatting stay identical.
+    }
+  }
   // Serves both MCP 2026-07-28 (stateless) and legacy 2025-11-25 / 2025-06-18 clients.
-  // `responseMode: "json"` matches stateless JSON-RPC replies; suppress only the SDK's info warning about mid-call notifications.
-  const quietLogger = {
-    debug: () => {},
-    info: () => {},
-    warn: (msg: string, ...args: unknown[]) => {
-      if (msg.includes("responseMode: 'json'")) return;
-      console.error(msg, ...args);
-    },
-    error: (msg: string, ...args: unknown[]) => console.error(msg, ...args),
-  };
   const handler = createMcpHandler(() => createMnemiaServer(store, options), {
     responseMode: "json",
     maxRequestBodySize: MAX_MCP_BODY_BYTES,
     logger: quietLogger,
   });
   try {
+    if (hasParsedBody) return await handler.fetch(request, { parsedBody });
+    const checked = new Request(request.url, { method: "POST", headers: request.headers, body: text });
     return await handler.fetch(checked);
   } finally {
     await handler.close();

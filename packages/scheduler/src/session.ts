@@ -1,6 +1,14 @@
 import { Form, type Card, type Idea, type IdeaStatus, type Pace, type Review } from "@mnemia/format";
-import { estimateLightMinutes } from "./light.js";
+import {
+  DAILY_BUDGET_PRESETS,
+  DEFAULT_NEW_LIMIT,
+  LIGHT_SESSION_SIZE,
+  estimateLightMinutes,
+  newLimitForSession,
+} from "./light.js";
 import type { SchedulingState } from "./fsrs.js";
+
+export { DAILY_BUDGET_PRESETS, DEFAULT_NEW_LIMIT, LIGHT_SESSION_SIZE, newLimitForSession };
 
 /** Una idea con el progreso de una persona. */
 export interface ScheduledIdea {
@@ -8,37 +16,6 @@ export interface ScheduledIdea {
   state: SchedulingState;
   /** Situación de la idea; si se omite en llamadas puras al planificador, se asume activa. */
   status?: IdeaStatus;
-}
-
-/** Ideas de una sesión corta: el tope por defecto, unos cinco minutos en ritmo ligero. */
-export const LIGHT_SESSION_SIZE = 15;
-
-/**
- * Tope por defecto de ideas nuevas en una sesión. Es una hipótesis de partida
- * sin datos de uso detrás: evita que las ideas nuevas inunden una sesión.
- */
-export const DEFAULT_NEW_LIMIT = 10;
-
-/**
- * Presupuestos diarios de referencia para ritmo ligero (~20 s por idea):
- * 5 min (15 ideas), 10 min (30 ideas) y 20 min (60 ideas).
- */
-export const DAILY_BUDGET_PRESETS = [
-  { minutes: 5, sessionSize: 15 },
-  { minutes: 10, sessionSize: 30 },
-  { minutes: 20, sessionSize: 60 },
-] as const;
-
-/**
- * Tope de ideas nuevas derivado del tamaño de sesión elegido (hipótesis sin
- * datos de uso detrás): 2/3 del tamaño de sesión, entre 1 y 30. Para el valor
- * por defecto (15 ideas, ~5 min) coincide con `DEFAULT_NEW_LIMIT` (10); para
- * 30 ideas (~10 min) son 20, y para 60 (~20 min) se acota a 30 para no disparar
- * la carga de repasos en los días siguientes.
- */
-export function newLimitForSession(sessionSize: number): number {
-  if (!Number.isFinite(sessionSize) || sessionSize <= 0) return DEFAULT_NEW_LIMIT;
-  return Math.max(1, Math.min(30, Math.round((sessionSize * 2) / 3)));
 }
 
 /**
@@ -98,14 +75,16 @@ export function interleaveByTopic<T extends { idea: Idea }>(items: T[], limit = 
     if (bucket) bucket.push(item);
     else buckets.set(key, [item]);
   }
-  const queues = [...buckets.values()];
+  let active = [...buckets.values()];
   const out: T[] = [];
-  for (let round = 0; out.length < items.length && out.length < limit; round++) {
-    for (const q of queues) {
-      const next = q[round];
-      if (next) out.push(next);
-      if (out.length >= limit) break;
+  for (let round = 0; active.length > 0 && out.length < limit; round++) {
+    const nextActive: T[][] = [];
+    for (const q of active) {
+      out.push(q[round]!);
+      if (out.length >= limit) return out;
+      if (round + 1 < q.length) nextActive.push(q);
     }
+    active = nextActive;
   }
   return out;
 }
@@ -153,16 +132,20 @@ function selectSession(
   }: SessionOptions,
 ) {
   const t = now.getTime();
-  const dueAt = (i: ScheduledIdea) => new Date(i.state.due).getTime();
+  const dueAt = (i: ScheduledIdea) => Date.parse(i.state.due);
   const active = items.filter((i) => !i.status || i.status === "active");
   const activeById = new Map(active.map((i) => [i.idea.id, i]));
   // A igual probabilidad de recuerdo, lo más atrasado primero.
-  const due = active
-    .filter((i) => i.state.phase !== "new" && dueAt(i) <= t)
-    .map((item) => ({ item, key: retrievability ? retrievability(item.state, now) : dueAt(item) }))
-    .sort((a, b) => a.key - b.key || dueAt(a.item) - dueAt(b.item))
-    .map(({ item }) => item);
-  const pickedDue = due.slice(0, limit);
+  const dueEntries: { item: ScheduledIdea; dueMs: number; key: number }[] = [];
+  for (const item of active) {
+    if (item.state.phase === "new") continue;
+    const dueMs = dueAt(item);
+    if (dueMs <= t) {
+      dueEntries.push({ item, dueMs, key: retrievability ? retrievability(item.state, now) : dueMs });
+    }
+  }
+  dueEntries.sort((a, b) => a.key - b.key || a.dueMs - b.dueMs);
+  const pickedDue = dueEntries.slice(0, limit).map(({ item }) => item);
 
   // Retroceso a prerrequisitos (solo con `useLinks`, ritmo profundo): si una
   // idea vencida se resiste y tiene un prerrequisito activo listo (no nuevo con
@@ -229,15 +212,19 @@ function selectSession(
   for (const item of pickedFresh) pickedIds.add(item.idea.id);
 
   const room = Math.max(0, limit - pickedDue.length - pickedFresh.length);
-  const pickedAhead =
-    ahead && room > 0
-      ? active
-          .filter((i) => i.state.phase !== "new" && dueAt(i) > t && !pickedIds.has(i.idea.id))
-          .map((item) => ({ item, key: retrievability ? retrievability(item.state, now) : dueAt(item) }))
-          .sort((a, b) => a.key - b.key || dueAt(a.item) - dueAt(b.item))
-          .slice(0, room)
-          .map(({ item }) => item)
-      : [];
+  let pickedAhead: ScheduledIdea[] = [];
+  if (ahead && room > 0) {
+    const aheadEntries: { item: ScheduledIdea; dueMs: number; key: number }[] = [];
+    for (const item of active) {
+      if (item.state.phase === "new" || pickedIds.has(item.idea.id)) continue;
+      const dueMs = dueAt(item);
+      if (dueMs > t) {
+        aheadEntries.push({ item, dueMs, key: retrievability ? retrievability(item.state, now) : dueMs });
+      }
+    }
+    aheadEntries.sort((a, b) => a.key - b.key || a.dueMs - b.dueMs);
+    pickedAhead = aheadEntries.slice(0, room).map(({ item }) => item);
+  }
   return { due: pickedDue, fresh: pickedFresh, early: pickedAhead, prereqBefore };
 }
 
@@ -638,7 +625,7 @@ export function planPractice(
       const record = practiced?.get(item.idea.id);
       return {
         item,
-        last: record ? new Date(record.lastAt).getTime() : 0,
+        last: record ? Date.parse(record.lastAt) : 0,
         recall: retrievability ? retrievability(item.state, now) : 0,
       };
     })

@@ -1,6 +1,8 @@
 import type { Review } from "@mnemia/format";
 import { calendarDay, formatCalendarDay } from "./time.js";
 
+const MS_PER_DAY = 86_400_000;
+
 export interface StreakOptions {
   /**
    * Zona horaria de la persona (IANA, por ejemplo "Europe/Madrid"): decide en
@@ -46,10 +48,11 @@ export function reviewsByDay(
   const dayOf = calendarDay(timeZone);
   const perDay = new Map<number, number>();
   const nowMs = now.getTime();
+  const minMs = nowMs - (days + 2) * MS_PER_DAY;
   for (const r of reviews) {
-    const at = new Date(r.reviewedAt);
-    if (at.getTime() > nowMs) continue;
-    const day = dayOf(at);
+    const atMs = Date.parse(r.reviewedAt);
+    if (!Number.isFinite(atMs) || atMs < minMs || atMs > nowMs) continue;
+    const day = dayOf(new Date(atMs));
     perDay.set(day, (perDay.get(day) ?? 0) + 1);
   }
   const today = dayOf(now);
@@ -83,10 +86,11 @@ export function streak(
 ): Streak {
   const dayOf = calendarDay(timeZone);
   const perDay = new Map<number, number>();
+  const nowMs = now.getTime();
   for (const r of reviews) {
-    const at = new Date(r.reviewedAt);
-    if (at.getTime() > now.getTime()) continue;
-    const day = dayOf(at);
+    const atMs = Date.parse(r.reviewedAt);
+    if (atMs > nowMs) continue;
+    const day = dayOf(new Date(atMs));
     perDay.set(day, (perDay.get(day) ?? 0) + 1);
   }
   const today = dayOf(now);

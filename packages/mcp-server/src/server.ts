@@ -29,10 +29,8 @@ import {
   isFinished,
   isValidTimeZone,
   learningProgress,
-  lastReviewedAt,
   lightFeedback,
   planSession,
-  recalledIdeaIds,
   reconcileQueue,
   retention,
   streak,
@@ -73,8 +71,10 @@ export const SERVER_INFO = {
   ],
 };
 
-const json = (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] });
+const json = (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value) }] });
 const fail = (message: string) => ({ content: [{ type: "text" as const, text: message }], isError: true });
+
+const defaultScheduler = createScheduler();
 
 const unknownNotebook = (id: string) =>
   fail(`Notebook ${id} does not exist. Pass its id, not its title: use list_notebooks or create_notebook.`);
@@ -210,8 +210,8 @@ export interface MnemiaServerOptions {
 }
 
 // Mismas reglas que el formato: lo que entra por aquí tiene que poder exportarse después.
-// Una unión, y no una comprobación aparte, para que el esquema que ve la IA diga cuándo hace falta `answer`.
-const ANSWER_HELP = "Answer to this question, in one or two sentences";
+// Esquemas planos con superRefine para evitar duplicar `Media` en cada rama de `tools/list`.
+const FORMS_NEEDING_ANSWER_SET = new Set<Form>(FORMS_NEEDING_ANSWER);
 const PromptMediaInput = z
   .array(Media)
   .max(MAX_MEDIA_PER_CARD)
@@ -220,60 +220,88 @@ const AnswerMediaInput = z
   .array(Media)
   .max(MAX_MEDIA_PER_CARD)
   .describe("Answer-side HTTPS images or diagrams shown only after the person answers (e.g. labeled diagram)");
-const SHORT_FORM_HELP =
-  'Short-answer form: "recall" (mechanism, cause or decision rule) or "apply" (fresh concrete scenario); both rotate in light pace once settled';
-const DEEP_FORM_HELP =
-  'Deep form: "explain" (why/how in own words), "connect" (contrast or link to another idea) or "tell" (whole idea)';
-const CardNeedingAnswer = Card.pick({ prompt: true }).extend({
-  form: Form.extract(FORMS_NEEDING_ANSWER).describe(SHORT_FORM_HELP),
-  answer: Card.shape.answer.unwrap().describe(`${ANSWER_HELP}. Required in this form`),
-  media: PromptMediaInput.optional(),
-  answerMedia: AnswerMediaInput.optional(),
-});
-const CardOtherForm = Card.pick({ prompt: true }).extend({
-  form: Form.exclude(FORMS_NEEDING_ANSWER).describe(DEEP_FORM_HELP),
-  answer: Card.shape.answer.describe(`${ANSWER_HELP}. Include it if the idea's rubric does not answer this question`),
-  media: PromptMediaInput.optional(),
-  answerMedia: AnswerMediaInput.optional(),
-});
-const CardInput = z.union(
-  [CardNeedingAnswer.extend({ form: Form.extract(FORMS_NEEDING_ANSWER).default("recall").describe(SHORT_FORM_HELP) }), CardOtherForm],
-  {
-    error:
-      'Invalid card: it needs a "prompt" with text, a known form and, if that is "recall" (the default form) or "apply", its answer in "answer"',
-  },
-);
+const CardInput = z
+  .object({
+    form: Form.default("recall").describe(
+      'Form: "recall" (default) or "apply" (both require "answer"), or "explain", "connect", "tell"',
+    ),
+    prompt: Card.shape.prompt,
+    answer: Card.shape.answer.describe(
+      'Answer in one or two sentences. Required for "recall" and "apply"; include for other forms if the rubric does not answer this question',
+    ),
+    media: PromptMediaInput.optional(),
+    answerMedia: AnswerMediaInput.optional(),
+  })
+  .superRefine((card, ctx) => {
+    if (FORMS_NEEDING_ANSWER_SET.has(card.form) && card.answer === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["answer"],
+        message: 'Cards in "recall" or "apply" form require their answer in "answer"',
+      });
+    }
+  });
 
 // Al editar, una tarjeta que solo trae su `id` se queda como está (también las que no tienen respuesta
 // propia, que se crean así en la app). La que trae texto dice su forma, que en una tarjeta que ya existe
-// no cambia, y sustituye a la guardada.
+// no cambia, y sustituye a la guardada. Objeto estricto para detectar claves mal escritas (`question`, `cardId`).
 const CardKeptId = Id.optional().describe(
-  "Id of the existing card (from get_ideas) to keep it with this text; without it, a new card is created",
+  "Id of an existing card (to keep it as it is when form/prompt/answer are omitted, or replace its text); omit to create a new card",
 );
-// Ninguna opción admite claves de más: con una mal escrita, la tarjeta que solo trae su id se quedaría igual
-// sin avisar («question») y la que trae texto se crearía como nueva, retirando la que se quería conservar
-// («cardId»). Las claves de más de un objeto estricto no abortan, y la unión devolvería ese fallo («claves no
-// reconocidas») para cualquier tarjeta mal escrita si fuera la única opción sin abortar: por eso las de una
-// tarjeta con texto se declaran en la primera opción como ausentes, que sí aborta.
-const Absent = z.never().optional();
-const CardEditInput = z.union(
-  [
-    z.strictObject({
-      id: Id.describe("Id of a card of the idea that stays as it is"),
-      form: Absent,
-      prompt: Absent,
-      answer: Absent,
-      media: PromptMediaInput.optional(),
-      answerMedia: AnswerMediaInput.optional(),
-    }),
-    CardNeedingAnswer.extend({ id: CardKeptId }).strict(),
-    CardOtherForm.extend({ id: CardKeptId }).strict(),
-  ],
-  {
-    error:
-      'Invalid card: either just its "id" to leave it as it is, or a "prompt" with text, its form in "form" and, if that is "recall" or "apply", its answer in "answer"',
-  },
-);
+const CardEditInput = z
+  .strictObject({
+    id: CardKeptId,
+    form: Form.optional().describe(
+      'Form of the card ("recall", "apply", "explain", "connect", "tell"); omit with prompt/answer to leave an existing card unchanged',
+    ),
+    prompt: Card.shape.prompt.optional(),
+    answer: Card.shape.answer.describe('Answer in one or two sentences. Required for "recall" and "apply" when setting text'),
+    media: PromptMediaInput.optional(),
+    answerMedia: AnswerMediaInput.optional(),
+  })
+  .superRefine((card, ctx) => {
+    const hasText = card.form !== undefined || card.prompt !== undefined || card.answer !== undefined;
+    if (!hasText) {
+      if (card.id === undefined) {
+        ctx.addIssue({
+          code: "custom",
+          message:
+            'Invalid card: either just its "id" to leave it as it is, or a "prompt" with text, its form in "form" and, if that is "recall" or "apply", its answer in "answer"',
+        });
+      }
+      return;
+    }
+    if (card.form === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["form"],
+        message: 'Provide the card form in "form" when setting its text',
+      });
+    }
+    if (card.prompt === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["prompt"],
+        message: 'Provide the card question in "prompt" when setting its text',
+      });
+    }
+    if (card.form !== undefined && FORMS_NEEDING_ANSWER_SET.has(card.form) && card.answer === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["answer"],
+        message: 'Cards in "recall" or "apply" form require their answer in "answer"',
+      });
+    }
+  });
+
+function matchesIdeaQuery(idea: Idea, needle: string): boolean {
+  if (idea.title.toLowerCase().includes(needle)) return true;
+  if (idea.topics.some((t) => t.toLowerCase().includes(needle))) return true;
+  if (idea.rubric.some((r) => r.toLowerCase().includes(needle))) return true;
+  return idea.cards.some(
+    (c) => c.prompt.toLowerCase().includes(needle) || (c.answer !== undefined && c.answer.toLowerCase().includes(needle)),
+  );
+}
 
 /** Por qué una sesión sale vacía: lo que espera su fecha y lo que sigue sin aceptar. */
 function whyEmpty(ideas: readonly StoredIdea[]) {
@@ -711,7 +739,6 @@ function createFilesExtension(fileUpload: NonNullable<MediaHost["fileUpload"]>):
 export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {}) {
   const now = opts.now ?? (() => new Date());
   const mediaHost = opts.media;
-  const scheduler = createScheduler();
   const extensions: ServerExtension[] = mediaHost?.fileUpload ? [createFilesExtension(mediaHost.fileUpload)] : [];
   const server = new McpServer(
     SERVER_INFO,
@@ -830,22 +857,36 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     async () => {
       const [notebooks, ideas] = await Promise.all([store.listNotebooks(), store.listIdeas()]);
       const t = now().getTime();
+      const counts = new Map<string, { ideas: number; due: number; fresh: number; inbox: number }>();
+      for (const item of ideas) {
+        const nbId = item.idea.notebookId;
+        let c = counts.get(nbId);
+        if (!c) {
+          c = { ideas: 0, due: 0, fresh: 0, inbox: 0 };
+          counts.set(nbId, c);
+        }
+        if (item.status === "active") {
+          c.ideas += 1;
+          if (Date.parse(item.state.due) <= t) {
+            if (item.state.phase === "new") c.fresh += 1;
+            else c.due += 1;
+          }
+        } else if (item.status === "inbox") {
+          c.inbox += 1;
+        }
+      }
       return json(
         notebooks.map((n) => {
-          const own = ideas.filter((i) => i.idea.notebookId === n.id);
-          const active = own.filter((i) => i.status === "active");
-          const due = active.filter((i) => i.state.phase !== "new" && new Date(i.state.due).getTime() <= t).length;
-          const fresh = active.filter((i) => i.state.phase === "new" && new Date(i.state.due).getTime() <= t).length;
-          const inbox = own.filter((i) => i.status === "inbox").length;
+          const c = counts.get(n.id);
           return {
             id: n.id,
             title: n.title,
             ...(n.description ? { description: n.description } : {}),
             language: n.language,
-            ideas: active.length,
-            due,
-            new: fresh,
-            inbox,
+            ideas: c?.ideas ?? 0,
+            due: c?.due ?? 0,
+            new: c?.fresh ?? 0,
+            inbox: c?.inbox ?? 0,
           };
         }),
       );
@@ -856,8 +897,15 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     "list_ideas",
     {
       title: "List ideas",
-      description: "Lists saved ideas without their questions, filtered by notebook, topic and status. Useful to find duplicates and ideas to link.",
-      inputSchema: { notebookId: Id.optional(), topic: Topic.optional(), status: IdeaStatus.optional() },
+      description: "Lists saved ideas without their questions, filtered by notebook, topic, status or text query, with optional pagination. Useful to find duplicates and ideas to link.",
+      inputSchema: {
+        notebookId: Id.optional(),
+        topic: Topic.optional(),
+        status: IdeaStatus.optional(),
+        query: z.string().trim().min(1).max(200).optional().describe("Case-insensitive text filter on title, topics, rubric or cards"),
+        limit: z.number().int().min(1).max(500).optional().describe("Maximum ideas to return (1 to 500)"),
+        offset: z.number().int().min(0).optional().describe("Ideas to skip for pagination"),
+      },
       annotations: {
         title: "List ideas",
         readOnlyHint: true,
@@ -866,24 +914,31 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         openWorldHint: false,
       },
     },
-    async ({ notebookId, topic, status }) => {
+    async ({ notebookId, topic, status, query, limit, offset }) => {
       if (notebookId && !(await store.getNotebook(notebookId))) return unknownNotebook(notebookId);
       const ideas = await store.listIdeas(notebookId);
+      const needle = query?.toLowerCase();
+      const filtered = ideas.filter(
+        (item) =>
+          (!topic || item.idea.topics.includes(topic)) &&
+          (!status || item.status === status) &&
+          (!needle || matchesIdeaQuery(item.idea, needle)),
+      );
+      const start = offset ?? 0;
+      const sliced = limit !== undefined ? filtered.slice(start, start + limit) : start > 0 ? filtered.slice(start) : filtered;
       return json(
-        ideas
-          .filter((item) => (!topic || item.idea.topics.includes(topic)) && (!status || item.status === status))
-          .map(({ idea, state, status: ideaStatus, archivedFrom }) => ({
-            id: idea.id,
-            notebookId: idea.notebookId,
-            title: idea.title,
-            topics: idea.topics,
-            forms: idea.cards.map((c) => c.form),
-            links: idea.links,
-            status: ideaStatus,
-            ...(archivedFrom !== undefined ? { archivedFrom } : {}),
-            phase: state.phase,
-            due: state.due,
-          })),
+        sliced.map(({ idea, state, status: ideaStatus, archivedFrom }) => ({
+          id: idea.id,
+          notebookId: idea.notebookId,
+          title: idea.title,
+          topics: idea.topics,
+          forms: idea.cards.map((c) => c.form),
+          links: idea.links,
+          status: ideaStatus,
+          ...(archivedFrom !== undefined ? { archivedFrom } : {}),
+          phase: state.phase,
+          due: state.due,
+        })),
       );
     },
   );
@@ -904,7 +959,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     },
     async ({ ideaIds }) => {
       const ids = [...new Set(ideaIds)];
-      const found = await Promise.all(ids.map((id) => store.getIdea(id)));
+      const found = store.getIdeas ? await store.getIdeas(ids) : await Promise.all(ids.map((id) => store.getIdea(id)));
       return json({
         ideas: found
           .filter((item) => item !== undefined)
@@ -989,10 +1044,10 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       const svgTextByUrl = warningsReviewed ? undefined : await resolveSvgTexts(mediaHost, promptUrls);
       const linkedIds = [...new Set(ideas.flatMap((i) => i.links.map((l) => l.ideaId)))];
       if (linkedIds.length > 0) {
-        const missing: string[] = [];
-        for (const targetId of linkedIds) {
-          if (!(await store.getIdea(targetId))) missing.push(targetId);
-        }
+        const foundLinked = store.getIdeas
+          ? await store.getIdeas(linkedIds)
+          : await Promise.all(linkedIds.map((targetId) => store.getIdea(targetId)));
+        const missing = linkedIds.filter((_, i) => foundLinked[i] === undefined);
         if (missing.length > 0) return fail(`These linked ideas do not exist: ${missing.join(", ")}.`);
       }
       const warnings = warningsReviewed ? [] : proposalWarnings(ideas, { svgTextByUrl });
@@ -1066,8 +1121,13 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     "list_inbox",
     {
       title: "View inbox",
-      description: "Lists the proposed ideas waiting in the inbox, in order of arrival, with their rubric, cards and version (`updatedAt`, or `null` if it has not been edited yet).",
-      inputSchema: { notebookId: Id.optional() },
+      description: "Lists the proposed ideas waiting in the inbox, in order of arrival, with their rubric, cards and version (`updatedAt`, or `null` if it has not been edited yet). Supports optional text filtering and pagination.",
+      inputSchema: {
+        notebookId: Id.optional(),
+        query: z.string().trim().min(1).max(200).optional().describe("Case-insensitive text filter on title, topics, rubric or cards"),
+        limit: z.number().int().min(1).max(500).optional().describe("Maximum ideas to return (1 to 500)"),
+        offset: z.number().int().min(0).optional().describe("Ideas to skip for pagination"),
+      },
       annotations: {
         title: "View inbox",
         readOnlyHint: true,
@@ -1076,13 +1136,20 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         openWorldHint: false,
       },
     },
-    async ({ notebookId }) => {
+    async ({ notebookId, query, limit, offset }) => {
       if (notebookId && !(await store.getNotebook(notebookId))) return unknownNotebook(notebookId);
-      const ideas = (await store.listIdeas(notebookId))
-        .filter((item) => item.status === "inbox")
-        .sort((a, b) => new Date(a.idea.createdAt).getTime() - new Date(b.idea.createdAt).getTime());
+      const rawInbox = store.listInboxIdeas
+        ? await store.listInboxIdeas(notebookId)
+        : (await store.listIdeas(notebookId)).filter((item) => item.status === "inbox");
+      const needle = query?.toLowerCase();
+      const filtered = (needle ? rawInbox.filter((item) => matchesIdeaQuery(item.idea, needle)) : rawInbox)
+        .map((item) => ({ item, createdMs: Date.parse(item.idea.createdAt) }))
+        .sort((a, b) => a.createdMs - b.createdMs);
+      const total = filtered.length;
+      const start = offset ?? 0;
+      const sliced = limit !== undefined ? filtered.slice(start, start + limit) : start > 0 ? filtered.slice(start) : filtered;
       return json({
-        ideas: ideas.map(({ idea, state, firstReviewFrom }) => ({
+        ideas: sliced.map(({ item: { idea, state, firstReviewFrom } }) => ({
           id: idea.id,
           notebookId: idea.notebookId,
           title: idea.title,
@@ -1094,6 +1161,8 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
           updatedAt: idea.updatedAt ?? null,
           firstReviewFrom: firstReviewFrom ?? state.due,
         })),
+        total,
+        hasMore: start + sliced.length < total,
       });
     },
   );
@@ -1358,7 +1427,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
             const { id } = input;
             const content =
               input.prompt !== undefined
-                ? { form: input.form, prompt: input.prompt, ...(input.answer !== undefined ? { answer: input.answer } : {}) }
+                ? { form: input.form!, prompt: input.prompt, ...(input.answer !== undefined ? { answer: input.answer } : {}) }
                 : undefined;
             if (id === undefined) {
               nextCards.push({
@@ -1558,7 +1627,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     "get_review_session",
     {
       title: "Review session",
-      description: "Starts a review session: returns the active ideas that are due now, ordered by probability of recall and interleaved by topic, each with one card, and the session queue (`queue`). `card.media` goes with the question; `card.answer` and `card.answerMedia` reveal the answer. `light` pace is a short session with a mental answer (up to the lower of `limit` and `sessionSize` in the settings): it uses `recall` cards while an idea is new or relearning, and rotates `recall` and `apply` cards once settled. It may include an optional bridge card (`bridge`), kept out of `items` and `queue`, for an idea settled in recall that became due after the account's last review (preferring written deep forms over `apply`): it is recorded with `bridge: true`, `pace: \"deep\"` and no `queue`, as a single review that ends the session, also with `again`. A bridge card that is skipped stays due, is not offered as a bridge again and moves to `items` when its turn comes. `deep` pace changes the form of the question and expects a written answer (50 ideas by default, 100 at most). The queue is reconciled at every step with the ideas that are still active: one archived or deleted mid-session leaves it, and the response says which one and why. If nothing is due, `items` is empty and `empty` says why: active ideas waiting for their date (`scheduled`), when the first one is due (`nextDue`) and ideas in the inbox not accepted yet (`inbox`).",
+      description: 'Starts a review session: returns active due ideas ordered by recall probability and interleaved by topic, each with one card, plus the session `queue`. `card.media` goes with the question; `card.answer` and `card.answerMedia` reveal the answer. `light` pace is short (mental answer; optional `bridge` card outside `items`/`queue` for a settled idea due after the account\'s last review, recorded once with `bridge: true`, `pace: "deep"` and no `queue`). `deep` pace varies forms (written answer, default 50, max 100). When empty, `empty` reports `scheduled`, `nextDue` and `inbox`.',
       inputSchema: {
         notebookId: Id.optional(),
         limit: z.number().int().min(1).max(100).optional(),
@@ -1580,18 +1649,28 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         store.getSettings(),
       ]);
       const at = now();
+      const atMs = at.getTime();
+      const recalledIds = new Set<string>();
+      const failuresByIdea = new Map<string, number>();
+      let latestMs = -Infinity;
+      for (const r of reviews) {
+        if (r.grade === "again") {
+          failuresByIdea.set(r.ideaId, (failuresByIdea.get(r.ideaId) ?? 0) + 1);
+        }
+        const ms = Date.parse(r.reviewedAt);
+        if (ms <= atMs) {
+          if (ms > latestMs) latestMs = ms;
+          if (r.form === "recall" && r.grade !== "again") recalledIds.add(r.ideaId);
+        }
+      }
       const planned = planSession(ideas, at, {
         pace,
         sessionSize: settings.sessionSize,
         ...(limit !== undefined ? { limit } : {}),
-        retrievability: scheduler.retrievability,
-        recalledIds: recalledIdeaIds(reviews, at),
-        lastReviewedAt: lastReviewedAt(reviews, at) ?? null,
+        retrievability: defaultScheduler.retrievability,
+        recalledIds,
+        lastReviewedAt: Number.isFinite(latestMs) ? new Date(latestMs) : null,
       });
-      const failuresByIdea = new Map<string, number>();
-      for (const r of reviews) {
-        if (r.grade === "again") failuresByIdea.set(r.ideaId, (failuresByIdea.get(r.ideaId) ?? 0) + 1);
-      }
       const items = planned.items.map(({ entry, card }) =>
         formatSessionItem(entry as StoredIdea, card, pace, failuresByIdea.get(entry.idea.id) ?? 0),
       );
@@ -1617,7 +1696,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     "record_review",
     {
       title: "Record review",
-      description: "Records the grade the person gave for an active idea and reschedules it with FSRS. An idea that is in the inbox, archived or deleted does not accept reviews. Takes an optional `reviewId` for retries: an identifier unique to each review (for example a UUID), never a counter such as r1 or r2. Repeating the same review (same `reviewId`, same idea, same card or form and same grade) saves nothing and returns `duplicate: true` with the original `reviewedAt`; the `feedback` in that response is computed from the state of the idea at that moment and the `bridge` passed in the call. A `reviewId` already used for a different review fails. An earlier failure (for example, an idea in the inbox, archived or too early) does not stay blocked if its status changes later or its date arrives. With `queue`, the queue is first reconciled with the ideas that are still active (those archived, deleted or returned to the inbox are removed and reported in `removedFromQueue`), its head must match `ideaId`, and the updated queue and the next idea are returned. For the bridge card offered at the end of a light session, `bridge: true` goes with `pace: \"deep\"` or no `pace` (never `pace: \"light\"`) and no `queue`: it is a single review, `repeatInSession` is `false` and the session ends (`sessionFinished: true`), also with `again`. Returns `feedback` about what comes next: `repeatInSession` (the idea comes back later in this session, with about 3 ideas in between, until it is right) and `askWhy` (asking the person for the reason helps).",
+      description: 'Records the person\'s grade for an active idea and reschedules it with FSRS (inbox, archived or deleted ideas are rejected). Optional unique `reviewId` (UUID, never a counter) makes identical retries idempotent (`duplicate: true`); reusing it for another review fails. With `queue`, reconciles active ideas (`removedFromQueue`), verifies `ideaId` is at the head and returns the updated queue and `nextIdeaId`. `bridge: true` uses `pace: "deep"` (or omitted) and no `queue`, ending the session (`sessionFinished: true`). Returns `feedback` (`repeatInSession`, `askWhy`).',
       inputSchema: {
         reviewId: Id.optional().describe("Id unique to each review (for example a UUID, never a counter such as r1/r2) for idempotent retries"),
         ideaId: Id,
@@ -1656,16 +1735,22 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       let activeQueue: ReviewQueue | undefined = isBridge ? undefined : queue;
       let removedFromQueue: RemovedQueueIdea[] = [];
       let statusById: Map<string, IdeaStatus | "deleted"> | undefined;
-      let ideasById: Map<string, StoredIdea> | undefined;
       let isRetryOfRemoved = false;
 
       if (activeQueue !== undefined) {
-        const allIdeas = await store.listIdeas();
-        ideasById = new Map(allIdeas.map((item) => [item.idea.id, item]));
         const uniquePending = [...new Set(activeQueue.pending)];
-        statusById = new Map(
-          uniquePending.map((id): [string, IdeaStatus | "deleted"] => [id, ideasById!.get(id)?.status ?? "deleted"]),
-        );
+        if (store.getIdeaStatuses) {
+          const statuses = await store.getIdeaStatuses(uniquePending);
+          statusById = new Map(
+            uniquePending.map((id): [string, IdeaStatus | "deleted"] => [id, statuses.get(id) ?? "deleted"]),
+          );
+        } else {
+          const allIdeas = await store.listIdeas();
+          const ideasById = new Map(allIdeas.map((item) => [item.idea.id, item]));
+          statusById = new Map(
+            uniquePending.map((id): [string, IdeaStatus | "deleted"] => [id, ideasById.get(id)?.status ?? "deleted"]),
+          );
+        }
         const reconciled = reconcileQueue(activeQueue, (id) => statusById!.get(id) ?? "deleted");
         activeQueue = reconciled.queue;
         removedFromQueue = reconciled.removed;
@@ -1673,8 +1758,9 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         const targetWasRemoved = removedFromQueue.some((r) => r.ideaId === ideaId);
         if (targetWasRemoved) {
           if (reviewId !== undefined) {
-            const existingReviews = await store.listReviews();
-            isRetryOfRemoved = existingReviews.some((r) => r.id === reviewId);
+            isRetryOfRemoved = store.hasReview
+              ? await store.hasReview(reviewId)
+              : (await store.listReviews()).some((r) => r.id === reviewId);
           }
           if (!isRetryOfRemoved) {
             return json({

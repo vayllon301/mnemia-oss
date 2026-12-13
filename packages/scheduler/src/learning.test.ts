@@ -1,4 +1,8 @@
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import * as clientEntry from "./client.js";
 import type { Idea } from "@mnemia/format";
 import {
   DEEP_SESSION_DEFAULT_LIMIT,
@@ -778,5 +782,73 @@ describe("resumen para las medidas", () => {
       ...["2026-09-08", "2026-12-03", "2026-12-06"].map((d) => fail("d", `${d}T09:00:00.000Z`)),
     ];
     expect(hardestIdeas(items, reviews, now, { timeZone: "Europe/Madrid" })).toEqual([{ ideaId: "a", notebookId: "n1", title: "a", failedDays: 3 }]);
+  });
+
+  it("el punto de entrada client exporta utilidades puras sin importar ts-fsrs ni fsrs.js en tiempo de ejecución", () => {
+    expect(clientEntry.DAILY_BUDGET_PRESETS).toHaveLength(3);
+    expect(clientEntry.estimateLightMinutes(15)).toBe(5);
+    expect(clientEntry.newLimitForSession(30)).toBe(20);
+    expect(clientEntry.isValidTimeZone("Europe/Madrid")).toBe(true);
+    expect(clientEntry.formatCalendarDay(clientEntry.calendarDay("UTC")(new Date("2026-12-07T12:00:00.000Z")))).toBe("2026-12-07");
+    const q = clientEntry.createQueue(["a", "b"]);
+    expect(clientEntry.currentIdeaId(q)).toBe("a");
+    expect(clientEntry.isFinished(q)).toBe(false);
+    const next = clientEntry.answerCurrent(q, "a", "good");
+    expect(clientEntry.currentIdeaId(next.queue)).toBe("b");
+    expect(clientEntry.reconcileQueue(next.queue, () => "archived").removed).toEqual([{ ideaId: "b", reason: "archived" }]);
+    expect(clientEntry.calibration([])).toBeNull();
+    expect(clientEntry.streak([], now, { timeZone: "UTC" }).days).toBe(0);
+    expect(clientEntry.hardestIdeas([], [], now, { timeZone: "UTC" })).toEqual([]);
+
+    const here = dirname(fileURLToPath(import.meta.url));
+    const distDir = join(here, "..", "dist");
+    const distEntry = join(distDir, "client.js");
+    if (existsSync(distEntry)) {
+      const entryCode = readFileSync(distEntry, "utf8");
+      expect(entryCode).not.toMatch(/ts-fsrs|fsrs\.js|@mnemia\/format/);
+      for (const m of entryCode.matchAll(/from\s+["'](\.\/[^"']+)["']/g)) {
+        const chunkCode = readFileSync(join(distDir, m[1]!), "utf8");
+        expect(chunkCode).not.toMatch(/ts-fsrs|fsrs\.js|@mnemia\/format/);
+      }
+    }
+  });
+
+  it("la caché de time.ts mantiene coherencia en cambios de hora, fechas antiguas y expulsión por límite", () => {
+    const madridDay = clientEntry.calendarDay("Europe/Madrid");
+    const havanaDay = clientEntry.calendarDay("America/Havana");
+    const gooseDay = clientEntry.calendarDay("America/Goose_Bay");
+    const kiritimatiDay = clientEntry.calendarDay("Pacific/Kiritimati");
+
+    // Cambios de hora en primavera y otoño, más fechas previas a 1970 y UTC+14.
+    const cases: [() => string, string][] = [
+      [() => clientEntry.formatCalendarDay(madridDay(new Date("2026-03-29T00:59:59.000Z"))), "2026-03-29"],
+      [() => clientEntry.formatCalendarDay(madridDay(new Date("2026-03-29T21:59:59.000Z"))), "2026-03-29"],
+      [() => clientEntry.formatCalendarDay(madridDay(new Date("2026-03-29T22:00:00.000Z"))), "2026-03-30"],
+      [() => clientEntry.formatCalendarDay(madridDay(new Date("2026-10-25T22:59:59.000Z"))), "2026-10-25"],
+      [() => clientEntry.formatCalendarDay(madridDay(new Date("2026-10-25T23:00:00.000Z"))), "2026-10-26"],
+      [() => clientEntry.formatCalendarDay(havanaDay(new Date("2026-03-08T04:59:59.000Z"))), "2026-03-07"],
+      [() => clientEntry.formatCalendarDay(havanaDay(new Date("2026-03-08T05:00:00.000Z"))), "2026-03-08"],
+      [() => clientEntry.formatCalendarDay(gooseDay(new Date("2009-11-01T03:00:30.000Z"))), "2009-11-01"],
+      [() => clientEntry.formatCalendarDay(gooseDay(new Date("2009-11-01T03:01:30.000Z"))), "2009-10-31"],
+      [() => clientEntry.formatCalendarDay(kiritimatiDay(new Date("2026-12-07T10:00:00.000Z"))), "2026-12-08"],
+      [() => clientEntry.formatCalendarDay(madridDay(new Date("1969-12-31T22:59:59.000Z"))), "1969-12-31"],
+      [() => clientEntry.formatCalendarDay(madridDay(new Date("1969-12-31T23:00:00.000Z"))), "1970-01-01"],
+    ];
+    for (const [fn, expected] of cases) {
+      expect(fn()).toBe(expected);
+      expect(fn()).toBe(expected);
+    }
+
+    // Llenar la caché por encima de 128 zonas no rompe la validación ni el cálculo.
+    for (let i = 0; i < 150; i += 1) {
+      expect(clientEntry.isValidTimeZone(`Invalid/Zone_${i}`)).toBe(false);
+    }
+    expect(clientEntry.isValidTimeZone("Europe/Madrid")).toBe(true);
+    expect(startOfNextCalendarDay(new Date("2026-03-29T10:00:00.000Z"), "Europe/Madrid").toISOString()).toBe(
+      "2026-03-29T22:00:00.000Z",
+    );
+    expect(startOfNextCalendarDay(new Date("2009-10-31T14:00:00.000Z"), "America/Goose_Bay").toISOString()).toBe(
+      "2009-11-01T03:00:00.000Z",
+    );
   });
 });
