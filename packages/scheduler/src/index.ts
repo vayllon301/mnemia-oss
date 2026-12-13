@@ -13,5 +13,11 @@ export * from "./light.js";
 export * from "./queue.js";
 export * from "./streak.js";
 export * from "./overview.js";
-export * from "./time.js";
+export {
+  calendarDay,
+  firstReviewAt,
+  formatCalendarDay,
+  isValidTimeZone,
+  startOfNextCalendarDay,
+} from "./time.js";
 export * from "./progress.js";

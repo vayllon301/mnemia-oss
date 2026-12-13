@@ -1,9 +1,18 @@
 const MS_PER_DAY = 86_400_000;
 const MAX_TZ_CACHE = 128;
+const UTC_ZONES = new Set(["UTC", "Etc/UTC", "GMT", "Etc/GMT"]);
+
+interface DayWindowCache {
+  lastStartMs: number;
+  lastEndMs: number;
+  lastDay: number;
+  lastOffsetMs: number;
+  windows: Map<number, number>;
+}
 
 const validTimeZones = new Map<string, boolean>();
-const dateFormatCache = new Map<string, Intl.DateTimeFormat>();
 const dateTimeFormatCache = new Map<string, Intl.DateTimeFormat>();
+const dayWindowCache = new Map<string, DayWindowCache>();
 
 function setBounded<K, V>(cache: Map<K, V>, key: K, value: V): void {
   if (cache.size >= MAX_TZ_CACHE) {
@@ -11,15 +20,6 @@ function setBounded<K, V>(cache: Map<K, V>, key: K, value: V): void {
     if (oldest !== undefined) cache.delete(oldest);
   }
   cache.set(key, value);
-}
-
-function getDateFormat(timeZone: string): Intl.DateTimeFormat {
-  let format = dateFormatCache.get(timeZone);
-  if (!format) {
-    format = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" });
-    setBounded(dateFormatCache, timeZone, format);
-  }
-  return format;
 }
 
 function getDateTimeFormat(timeZone: string): Intl.DateTimeFormat {
@@ -38,6 +38,48 @@ function getDateTimeFormat(timeZone: string): Intl.DateTimeFormat {
     setBounded(dateTimeFormatCache, timeZone, format);
   }
   return format;
+}
+
+function getDayWindowCache(timeZone: string): DayWindowCache {
+  let cache = dayWindowCache.get(timeZone);
+  if (!cache) {
+    cache = {
+      lastStartMs: Number.NaN,
+      lastEndMs: Number.NaN,
+      lastDay: 0,
+      lastOffsetMs: 0,
+      windows: new Map(),
+    };
+    setBounded(dayWindowCache, timeZone, cache);
+  }
+  return cache;
+}
+
+function localOfMs(format: Intl.DateTimeFormat, ms: number): { day: number; secsOfDay: number } {
+  const str = format.format(ms);
+  if (
+    str.length === 20 &&
+    str.charCodeAt(4) === 45 &&
+    str.charCodeAt(7) === 45 &&
+    str.charCodeAt(10) === 44 &&
+    str.charCodeAt(11) === 32 &&
+    str.charCodeAt(14) === 58 &&
+    str.charCodeAt(17) === 58
+  ) {
+    const day = Date.UTC(Number(str.slice(0, 4)), Number(str.slice(5, 7)) - 1, Number(str.slice(8, 10))) / MS_PER_DAY;
+    const secsOfDay = (Number(str.slice(12, 14)) % 24) * 3600 + Number(str.slice(15, 17)) * 60 + Number(str.slice(18, 20));
+    return { day, secsOfDay };
+  }
+  const parts = format.formatToParts(ms);
+  const part = (type: string) => Number(parts.find((p) => p.type === type)!.value);
+  const day = Date.UTC(part("year"), part("month") - 1, part("day")) / MS_PER_DAY;
+  const secsOfDay = (part("hour") % 24) * 3600 + part("minute") * 60 + part("second");
+  return { day, secsOfDay };
+}
+
+function utcCalendarDayMs(ms: number): number {
+  if (!Number.isFinite(ms)) throw new RangeError("Invalid time value");
+  return Math.floor(ms / MS_PER_DAY);
 }
 
 /**
@@ -61,33 +103,53 @@ export function isValidTimeZone(timeZone: string): boolean {
 }
 
 /**
+ * Versión interna de `calendarDay` que opera sobre milisegundos desde época
+ * para evitar instanciar `Date` por cada repaso en cálculos agregados.
+ */
+export function calendarDayMs(timeZone: string): (ms: number) => number {
+  if (!timeZone) throw new TypeError("Falta la zona horaria de la persona (timeZone).");
+  if (!isValidTimeZone(timeZone)) throw new RangeError(`Zona horaria IANA no válida: ${timeZone}`);
+  if (UTC_ZONES.has(timeZone)) return utcCalendarDayMs;
+  const format = getDateTimeFormat(timeZone);
+  const cache = getDayWindowCache(timeZone);
+  return (ms) => {
+    if (!Number.isFinite(ms)) throw new RangeError("Invalid time value");
+    if (ms >= cache.lastStartMs && ms < cache.lastEndMs) return cache.lastDay;
+    if (cache.windows.size > 0) {
+      const estDay = Math.floor((ms + cache.lastOffsetMs) / MS_PER_DAY);
+      const startMs = cache.windows.get(estDay);
+      if (startMs !== undefined && ms >= startMs && ms < startMs + MS_PER_DAY) {
+        cache.lastStartMs = startMs;
+        cache.lastEndMs = startMs + MS_PER_DAY;
+        cache.lastDay = estDay;
+        return estDay;
+      }
+    }
+    const { day, secsOfDay } = localOfMs(format, ms);
+    const dayStartMs = Math.floor(ms / 1000) * 1000 - secsOfDay * 1000;
+    const startLocal = localOfMs(format, dayStartMs);
+    if (startLocal.day === day && startLocal.secsOfDay === 0) {
+      const endLocal = localOfMs(format, dayStartMs + 86_399_000);
+      if (endLocal.day === day && endLocal.secsOfDay === 86_399) {
+        setBounded(cache.windows, day, dayStartMs);
+        cache.lastStartMs = dayStartMs;
+        cache.lastEndMs = dayStartMs + MS_PER_DAY;
+        cache.lastDay = day;
+        cache.lastOffsetMs = day * MS_PER_DAY - dayStartMs;
+      }
+    }
+    return day;
+  };
+}
+
+/**
  * Número de día del calendario (días desde 1970-01-01) en el que cae un
  * instante en una zona horaria IANA. Es obligatoria: sin zona, `Intl` usaría
  * en silencio la del equipo que calcula.
  */
 export function calendarDay(timeZone: string): (date: Date) => number {
-  if (!timeZone) throw new TypeError("Falta la zona horaria de la persona (timeZone).");
-  if (!isValidTimeZone(timeZone)) throw new RangeError(`Zona horaria IANA no válida: ${timeZone}`);
-  const format = getDateFormat(timeZone);
-  return (date) => {
-    const str = format.format(date);
-    if (str.length === 10 && str.charCodeAt(4) === 45 && str.charCodeAt(7) === 45) {
-      return Date.UTC(Number(str.slice(0, 4)), Number(str.slice(5, 7)) - 1, Number(str.slice(8, 10))) / MS_PER_DAY;
-    }
-    const firstDash = str.indexOf("-");
-    const secondDash = firstDash > 0 ? str.indexOf("-", firstDash + 1) : -1;
-    if (firstDash > 0 && secondDash > firstDash + 1) {
-      const year = Number(str.slice(0, firstDash));
-      const month = Number(str.slice(firstDash + 1, secondDash));
-      const day = Number(str.slice(secondDash + 1));
-      if (Number.isInteger(year) && Number.isInteger(month) && Number.isInteger(day)) {
-        return Date.UTC(year, month - 1, day) / MS_PER_DAY;
-      }
-    }
-    const parts = format.formatToParts(date);
-    const part = (type: string) => Number(parts.find((p) => p.type === type)!.value);
-    return Date.UTC(part("year"), part("month") - 1, part("day")) / MS_PER_DAY;
-  };
+  const dayOfMs = calendarDayMs(timeZone);
+  return (date) => dayOfMs(date.getTime());
 }
 
 /** Convierte un número de día del calendario en fecha ISO (`YYYY-MM-DD`). */
@@ -106,28 +168,7 @@ export function startOfNextCalendarDay(date: Date, timeZone: string): Date {
   if (!timeZone) throw new TypeError("Falta la zona horaria de la persona (timeZone).");
   if (!isValidTimeZone(timeZone)) throw new RangeError(`Zona horaria IANA no válida: ${timeZone}`);
   const format = getDateTimeFormat(timeZone);
-  const local = (sec: number) => {
-    const d = new Date(sec * 1000);
-    const str = format.format(d);
-    if (
-      str.length === 20 &&
-      str.charCodeAt(4) === 45 &&
-      str.charCodeAt(7) === 45 &&
-      str.charCodeAt(10) === 44 &&
-      str.charCodeAt(11) === 32 &&
-      str.charCodeAt(14) === 58 &&
-      str.charCodeAt(17) === 58
-    ) {
-      const day = Date.UTC(Number(str.slice(0, 4)), Number(str.slice(5, 7)) - 1, Number(str.slice(8, 10))) / MS_PER_DAY;
-      const secsOfDay = (Number(str.slice(12, 14)) % 24) * 3600 + Number(str.slice(15, 17)) * 60 + Number(str.slice(18, 20));
-      return { day, secsOfDay };
-    }
-    const parts = format.formatToParts(d);
-    const part = (type: string) => Number(parts.find((p) => p.type === type)!.value);
-    const day = Date.UTC(part("year"), part("month") - 1, part("day")) / MS_PER_DAY;
-    const secsOfDay = (part("hour") % 24) * 3600 + part("minute") * 60 + part("second");
-    return { day, secsOfDay };
-  };
+  const local = (sec: number) => localOfMs(format, sec * 1000);
 
   let cur = Math.floor(date.getTime() / 1000);
   const targetDay = local(cur).day + 1;

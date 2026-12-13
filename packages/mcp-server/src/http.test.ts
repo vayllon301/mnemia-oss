@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { createMcpFetchHandler, isLoopback, loopbackHosts } from "./http.js";
+import { createMcpFetchHandler, handleMcpRequest, isLoopback, loopbackHosts } from "./http.js";
 import { memoryStore } from "./store.js";
 
 const BASE = "http://127.0.0.1:3333/mcp";
@@ -88,5 +88,63 @@ describe("MCP por HTTP", () => {
   it("solo trata como locales las direcciones literales", () => {
     expect(["localhost", "127.0.0.1", "127.1.2.3", "::1"].every(isLoopback)).toBe(true);
     expect(["127.example.com", "0.0.0.0", "192.168.1.2"].some(isLoopback)).toBe(false);
+  });
+
+  it("aísla almacenes y opciones en peticiones concurrentes sobre el manejador compartido", async () => {
+    const storeA = memoryStore();
+    const storeB = memoryStore();
+    await storeA.createNotebook({ id: "a", title: "Solo A", language: "es", createdAt: "2026-12-07T09:00:00.000Z" });
+    await storeB.createNotebook({ id: "b", title: "Solo B", language: "es", createdAt: "2026-12-07T09:00:00.000Z" });
+    const modernReq = () =>
+      new Request(BASE, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          "mcp-protocol-version": "2026-07-28",
+          "mcp-method": "tools/call",
+          "mcp-name": "list_notebooks",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: {
+            name: "list_notebooks",
+            arguments: {},
+            _meta: {
+              "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+              "io.modelcontextprotocol/clientCapabilities": {},
+            },
+          },
+        }),
+      });
+    const legacyReq = () =>
+      new Request(BASE, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          "mcp-protocol-version": "2025-11-25",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "list_notebooks", arguments: {} } }),
+      });
+
+    const [resA, resB, legA, legB] = await Promise.all([
+      handleMcpRequest(modernReq(), storeA),
+      handleMcpRequest(modernReq(), storeB),
+      handleMcpRequest(legacyReq(), storeA),
+      handleMcpRequest(legacyReq(), storeB),
+    ]);
+    const parse = async (res: Response) => {
+      const text = await res.text();
+      const payload = text.startsWith("event:") ? text.split("\n").find((l) => l.startsWith("data: "))!.slice(6) : text;
+      const body = JSON.parse(payload) as { result: { content: { text: string }[] } };
+      return JSON.parse(body.result.content[0]!.text) as { id: string; title: string }[];
+    };
+    expect((await parse(resA)).map((n) => n.id)).toEqual(["a"]);
+    expect((await parse(resB)).map((n) => n.id)).toEqual(["b"]);
+    expect((await parse(legA)).map((n) => n.id)).toEqual(["a"]);
+    expect((await parse(legB)).map((n) => n.id)).toEqual(["b"]);
   });
 });

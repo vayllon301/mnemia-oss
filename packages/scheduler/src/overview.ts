@@ -1,7 +1,7 @@
 import type { Review } from "@mnemia/format";
 import type { SchedulingState } from "./fsrs.js";
 import type { ScheduledIdea } from "./session.js";
-import { calendarDay, formatCalendarDay } from "./time.js";
+import { calendarDayMs, formatCalendarDay } from "./time.js";
 
 const MS_PER_DAY = 86_400_000;
 
@@ -84,12 +84,21 @@ export function dueByDay(
   now: Date,
   { timeZone, days = 14 }: { timeZone: string; days?: number },
 ): DayDue[] {
-  const dayOf = calendarDay(timeZone);
-  const today = dayOf(now);
+  const dayOf = calendarDayMs(timeZone);
+  const nowMs = now.getTime();
+  const today = dayOf(nowMs);
   const counts = new Array<number>(days).fill(0);
+  const minMs = nowMs - MS_PER_DAY;
+  const maxMs = nowMs + (days + 2) * MS_PER_DAY;
   for (const { state, status } of items) {
     if ((status && status !== "active") || state.phase === "new") continue;
-    const offset = Math.max(0, dayOf(new Date(state.due)) - today);
+    const dueMs = Date.parse(state.due);
+    if (dueMs > maxMs) continue;
+    if (dueMs <= minMs) {
+      if (days > 0) counts[0]! += 1;
+      continue;
+    }
+    const offset = Math.max(0, dayOf(dueMs) - today);
     if (offset < days) counts[offset]! += 1;
   }
   return counts.map((ideas, i) => ({ date: formatCalendarDay(today + i), ideas }));
@@ -116,16 +125,16 @@ export function hardestIdeas(
   now: Date,
   { timeZone, days = 90, minDays = 3, limit = 5 }: { timeZone: string; days?: number; minDays?: number; limit?: number },
 ): HardIdea[] {
-  const dayOf = calendarDay(timeZone);
+  const dayOf = calendarDayMs(timeZone);
   const nowMs = now.getTime();
   const minMs = nowMs - (days + 2) * MS_PER_DAY;
-  const firstDay = dayOf(now) - (days - 1);
+  const firstDay = dayOf(nowMs) - (days - 1);
   const failed = new Map<string, Set<number>>();
   for (const r of reviews) {
     if (r.grade !== "again") continue;
     const atMs = Date.parse(r.reviewedAt);
     if (!Number.isFinite(atMs) || atMs > nowMs || atMs < minMs) continue;
-    const day = dayOf(new Date(atMs));
+    const day = dayOf(atMs);
     if (day < firstDay) continue;
     const set = failed.get(r.ideaId);
     if (set) set.add(day);

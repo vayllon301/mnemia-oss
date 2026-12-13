@@ -472,7 +472,7 @@ type Owned = () => Promise<boolean>;
  * dentro del bloqueo antes de aplicar el cambio.
  */
 function documentStore(
-  load: () => Promise<StoreData>,
+  load: (forWrite?: boolean) => Promise<StoreData>,
   save: (d: StoreData, owned: Owned) => Promise<void>,
   opts: StoreClockOptions = {},
   withWriteLock: <T>(fn: (owned: Owned) => Promise<T>) => Promise<T> = (fn) => fn(async () => true),
@@ -483,7 +483,7 @@ function documentStore(
   const runWrite = <T>(fn: (data: StoreData) => [T, boolean]): Promise<T> => {
     const next = queue.then(() =>
       withWriteLock(async (owned) => {
-        const data = await load();
+        const data = await load(true);
         const [result, changed] = fn(data);
         if (changed) await save(data, owned);
         return result;
@@ -493,7 +493,7 @@ function documentStore(
     return next;
   };
   const read = <T>(fn: (data: StoreData) => T): Promise<T> => {
-    const next = queue.then(async () => fn(await load()));
+    const next = queue.then(async () => fn(await load(false)));
     queue = next.catch(() => undefined);
     return next;
   };
@@ -501,18 +501,22 @@ function documentStore(
   const scheduler = createScheduler();
 
   // Una idea sin estado o sin situación guardada (datos editados a mano) cuenta como nueva y activa.
-  const stored = (data: StoreData, idea: Idea, includeRetired = false): StoredIdea => {
+  const stored = (data: StoreData, idea: Idea, includeRetired = false, clone = false): StoredIdea => {
     const status = getOwn(data.status, idea.id) ?? "active";
     const archived = status === "archived" ? getOwn(data.archived, idea.id) : undefined;
     const firstReviewFrom = getOwn(data.firstReviewFrom, idea.id);
     const retiredCards = includeRetired ? getOwn(data.retiredCards, idea.id) : undefined;
+    const rawState = getOwn(data.states, idea.id);
+    const state = rawState ? (clone ? { ...rawState } : rawState) : newSchedulingState(new Date(idea.createdAt));
     return {
-      idea,
-      state: getOwn(data.states, idea.id) ?? newSchedulingState(new Date(idea.createdAt)),
+      idea: clone ? structuredClone(idea) : idea,
+      state,
       status,
       ...(archived ? { archivedFrom: archived.from, archivedAt: archived.at } : {}),
       ...(firstReviewFrom !== undefined ? { firstReviewFrom } : {}),
-      ...(retiredCards && Object.keys(retiredCards).length > 0 ? { retiredCards } : {}),
+      ...(retiredCards && Object.keys(retiredCards).length > 0
+        ? { retiredCards: clone ? structuredClone(retiredCards) : retiredCards }
+        : {}),
     };
   };
 
@@ -581,8 +585,12 @@ function documentStore(
     });
 
   return {
-    listNotebooks: () => read((d) => d.notebooks),
-    getNotebook: (id) => read((d) => d.notebooks.find((x) => x.id === id)),
+    listNotebooks: () => read((d) => structuredClone(d.notebooks)),
+    getNotebook: (id) =>
+      read((d) => {
+        const nb = d.notebooks.find((x) => x.id === id);
+        return nb ? structuredClone(nb) : undefined;
+      }),
     createNotebook: (notebook) =>
       runWrite((d) => {
         if (d.notebooks.some((n) => n.id === notebook.id)) {
@@ -602,18 +610,18 @@ function documentStore(
         return [true, true];
       }),
     listIdeas: (notebookId) =>
-      read((d) => d.ideas.filter((i) => !notebookId || i.notebookId === notebookId).map((i) => stored(d, i, false))),
+      read((d) => d.ideas.filter((i) => !notebookId || i.notebookId === notebookId).map((i) => stored(d, i, false, true))),
     getIdea: (id) =>
       read((d) => {
         const idea = d.ideas.find((i) => i.id === id);
-        return idea && stored(d, idea, true);
+        return idea && stored(d, idea, true, true);
       }),
     getIdeas: (ids) =>
       read((d) => {
         const byId = new Map(d.ideas.map((i) => [i.id, i]));
         return ids.map((id) => {
           const idea = byId.get(id);
-          return idea && stored(d, idea, true);
+          return idea && stored(d, idea, true, true);
         });
       }),
     getIdeaStatuses: (ids) =>
@@ -630,7 +638,7 @@ function documentStore(
       read((d) =>
         d.ideas
           .filter((i) => (!notebookId || i.notebookId === notebookId) && (getOwn(d.status, i.id) ?? "active") === "inbox")
-          .map((i) => stored(d, i, false)),
+          .map((i) => stored(d, i, false, true)),
       ),
     addIdeas: (items) =>
       runWrite((d) => {
@@ -776,7 +784,13 @@ function documentStore(
         setOwn(d.states, idea.id, state);
         return [{ ok: true, state, failures: failuresOf(d.reviews, idea.id), duplicate: false, review: saved }, true];
       }),
-    listReviews: () => read((d) => [...d.reviews].sort(compareReviews)),
+    listReviews: () => read((d) => structuredClone([...d.reviews].sort(compareReviews))),
+    listReviewsForIdeas: (ids) =>
+      read((d) => {
+        if (ids.length === 0) return [];
+        const wanted = new Set(ids);
+        return structuredClone(d.reviews.filter((r) => wanted.has(r.ideaId)).sort(compareReviews));
+      }),
     getSettings: () => read((d) => ({ ...defaultSettings(), ...d.settings })),
     updateSettings: (patch, options) =>
       runWrite((d) => {
@@ -805,7 +819,7 @@ function documentStore(
 export function memoryStore(initial: StoreData = empty(), opts: StoreClockOptions = {}): Store {
   let data = structuredClone(initial);
   return documentStore(
-    async () => structuredClone(data),
+    async (forWrite = true) => (forWrite ? structuredClone(data) : data),
     async (d) => {
       data = structuredClone(d);
     },
@@ -1008,12 +1022,12 @@ export function jsonFileStore(path: string, opts: JsonFileStoreOptions = {}): St
     },
   };
   return documentStore(
-    async () => {
+    async (forWrite = true) => {
       if (cached) {
         try {
           const st = await stat(path, { bigint: true });
           if (st.mtimeNs === cached.mtimeNs && st.size === cached.size && st.ino === cached.ino) {
-            return structuredClone(cached.data);
+            return forWrite ? structuredClone(cached.data) : cached.data;
           }
         } catch (err) {
           if ((err as NodeJS.ErrnoException).code === "ENOENT") {
@@ -1081,7 +1095,7 @@ export function jsonFileStore(path: string, opts: JsonFileStoreOptions = {}): St
         });
       }
       cached = { ...fileStat, data };
-      return structuredClone(data);
+      return forWrite ? structuredClone(data) : data;
     },
     async (data, owned) => {
       cached = undefined;
@@ -1090,7 +1104,7 @@ export function jsonFileStore(path: string, opts: JsonFileStoreOptions = {}): St
         const fh = await open(tmp, "wx");
         let fileStat: { mtimeNs: bigint; size: bigint; ino: bigint };
         try {
-          await fh.writeFile(JSON.stringify(data, null, 2), "utf8");
+          await fh.writeFile(JSON.stringify(data), "utf8");
           await fh.sync();
           const st = await fh.stat({ bigint: true });
           fileStat = { mtimeNs: st.mtimeNs, size: st.size, ino: st.ino };

@@ -1,5 +1,5 @@
 import type { Review } from "@mnemia/format";
-import { calendarDay, formatCalendarDay } from "./time.js";
+import { calendarDayMs, formatCalendarDay } from "./time.js";
 
 const MS_PER_DAY = 86_400_000;
 
@@ -45,17 +45,17 @@ export function reviewsByDay(
   now: Date,
   { timeZone, days = 90 }: { timeZone: string; days?: number },
 ): DayReviews[] {
-  const dayOf = calendarDay(timeZone);
+  const dayOf = calendarDayMs(timeZone);
   const perDay = new Map<number, number>();
   const nowMs = now.getTime();
   const minMs = nowMs - (days + 2) * MS_PER_DAY;
   for (const r of reviews) {
     const atMs = Date.parse(r.reviewedAt);
     if (!Number.isFinite(atMs) || atMs < minMs || atMs > nowMs) continue;
-    const day = dayOf(new Date(atMs));
+    const day = dayOf(atMs);
     perDay.set(day, (perDay.get(day) ?? 0) + 1);
   }
-  const today = dayOf(now);
+  const today = dayOf(nowMs);
   const out: DayReviews[] = [];
   for (let d = today - (days - 1); d <= today; d += 1) {
     out.push({ date: formatCalendarDay(d), reviews: perDay.get(d) ?? 0 });
@@ -84,16 +84,16 @@ export function streak(
   now: Date,
   { timeZone, minReviews = 1, daysPerFreeze = 7, maxFreezes = 2 }: StreakOptions,
 ): Streak {
-  const dayOf = calendarDay(timeZone);
+  const dayOf = calendarDayMs(timeZone);
   const perDay = new Map<number, number>();
   const nowMs = now.getTime();
   for (const r of reviews) {
     const atMs = Date.parse(r.reviewedAt);
     if (atMs > nowMs) continue;
-    const day = dayOf(new Date(atMs));
+    const day = dayOf(atMs);
     perDay.set(day, (perDay.get(day) ?? 0) + 1);
   }
-  const today = dayOf(now);
+  const today = dayOf(nowMs);
   const todayCount = perDay.get(today) ?? 0;
   const activeDays = [...perDay.entries()]
     .filter(([, n]) => n >= minReviews)

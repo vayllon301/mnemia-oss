@@ -289,6 +289,43 @@ describe("formato", () => {
     expect([...reviews].sort(compareReviews).map((r) => r.id)).toEqual(["a", "Ｚ", "💡"]);
   });
 
+  it("compareReviews ordena fechas UTC canónicas de 24 caracteres y también longitudes variables", () => {
+    const canonical = [
+      { id: "r3", reviewedAt: "2026-12-07T09:00:00.500Z" },
+      { id: "r1", reviewedAt: "2026-12-07T09:00:00.000Z" },
+      { id: "r2", reviewedAt: "2026-12-07T09:00:00.123Z" },
+      { id: "r0", reviewedAt: "2025-12-31T23:59:59.999Z" },
+    ];
+    expect([...canonical].sort(compareReviews).map((r) => r.id)).toEqual(["r0", "r1", "r2", "r3"]);
+
+    // Fechas válidas con distinta precisión (sin milisegundos o con 1 dígito): el orden lexicográfico fallaría ('Z' > '.').
+    const variable = [
+      { id: "r500", reviewedAt: "2026-12-07T09:00:00.5Z" },
+      { id: "r123", reviewedAt: "2026-12-07T09:00:00.123Z" },
+      { id: "r0b", reviewedAt: "2026-12-07T09:00:00.000Z" },
+      { id: "r0a", reviewedAt: "2026-12-07T09:00:00Z" },
+    ];
+    expect([...variable].sort(compareReviews).map((r) => r.id)).toEqual(["r0a", "r0b", "r123", "r500"]);
+    expect(
+      compareReviews(
+        { id: "a", reviewedAt: "2026-12-07T09:00:00Z" },
+        { id: "b", reviewedAt: "2026-12-07T09:00:00.000Z" },
+      ),
+    ).toBeLessThan(0);
+    expect(
+      compareReviews(
+        { id: "a", reviewedAt: "2026-12-07T09:00:00Z" },
+        { id: "b", reviewedAt: "2026-12-07T09:00:00.123Z" },
+      ),
+    ).toBeLessThan(0);
+    expect(
+      compareReviews(
+        { id: "a", reviewedAt: "2026-12-07T09:00:00.5Z" },
+        { id: "b", reviewedAt: "2026-12-07T09:00:00.123Z" },
+      ),
+    ).toBeGreaterThan(0);
+  });
+
   it("limita los identificadores a 200 caracteres y rechaza sustitutos UTF-16 sueltos", () => {
     expect(MAX_ID_LENGTH).toBe(200);
     expect(Id.safeParse("a".repeat(200)).success).toBe(true);

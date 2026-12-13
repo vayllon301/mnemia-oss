@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { isIPv4 } from "node:net";
 import { createMcpHandler } from "@modelcontextprotocol/server";
@@ -71,10 +72,27 @@ const quietLogger = {
   error: (msg: string, ...args: unknown[]) => console.error(msg, ...args),
 };
 
+const mcpRequestCtx = new AsyncLocalStorage<{ store: Store; options: MnemiaServerOptions }>();
+
+// Serves both MCP 2026-07-28 (stateless) and legacy 2025-11-25 / 2025-06-18 clients
+// with one long-lived handler; AsyncLocalStorage binds each request's store and options.
+const sharedHandler = createMcpHandler(
+  () => {
+    const ctx = mcpRequestCtx.getStore();
+    if (!ctx) throw new Error("Missing MCP request context");
+    return createMnemiaServer(ctx.store, ctx.options);
+  },
+  {
+    responseMode: "json",
+    maxRequestBodySize: MAX_MCP_BODY_BYTES,
+    logger: quietLogger,
+  },
+);
+
 /**
  * Atiende una petición MCP (Streamable HTTP) sin sesiones: cada POST crea un
- * servidor y un transporte nuevos sobre `store`. Así funciona igual en un
- * proceso, en varios o en una plataforma sin estado.
+ * servidor nuevo sobre `store` a través de un manejador HTTP compartido. Así
+ * funciona igual en un proceso, en varios o en una plataforma sin estado.
  *
  * No autentica: quien lo llame decide de quién es `store`.
  */
@@ -98,19 +116,11 @@ export async function handleMcpRequest(
       // Defer malformed JSON handling to the SDK so error codes and formatting stay identical.
     }
   }
-  // Serves both MCP 2026-07-28 (stateless) and legacy 2025-11-25 / 2025-06-18 clients.
-  const handler = createMcpHandler(() => createMnemiaServer(store, options), {
-    responseMode: "json",
-    maxRequestBodySize: MAX_MCP_BODY_BYTES,
-    logger: quietLogger,
-  });
-  try {
-    if (hasParsedBody) return await handler.fetch(request, { parsedBody });
+  return mcpRequestCtx.run({ store, options }, () => {
+    if (hasParsedBody) return sharedHandler.fetch(request, { parsedBody });
     const checked = new Request(request.url, { method: "POST", headers: request.headers, body: text });
-    return await handler.fetch(checked);
-  } finally {
-    await handler.close();
-  }
+    return sharedHandler.fetch(checked);
+  });
 }
 
 const digest = (s: string) => createHash("sha256").update(s).digest();

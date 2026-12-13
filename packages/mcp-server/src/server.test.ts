@@ -76,7 +76,10 @@ describe("servidor MCP", () => {
       const prompt = await client.getPrompt({ name: "learning_" + goal });
       expect(JSON.stringify(prompt.messages)).toContain("get_learning_context");
     }
-    expect(await context("connect")).toMatchObject({ enoughSettled: false, settled: [] });
+    const emptyConnect = await context("connect");
+    expect(emptyConnect).toMatchObject({ enoughSettled: false, settled: [] });
+    expect(emptyConnect).not.toHaveProperty("focus");
+    expect(emptyConnect.guide).toBeDefined();
     expect((await tool("get_learning_context", { goal: "connect", focusId: ids[1] })).isError).toBe(true);
     await tool("record_review", { ideaId: ids[0], form: "recall", grade: "easy" });
     const analogy = await context("analogy", { focusId: ids[1] });
@@ -97,14 +100,18 @@ describe("servidor MCP", () => {
       state: source.state,
     }]);
     const before = await store.listIdeas();
-    const teach = await context("teach", { topic: "energia", terms: ["mitocondria"] });
+    const teachRaw = await client.callTool({ name: "get_learning_context", arguments: { goal: "teach", topic: "energia", terms: ["mitocondria"] } });
+    expect(teachRaw.structuredContent).toBeUndefined();
+    const teach = JSON.parse((teachRaw.content as { type: string; text: string }[])[0]!.text);
     expect(teach.ideas.map((i: { id: string }) => i.id)).toEqual(["solar", ids[0]]);
     expect(teach.ideas[1].lastAttempt.grade).toBe("easy");
     expect((await context("teach", { topic: "energia", notebookId: notebook.id })).ideas).toEqual([]);
     const scoped = await context("connect", { notebookId: notebook.id, focusId: ids[0] });
     expect(scoped).toMatchObject({ enoughSettled: true, settled: [{ id: ids[1] }] });
     expect((await context("tension", { focusId: ids[0] })).settled.map((i: { id: string }) => i.id)).toEqual([ids[1], "solar"]);
-    expect((await context("connect", { limit: 2, offset: 2 })).settled).toHaveLength(1);
+    const paged = await context("connect", { limit: 2, offset: 2 });
+    expect(paged.settled).toHaveLength(1);
+    expect(paged).not.toHaveProperty("guide");
     expect((await tool("get_learning_context", { goal: "analogy", notebookId: notebook.id, focusId: "solar" })).isError).toBe(true);
     expect((await tool("get_learning_context", { notebookId: "unknown" })).isError).toBe(true);
     expect(await store.listIdeas()).toEqual(before);
@@ -120,12 +127,16 @@ describe("servidor MCP", () => {
     const result = await teach("celula");
     expect(result.ideas).toMatchObject([
       { id: ids[0], missesLast30Days: 1, lastAttempt: { grade: "again" }, links: [{ type: "contrast", ideaId: ids[1] }] },
-      { id: ids[1], missesLast30Days: 0, lastAttempt: null },
+      { id: ids[1], links: [{ type: "contrast", ideaId: ids[0] }] },
     ]);
+    expect(result.ideas[1]).not.toHaveProperty("missesLast30Days");
+    expect(result.ideas[1]).not.toHaveProperty("lastAttempt");
     expect(Object.keys(result.ideas[0]).sort()).toEqual(["id", "lastAttempt", "links", "missesLast30Days", "phase", "rubric", "title"]);
     expect((await teach("cel")).ideas).toEqual([]);
     await tool("archive_ideas", { ideaIds: [ids[1]] });
-    expect((await teach("célula")).ideas).toMatchObject([{ id: ids[0], links: [] }]);
+    const afterArchive = await teach("célula");
+    expect(afterArchive.ideas).toMatchObject([{ id: ids[0] }]);
+    expect(afterArchive.ideas[0]).not.toHaveProperty("links");
     await store.updateSettings({ personalizedExplanations: false });
     expect(await teach("célula")).toMatchObject({ enabled: false, ideas: [] });
     expect(await store.listReviews()).toHaveLength(1);
@@ -138,7 +149,7 @@ describe("servidor MCP", () => {
     await tool("record_review", { ideaId: ids[1], form: "recall", grade: "again" });
     await tool("record_review", { ideaId: ids[1], form: "recall", grade: "again" });
     const study = (await tool("get_learning_context")).data;
-    expect(study).toMatchObject({ active: 2, weak: [{ id: ids[1] }], recentFailures: [{ id: ids[1], recentMisses: { count: 2 } }] });
+    expect(study).toMatchObject({ active: 2, weak: [{ id: ids[1], recentMisses: { count: 2 } }], recentFailures: [] });
     const health = async () => (await tool("get_learning_context", { goal: "health" })).data;
     expect((await health()).candidates[0]).toMatchObject({ id: ids[1], signals: ["repeated-miss", "recall-only"] });
     await tool("accept_ideas", { ideaIds: extra.ids });
@@ -146,7 +157,9 @@ describe("servidor MCP", () => {
     clock = new Date("2027-01-10T09:00:00.000Z");
     expect((await tool("get_learning_context")).data.recentFailures).toEqual([]);
     await tool("archive_ideas", { ideaIds: [ids[1]] });
-    expect((await health()).candidates).toMatchObject([{ id: extra.ids[0], sameTitleIds: [] }]);
+    const afterArchiveHealth = await health();
+    expect(afterArchiveHealth.candidates).toMatchObject([{ id: extra.ids[0] }]);
+    expect(afterArchiveHealth.candidates[0]).not.toHaveProperty("sameTitleIds");
     expect((await tool("get_learning_context", { goal: "analogy", focusId: ids[1] })).isError).toBe(true);
     await client.close();
   });
@@ -198,7 +211,8 @@ describe("servidor MCP", () => {
     // Con limit=2, el segundo cuaderno aparece en la primera página aunque el primero tenga más temas.
     const connectPage = (await tool("get_learning_context", { goal: "connect", limit: 2 })).data;
     expect(connectPage.settled.map((i: { notebookTitle: string }) => i.notebookTitle)).toEqual(["Biología", "Economía"]);
-    expect(connectPage.settled[0]).toHaveProperty("links");
+    expect(connectPage.settled[0]).not.toHaveProperty("links");
+    expect(connectPage.settled[0]).not.toHaveProperty("recentMisses");
 
     // Prerrequisito aún nuevo de una idea que se falla repetidamente -> sale en weakPrerequisites y en health.
     const base = (
@@ -221,6 +235,7 @@ describe("servidor MCP", () => {
     await tool("record_review", { ideaId: ids[1], form: "recall", grade: "again" });
 
     const study = (await tool("get_learning_context", { goal: "study" })).data;
+    expect(study.weak.find((i: { id: string }) => i.id === ids[1])?.links).toEqual([{ type: "prerequisite", ideaId: base.ids[0] }]);
     expect(study.weakPrerequisites).toEqual([
       expect.objectContaining({
         ideaId: ids[1],
@@ -439,12 +454,16 @@ describe("servidor MCP", () => {
     const first = session.items[0];
     expect(first).toMatchObject({ title: mitocondria.title, isNew: true, card: { form: "recall", answer: "ATP" } });
 
-    expect(first).toMatchObject({ pace: "light", card: { media: [] } });
+    expect(first).not.toHaveProperty("pace");
+    expect(first).not.toHaveProperty("rubric");
+    expect(first.card).not.toHaveProperty("media");
+    expect(session.queue).not.toHaveProperty("completed");
+    expect(session.queue).not.toHaveProperty("failures");
     const graded = (
       await tool("record_review", {
         ideaId: first.ideaId,
         cardId: first.card.id,
-        pace: first.pace,
+        pace: session.pace,
         grade: "good",
         confidence: 0.8,
         queue: session.queue,
@@ -2508,5 +2527,78 @@ describe("servidor MCP", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("adelgaza get_review_session y wire queue conservando rúbrica, media no vacía, bridge.pace y clientes con completed", async () => {
+    const { tool, store, notebook, ids } = await seeded();
+    // Añadir una tarjeta con media no vacía y una idea cuya tarjeta no tiene answer.
+    const noAns = {
+      id: "no-answer",
+      notebookId: notebook.id,
+      title: "Sin respuesta en tarjeta",
+      rubric: ["Punto clave de la rúbrica"],
+      topics: ["tema-a"],
+      links: [],
+      cards: [
+        {
+          id: "c-no-ans",
+          form: "explain" as const,
+          prompt: "¿Por qué funciona?",
+          media: [{ kind: "image" as const, url: "https://media.example/diagram.svg" }],
+        },
+      ],
+      createdAt: "2026-12-07T09:00:00.000Z",
+    };
+    await store.addIdeas([{ idea: noAns, status: "active" }]);
+
+    const light = (await tool("get_review_session", { pace: "light" })).data;
+    const withAns = light.items.find((i: { ideaId: string }) => i.ideaId === ids[0]);
+    const withoutAns = light.items.find((i: { ideaId: string }) => i.ideaId === "no-answer");
+    expect(withAns).not.toHaveProperty("rubric");
+    expect(withAns).not.toHaveProperty("pace");
+    expect(withAns.card).not.toHaveProperty("media");
+    expect(withoutAns.rubric).toEqual(["Punto clave de la rúbrica"]);
+    expect(withoutAns).not.toHaveProperty("pace");
+    expect(withoutAns.card.media).toEqual([{ kind: "image", url: "https://media.example/diagram.svg" }]);
+
+    // En profundo se conserva la rúbrica y se omite pace por elemento.
+    const deep = (await tool("get_review_session", { pace: "deep" })).data;
+    expect(deep.items.every((i: { rubric?: string[]; pace?: string }) => Array.isArray(i.rubric) && i.pace === undefined)).toBe(true);
+
+    // Clientes antiguos que siguen mandando `completed` en `queue` siguen funcionando y el wire queue lo omite.
+    const legacyQueue = { ...light.queue, completed: ["old-id"] };
+    const failed = (
+      await tool("record_review", {
+        ideaId: light.items[0].ideaId,
+        cardId: light.items[0].card.id,
+        pace: "light",
+        grade: "again",
+        queue: legacyQueue,
+      })
+    ).data;
+    expect(failed.queue).not.toHaveProperty("completed");
+    expect(failed.queue.failures).toEqual({ [light.items[0].ideaId]: 1 });
+
+    // `listReviewsForIdeas` filtra por subconjunto, ordena y aísla mutaciones.
+    const subset = await store.listReviewsForIdeas!([light.items[0].ideaId]);
+    expect(subset).toHaveLength(1);
+    expect(subset[0]!.ideaId).toBe(light.items[0].ideaId);
+    subset[0]!.grade = "easy";
+    expect((await store.listReviewsForIdeas!([light.items[0].ideaId]))[0]!.grade).toBe("again");
+  });
+
+  it("tools/list elimina $schema, factoriza Media en $defs y memoiza por configuración", async () => {
+    const { client } = await seeded();
+    const { tools } = await client.listTools();
+    for (const t of tools) {
+      expect(JSON.stringify(t.inputSchema)).not.toContain('"$schema"');
+    }
+    for (const name of ["add_ideas", "add_cards", "update_idea"]) {
+      const schema = tools.find((t) => t.name === name)!.inputSchema as Record<string, unknown>;
+      expect((schema.$defs as Record<string, unknown>)?.Media).toBeDefined();
+      const raw = JSON.stringify(schema);
+      expect(raw.match(/#\/\$defs\/Media/g)).toHaveLength(2);
+    }
+    await client.close();
   });
 });

@@ -1,6 +1,6 @@
 import type { Form, Review } from "@mnemia/format";
 import type { ScheduledIdea } from "./session.js";
-import { calendarDay, startOfNextCalendarDay } from "./time.js";
+import { calendarDayMs, startOfNextCalendarDay } from "./time.js";
 
 export interface LearningProgress {
   byForm: { form: Form; attempts: number; again: number }[];
@@ -18,9 +18,9 @@ export function learningProgress(
   ideas: readonly ScheduledIdea[], reviews: readonly Review[], now: Date, timeZone?: string | null,
 ): LearningProgress | null {
   if (!timeZone) return null;
-  const dayOf = calendarDay(timeZone);
-  const today = dayOf(now);
+  const dayOf = calendarDayMs(timeZone);
   const nowMs = now.getTime();
+  const today = dayOf(nowMs);
   const minMs = nowMs - 32 * 86_400_000;
   type DatedReview = { review: Review; time: number; day: number };
   const first = new Map<string, Map<Form, Map<number, DatedReview>>>();
@@ -31,7 +31,7 @@ export function learningProgress(
     if (!active.has(r.ideaId)) continue;
     const time = Date.parse(r.reviewedAt);
     if (!Number.isFinite(time) || time > nowMs || time < minMs) continue;
-    const day = dayOf(new Date(time));
+    const day = dayOf(time);
     if (day < today - 29 || day > today) continue;
     let byForm = first.get(r.ideaId);
     if (!byForm) {

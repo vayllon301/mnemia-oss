@@ -1,4 +1,5 @@
-import { compareCodePoints, type Review } from "@mnemia/format";
+import type { Review } from "@mnemia/format";
+import { compareCodePoints } from "./compare.js";
 import {
   createEmptyCard,
   defaultFsrsEngine,
@@ -64,22 +65,32 @@ export function retention(
   let total = 0;
   let hits = 0;
   for (const list of byIdea.values()) {
+    if (list.length < 2) continue;
+    const ordered: { id: string; grade: Review["grade"]; at: number }[] = [];
     let hasInWindow = false;
-    for (const r of list) {
+    let sorted = true;
+    let prevAt = -Infinity;
+    let prevId = "";
+    for (let i = 0; i < list.length; i++) {
+      const r = list[i]!;
       const at = Date.parse(r.reviewedAt);
-      if (at >= cutoff && at <= nowMs) {
-        hasInWindow = true;
-        break;
+      if (at > nowMs) continue;
+      if (at >= cutoff) hasInWindow = true;
+      if (ordered.length > 0 && (at < prevAt || (at === prevAt && compareCodePoints(r.id, prevId) < 0))) {
+        sorted = false;
       }
+      ordered.push({ id: r.id, grade: r.grade, at });
+      prevAt = at;
+      prevId = r.id;
     }
-    if (!hasInWindow) continue;
-    const ordered = list
-      .map((r) => ({ id: r.id, grade: r.grade, at: Date.parse(r.reviewedAt) }))
-      .sort((a, b) => a.at - b.at || compareCodePoints(a.id, b.id));
+    if (ordered.length < 2 || !hasInWindow) continue;
+    if (!sorted) {
+      ordered.sort((a, b) => a.at - b.at || compareCodePoints(a.id, b.id));
+    }
     if (fsrsEngine) {
       let card = createEmptyCard(new Date(0));
-      for (const r of ordered) {
-        if (r.at > nowMs) continue;
+      for (let i = 0; i < ordered.length; i++) {
+        const r = ordered[i]!;
         const elapsedMs = card.last_review ? r.at - card.last_review.getTime() : 0;
         const dueMs = card.due.getTime();
         // Hipótesis: un repaso solo cuenta para retención si la idea ya había vencido (`r.at >= dueMs`).
@@ -87,12 +98,14 @@ export function retention(
           total += 1;
           if (r.grade !== "again") hits += 1;
         }
-        card = fsrsEngine.next(card, new Date(r.at), gradeToRating[r.grade]).card;
+        if (i + 1 < ordered.length) {
+          card = fsrsEngine.next(card, new Date(r.at), gradeToRating[r.grade]).card;
+        }
       }
     } else {
       let state = newSchedulingState(new Date(0));
-      for (const r of ordered) {
-        if (r.at > nowMs) continue;
+      for (let i = 0; i < ordered.length; i++) {
+        const r = ordered[i]!;
         const elapsedMs = state.lastReview ? r.at - Date.parse(state.lastReview) : 0;
         const dueMs = Date.parse(state.due);
         // Hipótesis: un repaso solo cuenta para retención si la idea ya había vencido (`r.at >= dueMs`).
@@ -100,7 +113,9 @@ export function retention(
           total += 1;
           if (r.grade !== "again") hits += 1;
         }
-        state = scheduler!.review(state, r.grade, new Date(r.at));
+        if (i + 1 < ordered.length) {
+          state = scheduler!.review(state, r.grade, new Date(r.at));
+        }
       }
     }
   }

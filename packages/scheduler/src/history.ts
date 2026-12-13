@@ -1,5 +1,14 @@
-import { compareCodePoints, type Review } from "@mnemia/format";
-import { newSchedulingState, type Scheduler, type SchedulingState } from "./fsrs.js";
+import type { Review } from "@mnemia/format";
+import { compareCodePoints } from "./compare.js";
+import {
+  createEmptyCard,
+  fromFsrs,
+  getFsrsEngine,
+  gradeToRating,
+  newSchedulingState,
+  type Scheduler,
+  type SchedulingState,
+} from "./fsrs.js";
 
 type Reviewed = Pick<Review, "id" | "grade" | "reviewedAt">;
 
@@ -8,11 +17,38 @@ type Reviewed = Pick<Review, "id" | "grade" | "reviewedAt">;
  * de id si empatan), desde que se creó.
  */
 export function replayReviews(scheduler: Scheduler, createdAt: Date, reviews: Reviewed[]): SchedulingState {
-  const ordered = reviews
-    .map((r) => ({ grade: r.grade, id: r.id, at: new Date(r.reviewedAt).getTime() }))
-    .sort((a, b) => a.at - b.at || compareCodePoints(a.id, b.id));
+  if (reviews.length === 0) return newSchedulingState(createdAt);
+  const ordered: { grade: Review["grade"]; id: string; at: number }[] = new Array(reviews.length);
+  let sorted = true;
+  let prevAt = -Infinity;
+  let prevId = "";
+  for (let i = 0; i < reviews.length; i++) {
+    const r = reviews[i]!;
+    const at = Date.parse(r.reviewedAt);
+    if (i > 0 && (at < prevAt || (at === prevAt && compareCodePoints(r.id, prevId) < 0))) {
+      sorted = false;
+    }
+    ordered[i] = { grade: r.grade, id: r.id, at };
+    prevAt = at;
+    prevId = r.id;
+  }
+  if (!sorted) {
+    ordered.sort((a, b) => a.at - b.at || compareCodePoints(a.id, b.id));
+  }
+  const engine = getFsrsEngine(scheduler);
+  if (engine) {
+    let card = createEmptyCard(createdAt);
+    for (let i = 0; i < ordered.length; i++) {
+      const r = ordered[i]!;
+      card = engine.next(card, new Date(r.at), gradeToRating[r.grade]).card;
+    }
+    return fromFsrs(card);
+  }
   let state = newSchedulingState(createdAt);
-  for (const r of ordered) state = scheduler.review(state, r.grade, new Date(r.at));
+  for (let i = 0; i < ordered.length; i++) {
+    const r = ordered[i]!;
+    state = scheduler.review(state, r.grade, new Date(r.at));
+  }
   return state;
 }
 
@@ -31,7 +67,7 @@ export function stateAfterReview(
   history: () => Reviewed[],
 ): SchedulingState {
   const at = new Date(review.reviewedAt);
-  const last = current.lastReview ? new Date(current.lastReview).getTime() : -Infinity;
+  const last = current.lastReview ? Date.parse(current.lastReview) : -Infinity;
   return at.getTime() > last
     ? scheduler.review(current, review.grade, at)
     : replayReviews(scheduler, createdAt, history());

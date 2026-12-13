@@ -1,10 +1,15 @@
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import type { Idea } from "@mnemia/format";
 import {
   buildSession,
+  calendarDay,
   calibration,
   createScheduler,
   DAILY_BUDGET_PRESETS,
+  formatCalendarDay,
   newLimitForSession,
   newSchedulingState,
   pickCard,
@@ -318,5 +323,104 @@ describe("planificador", () => {
     const light = planSession(items, now, { pace: "light" });
     const lightIds = light.items.map((i) => i.entry.idea.id);
     expect(lightIds).not.toContain("base");
+  });
+
+  it("previewSessions coincide con planSession cuando profundo arrastra un prerrequisito nuevo y ligero reserva puente", () => {
+    const newBase = idea("base-nueva", "fundamentos");
+    const hard: Idea = { ...idea("dificil", "cache"), links: [{ type: "prerequisite", ideaId: "base-nueva" }] };
+    const settled = idea("asentada", "redes", ["recall", "explain"]);
+    const extraNew = idea("otra-nueva", "algoritmos");
+    const hardState = {
+      ...scheduler.review(scheduler.review(newSchedulingState(now), "easy", now), "again", new Date(now.getTime() + 60_000)),
+      due: now.toISOString(),
+      phase: "relearning" as const,
+      lapses: 2,
+    };
+    const settledState = {
+      ...scheduler.review(newSchedulingState(new Date("2026-12-01T09:00:00.000Z")), "easy", new Date("2026-12-01T09:00:00.000Z")),
+      due: now.toISOString(),
+      phase: "review" as const,
+    };
+    const items = [
+      { idea: newBase, state: newSchedulingState(now) },
+      { idea: hard, state: hardState },
+      { idea: settled, state: settledState },
+      { idea: extraNew, state: newSchedulingState(now) },
+    ];
+    const opts = {
+      sessionSize: 15,
+      retrievability: scheduler.retrievability,
+      recalledIds: new Set(["asentada"]),
+      lastReviewedAt: new Date("2026-12-06T09:00:00.000Z"),
+    };
+    const prev = previewSessions(items, now, opts);
+    const lightPlan = planSession(items, now, { ...opts, pace: "light" });
+    const deepPlan = planSession(items, now, { ...opts, pace: "deep" });
+
+    const countNew = (plan: ReturnType<typeof planSession>) => plan.items.filter((i) => i.entry.state.phase === "new").length;
+    const topicsOf = (plan: ReturnType<typeof planSession>) =>
+      [...new Set(plan.items.flatMap((i) => i.entry.idea.topics.slice(0, 1)))].slice(0, 3);
+
+    expect(prev.next.light.new).toBe(countNew(lightPlan));
+    expect(prev.next.light.due).toBe(lightPlan.items.length - countNew(lightPlan));
+    expect(prev.next.light.topics).toEqual(topicsOf(lightPlan));
+    expect(prev.next.light.bridge).toBe(!!lightPlan.bridge);
+    expect(prev.next.light.bridge).toBe(true);
+
+    expect(prev.next.deep.new).toBe(countNew(deepPlan));
+    expect(prev.next.deep.due).toBe(deepPlan.items.length - countNew(deepPlan));
+    expect(prev.next.deep.topics).toEqual(topicsOf(deepPlan));
+    expect(prev.next.deep.bridge).toBe(false);
+  });
+
+  it("calendarDay respeta UTC, cambios de hora, zonas límite y fechas anteriores a 1970", () => {
+    for (const tz of ["UTC", "Etc/UTC", "GMT", "Etc/GMT"]) {
+      const dayOf = calendarDay(tz);
+      expect(formatCalendarDay(dayOf(new Date("2026-12-07T00:00:00.000Z")))).toBe("2026-12-07");
+      expect(formatCalendarDay(dayOf(new Date("2026-12-07T23:59:59.999Z")))).toBe("2026-12-07");
+      expect(formatCalendarDay(dayOf(new Date("1969-12-31T23:59:59.999Z")))).toBe("1969-12-31");
+      expect(() => dayOf(new Date(Number.NaN))).toThrow(RangeError);
+    }
+
+    // America/Goose_Bay 2009-11-01: 00:00-00:01 ADT → retrocede a 2009-10-31 23:01 AST.
+    const goose = calendarDay("America/Goose_Bay");
+    expect(formatCalendarDay(goose(new Date("2009-11-01T03:00:30.000Z")))).toBe("2009-11-01");
+    expect(formatCalendarDay(goose(new Date("2009-11-01T03:30:00.000Z")))).toBe("2009-10-31");
+    expect(formatCalendarDay(goose(new Date("2009-11-01T04:00:00.000Z")))).toBe("2009-11-01");
+    expect(formatCalendarDay(goose(new Date("2009-11-01T16:00:00.000Z")))).toBe("2009-11-01");
+
+    // DST 23 h y 25 h en Europe/Madrid.
+    const madrid = calendarDay("Europe/Madrid");
+    expect(formatCalendarDay(madrid(new Date("2026-03-29T00:30:00.000Z")))).toBe("2026-03-29");
+    expect(formatCalendarDay(madrid(new Date("2026-03-29T21:59:59.000Z")))).toBe("2026-03-29");
+    expect(formatCalendarDay(madrid(new Date("2026-03-29T22:00:00.000Z")))).toBe("2026-03-30");
+    expect(formatCalendarDay(madrid(new Date("2026-10-25T00:30:00.000Z")))).toBe("2026-10-25");
+    expect(formatCalendarDay(madrid(new Date("2026-10-25T22:59:59.000Z")))).toBe("2026-10-25");
+    expect(formatCalendarDay(madrid(new Date("2026-10-25T23:00:00.000Z")))).toBe("2026-10-26");
+
+    // America/Havana (adelanto a medianoche), Pacific/Apia (salto de día 2011-12-30) y pre-1970.
+    const havana = calendarDay("America/Havana");
+    expect(formatCalendarDay(havana(new Date("2026-03-08T04:59:59.000Z")))).toBe("2026-03-07");
+    expect(formatCalendarDay(havana(new Date("2026-03-08T05:00:00.000Z")))).toBe("2026-03-08");
+
+    const apia = calendarDay("Pacific/Apia");
+    expect(formatCalendarDay(apia(new Date("2011-12-30T09:59:59.000Z")))).toBe("2011-12-29");
+    expect(formatCalendarDay(apia(new Date("2011-12-30T10:00:00.000Z")))).toBe("2011-12-31");
+    expect(formatCalendarDay(madrid(new Date("1969-12-31T23:30:00.000Z")))).toBe("1970-01-01");
+    expect(formatCalendarDay(madrid(new Date("1969-12-31T22:30:00.000Z")))).toBe("1969-12-31");
+  });
+
+  it("el paquete compilado no importa @mnemia/format ni zod en tiempo de ejecución", () => {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const distDir = join(here, "..", "dist");
+    if (!existsSync(distDir)) return;
+    const jsFiles = readdirSync(distDir).filter((f) => f.endsWith(".js") || f.endsWith(".mjs") || f.endsWith(".cjs"));
+    expect(jsFiles.length).toBeGreaterThan(0);
+    for (const file of jsFiles) {
+      const code = readFileSync(join(distDir, file), "utf8");
+      expect(code, file).not.toMatch(/from\s+["']@mnemia\/format["']/);
+      expect(code, file).not.toMatch(/from\s+["']zod["']/);
+      expect(code, file).not.toMatch(/require\(["'](@mnemia\/format|zod)["']\)/);
+    }
   });
 });

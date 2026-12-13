@@ -91,7 +91,7 @@ function toFsrs(s: SchedulingState, now: Date): FsrsCard {
   };
 }
 
-function fromFsrs(c: FsrsCard): SchedulingState {
+export function fromFsrs(c: FsrsCard): SchedulingState {
   return {
     due: c.due.toISOString(),
     stability: c.stability,

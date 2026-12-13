@@ -215,20 +215,16 @@ const FORMS_NEEDING_ANSWER_SET = new Set<Form>(FORMS_NEEDING_ANSWER);
 const PromptMediaInput = z
   .array(Media)
   .max(MAX_MEDIA_PER_CARD)
-  .describe("Question-side HTTPS images or diagrams shown before reveal; must never reveal the answer");
+  .describe("Question-side HTTPS media (no spoilers)");
 const AnswerMediaInput = z
   .array(Media)
   .max(MAX_MEDIA_PER_CARD)
-  .describe("Answer-side HTTPS images or diagrams shown only after the person answers (e.g. labeled diagram)");
+  .describe("Answer-side HTTPS media shown after reveal");
 const CardInput = z
   .object({
-    form: Form.default("recall").describe(
-      'Form: "recall" (default) or "apply" (both require "answer"), or "explain", "connect", "tell"',
-    ),
+    form: Form.default("recall").describe('Card form (default "recall")'),
     prompt: Card.shape.prompt,
-    answer: Card.shape.answer.describe(
-      'Answer in one or two sentences. Required for "recall" and "apply"; include for other forms if the rubric does not answer this question',
-    ),
+    answer: Card.shape.answer.describe('Expected answer (1-2 sentences; required for "recall" and "apply")'),
     media: PromptMediaInput.optional(),
     answerMedia: AnswerMediaInput.optional(),
   })
@@ -245,17 +241,13 @@ const CardInput = z
 // Al editar, una tarjeta que solo trae su `id` se queda como está (también las que no tienen respuesta
 // propia, que se crean así en la app). La que trae texto dice su forma, que en una tarjeta que ya existe
 // no cambia, y sustituye a la guardada. Objeto estricto para detectar claves mal escritas (`question`, `cardId`).
-const CardKeptId = Id.optional().describe(
-  "Id of an existing card (to keep it as it is when form/prompt/answer are omitted, or replace its text); omit to create a new card",
-);
+const CardKeptId = Id.optional().describe("Existing card id to keep or replace; omit for new card");
 const CardEditInput = z
   .strictObject({
     id: CardKeptId,
-    form: Form.optional().describe(
-      'Form of the card ("recall", "apply", "explain", "connect", "tell"); omit with prompt/answer to leave an existing card unchanged',
-    ),
+    form: Form.optional().describe("Card form; omit with prompt/answer to keep unchanged"),
     prompt: Card.shape.prompt.optional(),
-    answer: Card.shape.answer.describe('Answer in one or two sentences. Required for "recall" and "apply" when setting text'),
+    answer: Card.shape.answer.describe('Expected answer (required for "recall" and "apply" when setting text)'),
     media: PromptMediaInput.optional(),
     answerMedia: AnswerMediaInput.optional(),
   })
@@ -324,9 +316,7 @@ const warningsFailure = (tool: string, warnings: readonly string[]) =>
 const WarningsReviewed = z
   .boolean()
   .default(false)
-  .describe(
-    "Set it to true only when retrying, after fixing what the warnings of the previous call pointed out: it saves the proposal even if a warning that does not apply remains",
-  );
+  .describe("Retry flag after fixing prior warnings");
 
 const FailureCount = z.number().int().nonnegative();
 
@@ -379,9 +369,17 @@ const FailuresRecord = z
 const QueueInput = z.object({
   pending: z.array(Id).max(MAX_INPUT_ENTRIES),
   failures: FailuresRecord.optional().transform((v) => v ?? {}),
-  completed: z.array(Id).max(MAX_INPUT_ENTRIES).default([]),
   answered: z.number().int().nonnegative().default(0),
 });
+
+function wireQueue(q: Pick<ReviewQueue, "pending" | "failures" | "answered">) {
+  const hasFailures = Object.keys(q.failures).length > 0;
+  return {
+    pending: q.pending,
+    ...(hasFailures ? { failures: q.failures } : {}),
+    answered: q.answered,
+  };
+}
 
 // Mapa seguro frente a claves como "__proto__" o "constructor": id de idea → updatedAt visto (o null si no tenía).
 const ExpectedUpdatedAtMap = z
@@ -440,20 +438,22 @@ function formatSessionItem(
   card: Card,
   pace: Pace,
   lapses: number,
+  isBridge = false,
 ) {
+  const includeRubric = isBridge || pace === "deep" || card.answer === undefined;
   return {
     ideaId: idea.id,
     title: idea.title,
-    rubric: idea.rubric,
+    ...(includeRubric ? { rubric: idea.rubric } : {}),
     card: {
       id: card.id,
       form: card.form,
       prompt: card.prompt,
-      answer: card.answer,
-      media: card.media,
+      ...(card.answer !== undefined ? { answer: card.answer } : {}),
+      ...(card.media.length > 0 ? { media: card.media } : {}),
       ...(card.answerMedia?.length ? { answerMedia: card.answerMedia } : {}),
     },
-    pace,
+    ...(isBridge ? { pace: "deep" as const } : {}),
     isNew: state.phase === "new",
     lapses,
   };
@@ -499,6 +499,282 @@ const UploadFileRuntimeSchema = z.object({
     .optional(),
   data: z.string().optional(),
 });
+
+const UploadImageRuntimeSchema = z.object({
+  file: UploadFileRuntimeSchema,
+  alt: z.string().trim().max(400).optional(),
+});
+
+const UploadImageInputSchema = z.object({
+  file: UploadFileRuntimeSchema.omit({ data: true }),
+  alt: z.string().trim().max(400).optional().describe("Short accessible alt text for the image"),
+});
+
+// Esquemas de entrada de las herramientas elevados a nivel de módulo para no reconstruirlos en cada petición.
+const GetLearningContextSchema = z.object({
+  goal: z.enum(goals).default("study"),
+  topic: z.string().trim().min(1).max(160).optional().describe("Required for teach only. Short concept name, not a question or conversation."),
+  terms: z.array(z.string().trim().min(1).max(100)).max(8).optional().describe("For teach only. Relevant prerequisites, analogies, synonyms or translations, most useful first."),
+  notebookId: Id.optional().describe("Scope to a single notebook. Omitted includes all notebooks."),
+  focusId: Id.optional().describe("One active idea for an exercise. For connect or tension it must be settled. For analogy it can be new."),
+  offset: z.number().int().min(0).max(1_000_000).default(0).describe("Candidates to skip per group for more variety."),
+  limit: z.number().int().min(2).max(20).default(8).describe("Maximum candidates per group."),
+});
+
+const CreateNotebookSchema = z.object({
+  title: Notebook.shape.title,
+  description: z.string().optional(),
+  language: z
+    .string()
+    .trim()
+    .min(1)
+    .describe(
+      'BCP 47 code of the language the person is learning in (the language of the conversation, not of these instructions), for example "en", "es", "pt-BR", "fr" or "de". The ideas in the notebook are written in it',
+    ),
+});
+
+const ListIdeasSchema = z.object({
+  notebookId: Id.optional(),
+  topic: Topic.optional(),
+  status: IdeaStatus.optional(),
+  query: z.string().trim().min(1).max(200).optional().describe("Text search filter"),
+  limit: z.number().int().min(1).max(500).default(100).describe("Max results (default 100)"),
+  offset: z.number().int().min(0).optional().describe("Pagination offset"),
+});
+
+const GetIdeasSchema = z.object({
+  ideaIds: z.array(Id).min(1).max(50),
+});
+
+const AddIdeasSchema = z.object({
+  notebookId: Id,
+  provider: SourceProvider.default("manual").describe("AI the ideas are created from"),
+  conversationTitle: z
+    .string()
+    .trim()
+    .max(200)
+    .optional()
+    .describe("Short title of the conversation (2 to 6 words, in the person's language); the inbox groups ideas by it"),
+  ideas: z
+    .array(
+      z.object({
+        title: z
+          .string()
+          .min(1)
+          .describe('Concise complete statement of the transferable principle ("X happens because Y"), not a label ("Types of X")'),
+        rubric: z
+          .array(z.string().min(1))
+          .min(1)
+          .max(MAX_RUBRIC_POINTS)
+          .describe("1 to 3 non-obvious criteria that separate real understanding from a vague answer; more means it is several ideas"),
+        topics: z.array(Topic).max(MAX_TOPICS).default([]).describe("1 to 3 topics, used to interleave reviews"),
+        links: z
+          .array(Link)
+          .max(20)
+          .default([])
+          .describe('Optional links to existing ideas (from list_ideas): "prerequisite" (must be known first), "contrast" (easily confused), or "related"'),
+        excerpt: z.string().max(4000).optional().describe("The sentence of the conversation the idea comes from, as it was written"),
+        cards: z
+          .array(CardInput)
+          .min(1)
+          .max(MAX_CARDS_PER_IDEA)
+          .describe(
+            'Ways of asking about the idea, starting with "recall" (multiple cards of the same form are allowed). Each question stands alone without the conversation, tests mechanism or use rather than trivial definitions or binary choices, and does not give away the answer',
+          ),
+      }),
+    )
+    .min(1)
+    .max(100),
+  warningsReviewed: WarningsReviewed,
+});
+
+const ListInboxSchema = z.object({
+  notebookId: Id.optional(),
+  query: z.string().trim().min(1).max(200).optional().describe("Text search filter"),
+  limit: z.number().int().min(1).max(500).default(50).describe("Max results (default 50)"),
+  offset: z.number().int().min(0).optional().describe("Pagination offset"),
+});
+
+const ExpectedUpdatedAtField = ExpectedUpdatedAtMap.optional().describe(
+  "Map of ideaId -> updatedAt | null covering all ideaIds",
+);
+
+const AcceptIdeasSchema = z.object({
+  ideaIds: z.array(Id).min(1).max(100),
+  expectedUpdatedAt: ExpectedUpdatedAtField,
+});
+
+const ArchiveIdeasSchema = z.object({
+  ideaIds: z.array(Id).min(1).max(100),
+  expectedUpdatedAt: ExpectedUpdatedAtField,
+  expectedStatus: ArchivedFrom.optional().describe('Expected status ("inbox" or "active"); mismatches return in stale'),
+});
+
+const RestoreIdeasSchema = z.object({
+  ideaIds: z.array(Id).min(1).max(100),
+});
+
+const UpdateSettingsSchema = z.object({
+  timeZone: TimeZoneInput.nullable().optional().describe('IANA time zone (e.g. "Europe/Madrid") or null'),
+  sessionSize: z.number().int().min(1).max(100).optional().describe("Ideas per light session (1 to 100)"),
+});
+
+const AddCardsSchema = z.object({
+  ideaId: Id,
+  cards: z.array(CardInput).min(1).max(MAX_CARDS_PER_IDEA),
+  warningsReviewed: WarningsReviewed,
+});
+
+const UpdateIdeaSchema = z.object({
+  ideaId: Id,
+  title: z.string().min(1).optional(),
+  rubric: z.array(z.string().min(1)).min(1).max(MAX_RUBRIC_POINTS).optional(),
+  topics: z.array(Topic).max(MAX_TOPICS).optional(),
+  cards: z.array(CardEditInput).min(1).max(MAX_CARDS_PER_IDEA).optional(),
+  expectedUpdatedAt: Timestamp.nullable()
+    .optional()
+    .describe("Version seen in get_ideas (updatedAt or null); required when changing cards"),
+  warningsReviewed: WarningsReviewed,
+});
+
+const LinkIdeasSchema = z.object({
+  links: z
+    .array(
+      z.object({
+        from: Id.describe("Source idea id (the dependent in a prerequisite)"),
+        to: Id.describe("Target idea id (the prerequisite to know first)"),
+        type: LinkType,
+      }),
+    )
+    .min(1)
+    .max(100),
+});
+
+const UnlinkIdeasSchema = z.object({
+  links: z
+    .array(
+      z.object({
+        from: Id.describe("Source idea id"),
+        to: Id.describe("Target idea id"),
+        type: LinkType,
+      }),
+    )
+    .min(1)
+    .max(100),
+});
+
+const GetReviewSessionSchema = z.object({
+  notebookId: Id.optional(),
+  limit: z.number().int().min(1).max(100).optional(),
+  pace: Pace.default("light"),
+});
+
+const RecordReviewSchema = z.object({
+  reviewId: Id.optional().describe("Id unique to each review (for example a UUID, never a counter such as r1/r2) for idempotent retries"),
+  ideaId: Id,
+  cardId: Id.optional().describe("Card used to ask the question; leave it out if you created the question yourself"),
+  form: Form.optional().describe("Form the question was asked in; required if no saved card was used"),
+  pace: Pace.optional().describe("Pace of the session the question was asked in"),
+  grade: Grade.describe("The person's own grade. again: did not know it; hard: with effort; good: well; easy: without thinking"),
+  confidence: z.number().min(0).max(1).optional().describe("Confidence stated before seeing the answer, from 0 to 1"),
+  queue: QueueInput.optional().describe("Session queue returned by get_review_session or by the previous review"),
+  bridge: z
+    .boolean()
+    .optional()
+    .describe("Marks this review as the answer to the bridge card of a light session (a single review; it ends the session, also with again)"),
+});
+
+const SaveDiagramSchema = z.object({
+  svg: z.string().min(1).describe('Complete SVG markup starting with <svg viewBox="...">'),
+  alt: z.string().trim().max(400).optional().describe("Short accessible description of the diagram"),
+});
+
+const CreateImageUploadLinkSchema = z.object({
+  alt: z.string().trim().max(400).optional().describe("Intended accessible alt text for the image"),
+  side: z.enum(["prompt", "answer"]).optional().describe('Which side of the card the image is for ("prompt" or "answer")'),
+});
+
+const MAX_TOOLS_LIST_CACHE = 64;
+const toolsListCache = new Map<string, Record<string, unknown>>();
+
+function stripSchemaUri(node: unknown): unknown {
+  if (Array.isArray(node)) return node.map(stripSchemaUri);
+  if (node !== null && typeof node === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+      if (k === "$schema") continue;
+      out[k] = stripSchemaUri(v);
+    }
+    return out;
+  }
+  return node;
+}
+
+function factorMediaDef(schema: Record<string, unknown>): Record<string, unknown> {
+  let mediaDef: Record<string, unknown> | undefined;
+  const visit = (node: unknown): unknown => {
+    if (Array.isArray(node)) return node.map(visit);
+    if (node === null || typeof node !== "object") return node;
+    const obj = node as Record<string, unknown>;
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(obj)) {
+      if ((k === "media" || k === "answerMedia") && v !== null && typeof v === "object" && !Array.isArray(v)) {
+        const arr = v as Record<string, unknown>;
+        if (arr.type === "array" && arr.items !== null && typeof arr.items === "object" && !Array.isArray(arr.items)) {
+          const itemObj = arr.items as Record<string, unknown>;
+          if (itemObj.type === "object" && itemObj.properties !== null && typeof itemObj.properties === "object") {
+            if (!mediaDef) mediaDef = itemObj;
+            out[k] = { ...arr, items: { $ref: "#/$defs/Media" } };
+            continue;
+          }
+        }
+      }
+      out[k] = visit(v);
+    }
+    return out;
+  };
+  const rewritten = visit(schema) as Record<string, unknown>;
+  if (!mediaDef) return rewritten;
+  return { ...rewritten, $defs: { ...(rewritten.$defs as Record<string, unknown> | undefined), Media: mediaDef } };
+}
+
+function uploadImageInputSchema(maxSizeBytes: number): Record<string, unknown> {
+  const maxMb = Math.round((maxSizeBytes / (1024 * 1024)) * 10) / 10;
+  return {
+    type: "object",
+    properties: {
+      file: {
+        type: "object",
+        description: `An image (PNG, JPEG, WebP, GIF or SVG) of up to ${maxMb} MiB.`,
+        "x-mcp-file": {
+          accept: [...ALLOWED_IMAGE_MIMES],
+          maxSize: maxSizeBytes,
+        },
+        properties: {
+          id: { type: "string", minLength: 1, maxLength: 128 },
+          name: { type: "string" },
+          mimeType: { type: "string" },
+          size: { type: "integer", minimum: 0 },
+          digest: {
+            type: "object",
+            properties: {
+              algorithm: { const: "sha-256" },
+              value: { type: "string" },
+            },
+            required: ["algorithm", "value"],
+          },
+        },
+        required: ["id", "mimeType", "size"],
+      },
+      alt: {
+        type: "string",
+        maxLength: 400,
+        description: "Short accessible alt text for the image",
+      },
+    },
+    required: ["file"],
+  };
+}
 
 function collectMediaUrls(
   ideas: readonly {
@@ -564,10 +840,7 @@ function createFilesExtension(fileUpload: NonNullable<MediaHost["fileUpload"]>):
             description:
               `Uploads an image from the chat or device (PNG, JPEG, WebP, GIF or SVG, up to ${maxMb} MiB) using the MCP files extension ` +
               "and returns a permanent HTTPS URL ready for `media` or `answerMedia` in add_ideas, add_cards or update_idea.",
-            inputSchema: z.object({
-              file: UploadFileRuntimeSchema.omit({ data: true }).describe(`Image file up to ${maxMb} MiB`),
-              alt: z.string().trim().max(400).optional().describe("Short accessible alt text for the image"),
-            }),
+            inputSchema: UploadImageInputSchema,
             annotations: {
               title: "Upload image",
               readOnlyHint: false,
@@ -580,57 +853,6 @@ function createFilesExtension(fileUpload: NonNullable<MediaHost["fileUpload"]>):
         );
       }
 
-      // Emits the exact literal `x-mcp-file` JSON Schema expected by Claude and marks cacheScope private when account-gated.
-      ctx.use("tools/list", async (request, context, next) => {
-        const result = (await next(request, context)) as { tools?: Record<string, unknown>[] } & Record<string, unknown>;
-        if (!Array.isArray(result.tools)) return result;
-        const tools = result.tools.map((tool) => {
-          if (tool.name !== "upload_image") return tool;
-          return {
-            ...tool,
-            inputSchema: {
-              type: "object",
-              properties: {
-                file: {
-                  type: "object",
-                  description: `An image (PNG, JPEG, WebP, GIF or SVG) of up to ${maxMb} MiB.`,
-                  "x-mcp-file": {
-                    accept: [...ALLOWED_IMAGE_MIMES],
-                    maxSize: fileUpload.maxSizeBytes,
-                  },
-                  properties: {
-                    id: { type: "string", minLength: 1, maxLength: 128 },
-                    name: { type: "string" },
-                    mimeType: { type: "string" },
-                    size: { type: "integer", minimum: 0 },
-                    digest: {
-                      type: "object",
-                      properties: {
-                        algorithm: { const: "sha-256" },
-                        value: { type: "string" },
-                      },
-                      required: ["algorithm", "value"],
-                    },
-                  },
-                  required: ["id", "mimeType", "size"],
-                },
-                alt: {
-                  type: "string",
-                  maxLength: 400,
-                  description: "Short accessible alt text for the image",
-                },
-              },
-              required: ["file"],
-            },
-          };
-        });
-        return {
-          ...result,
-          tools,
-          ...(fileUpload.privateToolList ? { cacheScope: "private" as const } : {}),
-        };
-      });
-
       // Handles `upload_image` outside `McpServer` so `upload_required` and `-32021`/`-32602` pass through untouched.
       ctx.use("tools/call", async (request, context, next) => {
         const params = request.params as { name?: string; arguments?: Record<string, unknown> } | undefined;
@@ -642,12 +864,7 @@ function createFilesExtension(fileUpload: NonNullable<MediaHost["fileUpload"]>):
         try {
           const rawArgs = (params.arguments ?? {}) as Record<string, unknown>;
           const rawFile = rawArgs.file as Record<string, unknown> | undefined;
-          const parsed = z
-            .object({
-              file: UploadFileRuntimeSchema,
-              alt: z.string().trim().max(400).optional(),
-            })
-            .safeParse(rawArgs);
+          const parsed = UploadImageRuntimeSchema.safeParse(rawArgs);
           if (!parsed.success) {
             return fail(
               `Invalid arguments for upload_image: ${parsed.error.issues.map((i) => i.message).join("; ")}.`,
@@ -748,6 +965,41 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     },
   );
 
+  const hasMedia = mediaHost !== undefined;
+  const hasUploadLink = Boolean(mediaHost?.createUploadLink);
+  const fileUpload = mediaHost?.fileUpload;
+  const hasFileUpload = fileUpload !== undefined;
+  const fileUploadVisible = hasFileUpload ? fileUpload.visible !== false : false;
+  const fileUploadPrivate = hasFileUpload ? Boolean(fileUpload.privateToolList) : false;
+  const fileUploadMaxSizeBytes = hasFileUpload ? fileUpload.maxSizeBytes : 0;
+  const toolsListKey = `${Number(hasMedia)}:${Number(hasUploadLink)}:${Number(hasFileUpload)}:${Number(fileUploadVisible)}:${Number(fileUploadPrivate)}:${fileUploadMaxSizeBytes}`;
+
+  server.server.use("tools/list", async (request, context, next) => {
+    const cached = toolsListCache.get(toolsListKey);
+    if (cached) return cached;
+    const result = (await next(request, context)) as { tools?: Record<string, unknown>[] } & Record<string, unknown>;
+    if (!Array.isArray(result.tools)) return result;
+    const tools = result.tools.map((tool) => {
+      if (tool.name === "upload_image" && fileUpload) {
+        return { ...tool, inputSchema: uploadImageInputSchema(fileUpload.maxSizeBytes) };
+      }
+      if (!tool.inputSchema || typeof tool.inputSchema !== "object") return tool;
+      const stripped = stripSchemaUri(tool.inputSchema) as Record<string, unknown>;
+      return { ...tool, inputSchema: factorMediaDef(stripped) };
+    });
+    const slimmed: Record<string, unknown> = {
+      ...result,
+      tools,
+      ...(fileUploadPrivate ? { cacheScope: "private" as const } : {}),
+    };
+    if (toolsListCache.size >= MAX_TOOLS_LIST_CACHE) {
+      const oldest = toolsListCache.keys().next().value;
+      if (oldest !== undefined) toolsListCache.delete(oldest);
+    }
+    toolsListCache.set(toolsListKey, slimmed);
+    return slimmed;
+  });
+
   server.registerPrompt(
     "extract_ideas",
     { title: "Extract ideas from the conversation", description: "Guide to turn the conversation into ideas to review" },
@@ -768,22 +1020,14 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     {
       title: "Learning context",
       description: "Before explaining a concept, use goal teach with its topic and related terms to adapt to prior knowledge across notebooks automatically. Skip during reviews. Read-only study guidance, recent failures, settled ideas and notebook health signals. Supports optional exercises connecting distant topics, learning a new concept by analogy or exploring tensions and trade-offs. Includes statements and, for exercises, rubrics that can reveal answers. No reviews or schedule changes.",
-      inputSchema: {
-        goal: z.enum(goals).default("study"),
-        topic: z.string().trim().min(1).max(160).optional().describe("Required for teach only. Short concept name, not a question or conversation."),
-        terms: z.array(z.string().trim().min(1).max(100)).max(8).optional().describe("For teach only. Relevant prerequisites, analogies, synonyms or translations, most useful first."),
-        notebookId: Id.optional().describe("Scope to a single notebook. Omitted includes all notebooks."),
-        focusId: Id.optional().describe("One active idea for an exercise. For connect or tension it must be settled. For analogy it can be new."),
-        offset: z.number().int().min(0).max(1_000_000).default(0).describe("Candidates to skip per group for more variety."),
-        limit: z.number().int().min(2).max(20).default(8).describe("Maximum candidates per group."),
-      },
+      inputSchema: GetLearningContextSchema,
       annotations: { title: "Learning context", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
     async ({ goal, notebookId, focusId, topic, terms, limit, offset }) => {
       if (goal === "teach") {
         if (!topic || focusId || offset) return fail("Use teach with topic and optional terms, without focusId or offset.");
         const result = await teachingContext(store, now(), topic, terms ?? [], Math.min(limit, 5), notebookId);
-        return { ...json(result), structuredContent: result };
+        return json(result);
       }
       if (topic || terms) return fail("topic and terms are only available for teach.");
       const [notebooks, ideas, reviews] = await Promise.all([
@@ -807,17 +1051,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     {
       title: "Create notebook",
       description: "Creates a notebook, the container for a person's ideas, which can cover several topics. `language` is the language its ideas are written in, and its title and description are written in that language.",
-      inputSchema: {
-        title: Notebook.shape.title,
-        description: z.string().optional(),
-        language: z
-          .string()
-          .trim()
-          .min(1)
-          .describe(
-            'BCP 47 code of the language the person is learning in (the language of the conversation, not of these instructions), for example "en", "es", "pt-BR", "fr" or "de". The ideas in the notebook are written in it',
-          ),
-      },
+      inputSchema: CreateNotebookSchema,
       annotations: {
         title: "Create notebook",
         readOnlyHint: false,
@@ -845,7 +1079,6 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       title: "List notebooks",
       description:
         "Lists the notebooks with their optional description (`description`), the language their ideas are written in (`language`), how many active ideas they have, how many are due today and how many are waiting in the inbox.",
-      inputSchema: {},
       annotations: {
         title: "List notebooks",
         readOnlyHint: true,
@@ -898,14 +1131,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     {
       title: "List ideas",
       description: "Lists saved ideas without their questions, filtered by notebook, topic, status or text query, with optional pagination. Useful to find duplicates and ideas to link.",
-      inputSchema: {
-        notebookId: Id.optional(),
-        topic: Topic.optional(),
-        status: IdeaStatus.optional(),
-        query: z.string().trim().min(1).max(200).optional().describe("Case-insensitive text filter on title, topics, rubric or cards"),
-        limit: z.number().int().min(1).max(500).optional().describe("Maximum ideas to return (1 to 500)"),
-        offset: z.number().int().min(0).optional().describe("Ideas to skip for pagination"),
-      },
+      inputSchema: ListIdeasSchema,
       annotations: {
         title: "List ideas",
         readOnlyHint: true,
@@ -948,7 +1174,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     {
       title: "View full ideas",
       description: "Returns full ideas by id: rubric, cards with their id and answer, links, status and version (`updatedAt`, or `null` if it has not been edited yet). It includes the answers, so it is for checking and correcting ideas, not for reviewing them.",
-      inputSchema: { ideaIds: z.array(Id).min(1).max(50) },
+      inputSchema: GetIdeasSchema,
       annotations: {
         title: "View full ideas",
         readOnlyHint: true,
@@ -987,47 +1213,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       title: "Add ideas",
       description: `Saves proposed ideas, each with its cards, in the inbox of a notebook, for a proposal the person has seen and agreed to. They become active only when accepted, and their first review is from the next day on. It checks the proposal: if it returns warnings, it has saved nothing. ` +
         "An idea is one statement; its cards ask about it in different forms, and each card's question makes sense on its own and has a single correct answer.",
-      inputSchema: {
-        notebookId: Id,
-        provider: SourceProvider.default("manual").describe("AI the ideas are created from"),
-        conversationTitle: z
-          .string()
-          .trim()
-          .max(200)
-          .optional()
-          .describe("Short title of the conversation (2 to 6 words, in the person's language); the inbox groups ideas by it"),
-        ideas: z
-          .array(
-            z.object({
-              title: z
-                .string()
-                .min(1)
-                .describe('Concise complete statement of the transferable principle ("X happens because Y"), not a label ("Types of X")'),
-              rubric: z
-                .array(z.string().min(1))
-                .min(1)
-                .max(MAX_RUBRIC_POINTS)
-                .describe("1 to 3 non-obvious criteria that separate real understanding from a vague answer; more means it is several ideas"),
-              topics: z.array(Topic).max(MAX_TOPICS).default([]).describe("1 to 3 topics, used to interleave reviews"),
-              links: z
-                .array(Link)
-                .max(20)
-                .default([])
-                .describe('Optional links to existing ideas (from list_ideas): "prerequisite" (must be known first), "contrast" (easily confused), or "related"'),
-              excerpt: z.string().max(4000).optional().describe("The sentence of the conversation the idea comes from, as it was written"),
-              cards: z
-                .array(CardInput)
-                .min(1)
-                .max(MAX_CARDS_PER_IDEA)
-                .describe(
-                  'Ways of asking about the idea, starting with "recall" (multiple cards of the same form are allowed). Each question stands alone without the conversation, tests mechanism or use rather than trivial definitions or binary choices, and does not give away the answer',
-                ),
-            }),
-          )
-          .min(1)
-          .max(100),
-        warningsReviewed: WarningsReviewed,
-      },
+      inputSchema: AddIdeasSchema,
       annotations: {
         title: "Add ideas",
         readOnlyHint: false,
@@ -1122,12 +1308,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     {
       title: "View inbox",
       description: "Lists the proposed ideas waiting in the inbox, in order of arrival, with their rubric, cards and version (`updatedAt`, or `null` if it has not been edited yet). Supports optional text filtering and pagination.",
-      inputSchema: {
-        notebookId: Id.optional(),
-        query: z.string().trim().min(1).max(200).optional().describe("Case-insensitive text filter on title, topics, rubric or cards"),
-        limit: z.number().int().min(1).max(500).optional().describe("Maximum ideas to return (1 to 500)"),
-        offset: z.number().int().min(0).optional().describe("Ideas to skip for pagination"),
-      },
+      inputSchema: ListInboxSchema,
       annotations: {
         title: "View inbox",
         readOnlyHint: true,
@@ -1172,12 +1353,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     {
       title: "Accept ideas from the inbox",
       description: "Accepts inbox ideas the person approved, so that they become active and enter future review sessions. With `expectedUpdatedAt` (a map from each id in `ideaIds` to the `updatedAt` listed in the inbox, or `null`), an idea that changed in another session since then is not accepted and comes back in `stale`.",
-      inputSchema: {
-        ideaIds: z.array(Id).min(1).max(100),
-        expectedUpdatedAt: ExpectedUpdatedAtMap.optional().describe(
-          "Optional map `id -> updatedAt | null` with the version seen in list_inbox (if passed, it must cover every id in ideaIds)",
-        ),
-      },
+      inputSchema: AcceptIdeasSchema,
       annotations: {
         title: "Accept ideas from the inbox",
         readOnlyHint: false,
@@ -1205,15 +1381,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     {
       title: "Archive ideas",
       description: "Archives ideas the person asked to archive or confirmed, from the inbox or active, so that they stay out of review sessions. Ideas that already had reviews keep their history. With `expectedUpdatedAt` (the `updatedAt` seen, or `null`) and `expectedStatus: \"inbox\"`, an idea whose content changed or that already left the inbox in another session is not archived and comes back in `stale`.",
-      inputSchema: {
-        ideaIds: z.array(Id).min(1).max(100),
-        expectedUpdatedAt: ExpectedUpdatedAtMap.optional().describe(
-          "Optional map `id -> updatedAt | null` with the version seen (if passed, it must cover every id in ideaIds)",
-        ),
-        expectedStatus: ArchivedFrom.optional().describe(
-          'Status expected before archiving ("inbox" or "active"); an idea that already has another status comes back in `stale` without being archived',
-        ),
-      },
+      inputSchema: ArchiveIdeasSchema,
       annotations: {
         title: "Archive ideas",
         readOnlyHint: false,
@@ -1241,7 +1409,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     {
       title: "Restore archived ideas",
       description: "Restores archived ideas the person asked to restore or confirmed, returning each one to the status it was archived from (`active` if it had been accepted, `inbox` if it was archived from the inbox). Returns `restored` and `status`, which says where each idea went back to.",
-      inputSchema: { ideaIds: z.array(Id).min(1).max(100) },
+      inputSchema: RestoreIdeasSchema,
       annotations: {
         title: "Restore archived ideas",
         readOnlyHint: false,
@@ -1271,7 +1439,6 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       title: "View settings",
       description:
         "Returns the person's current settings: IANA time zone (`timeZone`, needed for the streak and for the first review on the next day) light session size (`sessionSize`) and the read-only personalizedExplanations preference.",
-      inputSchema: {},
       annotations: {
         title: "View settings",
         readOnlyHint: true,
@@ -1289,10 +1456,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       title: "Change settings",
       description:
         'Updates the person\'s settings: IANA time zone (`timeZone`, for example "Europe/Madrid", or `null` to remove it) and/or light session size (`sessionSize`, an integer between 1 and 100).',
-      inputSchema: {
-        timeZone: TimeZoneInput.nullable().optional().describe('IANA time zone (e.g. "Europe/Madrid") or null'),
-        sessionSize: z.number().int().min(1).max(100).optional().describe("Ideas per light session (1 to 100)"),
-      },
+      inputSchema: UpdateSettingsSchema,
       annotations: {
         title: "Change settings",
         readOnlyHint: false,
@@ -1316,11 +1480,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       title: "Add cards to an idea",
       description: `Adds cards, new ways of asking about an existing idea (at most ${MAX_CARDS_PER_IDEA} cards per idea in total). Its progress does not change: what is scheduled is the idea. ` +
         '"recall" and "apply" cards carry their `answer`. `media` is shown with the question and `answerMedia` only after the person answers. It checks the cards for quality issues and media spoilers: if it returns warnings, nothing is saved.',
-      inputSchema: {
-        ideaId: Id,
-        cards: z.array(CardInput).min(1).max(MAX_CARDS_PER_IDEA),
-        warningsReviewed: WarningsReviewed,
-      },
+      inputSchema: AddCardsSchema,
       annotations: {
         title: "Add cards to an idea",
         readOnlyHint: false,
@@ -1365,19 +1525,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     {
       title: "Correct an idea",
       description: "Corrects an existing idea, for a change the person approved: its title, rubric, topics or cards. Whatever is not passed stays as it is, and the idea keeps its progress and its links. `expectedUpdatedAt` is the version that was read: if the idea changed since then, nothing is saved. `cards` replaces the whole list: a card with only its `id` stays as it is; one with its `id` and text is kept with that text, which replaces it entirely (including its `answer`); cards without an `id` are created and missing ones are retired. It checks the result the same way new ideas are checked: if it returns warnings, it has saved nothing.",
-      inputSchema: {
-        ideaId: Id,
-        title: z.string().min(1).optional(),
-        rubric: z.array(z.string().min(1)).min(1).max(MAX_RUBRIC_POINTS).optional(),
-        topics: z.array(Topic).max(MAX_TOPICS).optional(),
-        cards: z.array(CardEditInput).min(1).max(MAX_CARDS_PER_IDEA).optional(),
-        expectedUpdatedAt: Timestamp.nullable()
-          .optional()
-          .describe(
-            "Version of the idea seen in get_ideas (`updatedAt`, or null if it had none): if the idea changed afterwards, nothing is saved. Required when changing the cards",
-          ),
-        warningsReviewed: WarningsReviewed,
-      },
+      inputSchema: UpdateIdeaSchema,
       annotations: {
         title: "Correct an idea",
         readOnlyHint: false,
@@ -1513,18 +1661,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         '(it cannot go both ways). "contrast": the two are easily confused with each other. "related": they have to do with ' +
         "each other, without being either of the above. Contrast and related work both ways, and a pair has only one of the " +
         "two: if it is already contrast, related adds nothing, and marking it as contrast replaces related.",
-      inputSchema: {
-        links: z
-          .array(
-            z.object({
-              from: Id.describe("Id of the idea that has the link. In a prerequisite, the one that NEEDS the other"),
-              to: Id.describe("Id of the linked idea. In a prerequisite, the one to know FIRST"),
-              type: LinkType,
-            }),
-          )
-          .min(1)
-          .max(100),
-      },
+      inputSchema: LinkIdeasSchema,
       annotations: {
         title: "Link ideas",
         readOnlyHint: false,
@@ -1574,18 +1711,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     {
       title: "Remove links between ideas",
       description: "Removes links between ideas that the person asked to remove or confirmed, identified by the `from`, `to` and `type` they were created with. \"contrast\" and \"related\" links are removed from both ideas.",
-      inputSchema: {
-        links: z
-          .array(
-            z.object({
-              from: Id.describe("Id of the idea that has the link. In a prerequisite, the one that NEEDS the other"),
-              to: Id.describe("Id of the linked idea"),
-              type: LinkType,
-            }),
-          )
-          .min(1)
-          .max(100),
-      },
+      inputSchema: UnlinkIdeasSchema,
       annotations: {
         title: "Remove links between ideas",
         readOnlyHint: false,
@@ -1628,11 +1754,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     {
       title: "Review session",
       description: 'Starts a review session: returns active due ideas ordered by recall probability and interleaved by topic, each with one card, plus the session `queue`. `card.media` goes with the question; `card.answer` and `card.answerMedia` reveal the answer. `light` pace is short (mental answer; optional `bridge` card outside `items`/`queue` for a settled idea due after the account\'s last review, recorded once with `bridge: true`, `pace: "deep"` and no `queue`). `deep` pace varies forms (written answer, default 50, max 100). When empty, `empty` reports `scheduled`, `nextDue` and `inbox`.',
-      inputSchema: {
-        notebookId: Id.optional(),
-        limit: z.number().int().min(1).max(100).optional(),
-        pace: Pace.default("light"),
-      },
+      inputSchema: GetReviewSessionSchema,
       annotations: {
         title: "Review session",
         readOnlyHint: true,
@@ -1672,7 +1794,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         lastReviewedAt: Number.isFinite(latestMs) ? new Date(latestMs) : null,
       });
       const items = planned.items.map(({ entry, card }) =>
-        formatSessionItem(entry as StoredIdea, card, pace, failuresByIdea.get(entry.idea.id) ?? 0),
+        formatSessionItem(entry as StoredIdea, card, pace, failuresByIdea.get(entry.idea.id) ?? 0, false),
       );
       const bridge = planned.bridge
         ? formatSessionItem(
@@ -1680,13 +1802,14 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
             planned.bridge.card,
             "deep",
             failuresByIdea.get(planned.bridge.entry.idea.id) ?? 0,
+            true,
           )
         : undefined;
       return json({
         pace,
         items,
         ...(bridge ? { bridge } : {}),
-        queue: createQueue(planned.items.map((s) => s.entry.idea.id)),
+        queue: wireQueue(createQueue(planned.items.map((s) => s.entry.idea.id))),
         ...(items.length === 0 ? { empty: whyEmpty(ideas) } : {}),
       });
     },
@@ -1697,20 +1820,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     {
       title: "Record review",
       description: 'Records the person\'s grade for an active idea and reschedules it with FSRS (inbox, archived or deleted ideas are rejected). Optional unique `reviewId` (UUID, never a counter) makes identical retries idempotent (`duplicate: true`); reusing it for another review fails. With `queue`, reconciles active ideas (`removedFromQueue`), verifies `ideaId` is at the head and returns the updated queue and `nextIdeaId`. `bridge: true` uses `pace: "deep"` (or omitted) and no `queue`, ending the session (`sessionFinished: true`). Returns `feedback` (`repeatInSession`, `askWhy`).',
-      inputSchema: {
-        reviewId: Id.optional().describe("Id unique to each review (for example a UUID, never a counter such as r1/r2) for idempotent retries"),
-        ideaId: Id,
-        cardId: Id.optional().describe("Card used to ask the question; leave it out if you created the question yourself"),
-        form: Form.optional().describe("Form the question was asked in; required if no saved card was used"),
-        pace: Pace.optional().describe("Pace of the session the question was asked in"),
-        grade: Grade.describe("The person's own grade. again: did not know it; hard: with effort; good: well; easy: without thinking"),
-        confidence: z.number().min(0).max(1).optional().describe("Confidence stated before seeing the answer, from 0 to 1"),
-        queue: QueueInput.optional().describe("Session queue returned by get_review_session or by the previous review"),
-        bridge: z
-          .boolean()
-          .optional()
-          .describe("Marks this review as the answer to the bridge card of a light session (a single review; it ends the session, also with again)"),
-      },
+      inputSchema: RecordReviewSchema,
       annotations: {
         title: "Record review",
         readOnlyHint: false,
@@ -1721,18 +1831,19 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     },
     async ({ reviewId, ideaId, cardId, form, pace, grade, confidence, queue, bridge }) => {
       const isBridge = bridge === true;
+      const normalizedQueue: ReviewQueue | undefined = queue ? { ...queue, completed: [] } : undefined;
       if (isBridge && pace === "light") {
         return fail(
           'The bridge card always uses the deep pace: pass `pace: "deep"` or leave `pace` out (not `pace: "light"`).',
         );
       }
-      if (isBridge && queue !== undefined && !isFinished(queue)) {
+      if (isBridge && normalizedQueue !== undefined && !isFinished(normalizedQueue)) {
         return fail(
           "The bridge card goes at the end of the session and outside the queue: leave `queue` out or finish the pending ideas first.",
         );
       }
 
-      let activeQueue: ReviewQueue | undefined = isBridge ? undefined : queue;
+      let activeQueue: ReviewQueue | undefined = isBridge ? undefined : normalizedQueue;
       let removedFromQueue: RemovedQueueIdea[] = [];
       let statusById: Map<string, IdeaStatus | "deleted"> | undefined;
       let isRetryOfRemoved = false;
@@ -1767,7 +1878,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
               ideaId,
               recorded: false,
               removedFromQueue,
-              queue: activeQueue,
+              queue: wireQueue(activeQueue),
               nextIdeaId: currentIdeaId(activeQueue) ?? null,
               sessionFinished: isFinished(activeQueue),
             });
@@ -1812,7 +1923,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
               ideaId,
               recorded: false,
               removedFromQueue: [...removedFromQueue, ...lateReconcile.removed],
-              queue: lateReconcile.queue,
+              queue: wireQueue(lateReconcile.queue),
               nextIdeaId: currentIdeaId(lateReconcile.queue) ?? null,
               sessionFinished: isFinished(lateReconcile.queue),
             });
@@ -1845,8 +1956,8 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       if (isBridge) {
         feedback = { ...feedback, repeatInSession: false };
       } else if (activeQueue !== undefined) {
-        if (isRetryOfRemoved && queue !== undefined && currentIdeaId(queue) === ideaId) {
-          const answered = answerCurrent(queue, ideaId, effectiveGrade, { gap: REPEAT_GAP }, outcome.failures);
+        if (isRetryOfRemoved && normalizedQueue !== undefined && currentIdeaId(normalizedQueue) === ideaId) {
+          const answered = answerCurrent(normalizedQueue, ideaId, effectiveGrade, { gap: REPEAT_GAP }, outcome.failures);
           nextQueue = reconcileQueue(answered.queue, (id) => statusById?.get(id) ?? "active").queue;
           feedback = answered.feedback;
         } else {
@@ -1868,13 +1979,13 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         ...(removedFromQueue.length > 0 ? { removedFromQueue } : {}),
         ...(isBridge
           ? {
-              ...(queue ? { queue } : {}),
+              ...(normalizedQueue ? { queue: wireQueue(normalizedQueue) } : {}),
               nextIdeaId: null,
               sessionFinished: true,
             }
           : nextQueue
             ? {
-                queue: nextQueue,
+                queue: wireQueue(nextQueue),
                 nextIdeaId: currentIdeaId(nextQueue) ?? null,
                 sessionFinished: isFinished(nextQueue),
               }
@@ -1888,7 +1999,6 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     {
       title: "Stats",
       description: "Summary of progress, streak (if there is a time zone in the settings), retention and calibration. Progress counts the first review per active idea, form and local day over 30 days. Optional practice suggestions exclude ideas due today or overdue.",
-      inputSchema: {},
       annotations: {
         title: "Stats",
         readOnlyHint: true,
@@ -1928,10 +2038,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       {
         title: "Save SVG diagram",
         description: "Validates, sanitizes and hosts an SVG diagram (up to 32 KiB) and returns a permanent HTTPS URL for `media` or `answerMedia` on a card. The SVG needs a numeric `viewBox`. Cards are shown on a dark background, so a transparent background and clean strokes in #8FD1C7, #FFB38A, #F3EBDD or #FFE08A stay legible. Scripts, event handlers, styles and external links are rejected.",
-        inputSchema: {
-          svg: z.string().min(1).describe('Complete SVG markup starting with <svg viewBox="...">'),
-          alt: z.string().trim().max(400).optional().describe("Short accessible description of the diagram"),
-        },
+        inputSchema: SaveDiagramSchema,
         annotations: {
           title: "Save SVG diagram",
           readOnlyHint: false,
@@ -1964,10 +2071,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         {
           title: "Create image upload link",
           description: "Creates a short-lived, single-use page where the person can paste or drop an image from the chat or their device (a photo, or an image generated or attached in the chat). Returns `uploadUrl`, the page for the person, and `mediaUrl`, the permanent URL the image has for `media` or `answerMedia` once it is uploaded.",
-          inputSchema: {
-            alt: z.string().trim().max(400).optional().describe("Intended accessible alt text for the image"),
-            side: z.enum(["prompt", "answer"]).optional().describe('Which side of the card the image is for ("prompt" or "answer")'),
-          },
+          inputSchema: CreateImageUploadLinkSchema,
           annotations: {
             title: "Create image upload link",
             readOnlyHint: false,

@@ -259,12 +259,57 @@ export function compareCodePoints(a: string, b: string): number {
   return a.length - b.length;
 }
 
+const isDigit = (c: number): boolean => c >= 48 && c <= 57;
+
+function isCanonicalUtcTimestamp(s: string): boolean {
+  if (
+    s.length !== 24 ||
+    s.charCodeAt(4) !== 45 ||
+    s.charCodeAt(7) !== 45 ||
+    s.charCodeAt(10) !== 84 ||
+    s.charCodeAt(13) !== 58 ||
+    s.charCodeAt(16) !== 58 ||
+    s.charCodeAt(19) !== 46 ||
+    s.charCodeAt(23) !== 90
+  ) {
+    return false;
+  }
+  const y0 = s.charCodeAt(0);
+  const y1 = s.charCodeAt(1);
+  const y2 = s.charCodeAt(2);
+  const y3 = s.charCodeAt(3);
+  return (
+    isDigit(y0) &&
+    isDigit(y1) &&
+    isDigit(y2) &&
+    isDigit(y3) &&
+    (y0 | y1 | y2 | y3) !== 48 &&
+    isDigit(s.charCodeAt(5)) &&
+    isDigit(s.charCodeAt(6)) &&
+    isDigit(s.charCodeAt(8)) &&
+    isDigit(s.charCodeAt(9)) &&
+    isDigit(s.charCodeAt(11)) &&
+    isDigit(s.charCodeAt(12)) &&
+    isDigit(s.charCodeAt(14)) &&
+    isDigit(s.charCodeAt(15)) &&
+    isDigit(s.charCodeAt(17)) &&
+    isDigit(s.charCodeAt(18)) &&
+    isDigit(s.charCodeAt(20)) &&
+    isDigit(s.charCodeAt(21)) &&
+    isDigit(s.charCodeAt(22))
+  );
+}
+
 /** Orden canónico de repasos en todos los almacenes y en la reproducción del historial: `(reviewedAt, id)` por puntos de código. */
 export function compareReviews(
   a: Pick<Review, "id" | "reviewedAt">,
   b: Pick<Review, "id" | "reviewedAt">,
 ): number {
-  return new Date(a.reviewedAt).getTime() - new Date(b.reviewedAt).getTime() || compareCodePoints(a.id, b.id);
+  if (a.reviewedAt === b.reviewedAt) return compareCodePoints(a.id, b.id);
+  if (isCanonicalUtcTimestamp(a.reviewedAt) && isCanonicalUtcTimestamp(b.reviewedAt)) {
+    return a.reviewedAt < b.reviewedAt ? -1 : 1;
+  }
+  return Date.parse(a.reviewedAt) - Date.parse(b.reviewedAt) || compareCodePoints(a.id, b.id);
 }
 
 /** Una respuesta de la persona sobre una idea en un momento dado. */
