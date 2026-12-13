@@ -76,18 +76,21 @@ const mcpRequestCtx = new AsyncLocalStorage<{ store: Store; options: MnemiaServe
 
 // Serves both MCP 2026-07-28 (stateless) and legacy 2025-11-25 / 2025-06-18 clients
 // with one long-lived handler; AsyncLocalStorage binds each request's store and options.
-const sharedHandler = createMcpHandler(
-  () => {
-    const ctx = mcpRequestCtx.getStore();
-    if (!ctx) throw new Error("Missing MCP request context");
-    return createMnemiaServer(ctx.store, ctx.options);
-  },
-  {
-    responseMode: "json",
-    maxRequestBodySize: MAX_MCP_BODY_BYTES,
-    logger: quietLogger,
-  },
-);
+const newHandler = () =>
+  createMcpHandler(
+    () => {
+      const ctx = mcpRequestCtx.getStore();
+      if (!ctx) throw new Error("Missing MCP request context");
+      return createMnemiaServer(ctx.store, ctx.options);
+    },
+    {
+      responseMode: "json",
+      maxRequestBodySize: MAX_MCP_BODY_BYTES,
+      logger: quietLogger,
+    },
+  );
+
+const sharedHandler = newHandler();
 
 /**
  * Atiende una petición MCP (Streamable HTTP) sin sesiones: cada POST crea un
@@ -116,10 +119,22 @@ export async function handleMcpRequest(
       // Defer malformed JSON handling to the SDK so error codes and formatting stay identical.
     }
   }
-  return mcpRequestCtx.run({ store, options }, () => {
-    if (hasParsedBody) return sharedHandler.fetch(request, { parsedBody });
-    const checked = new Request(request.url, { method: "POST", headers: request.headers, body: text });
-    return sharedHandler.fetch(checked);
+  return mcpRequestCtx.run({ store, options }, async () => {
+    if (!hasParsedBody) {
+      const checked = new Request(request.url, { method: "POST", headers: request.headers, body: text });
+      return sharedHandler.fetch(checked);
+    }
+    // Nunca se envían avisos: un flujo de `subscriptions/listen` se cierra al abrirlo, con un manejador
+    // propio, para que no ocupe conexiones del compartido.
+    if ((parsedBody as { method?: unknown } | null)?.method !== "subscriptions/listen") {
+      return sharedHandler.fetch(request, { parsedBody });
+    }
+    const handler = newHandler();
+    try {
+      return await handler.fetch(request, { parsedBody });
+    } finally {
+      await handler.close();
+    }
   });
 }
 
