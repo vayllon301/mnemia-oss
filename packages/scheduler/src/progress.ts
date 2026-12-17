@@ -24,7 +24,10 @@ export function learningProgress(
   const minMs = nowMs - 32 * 86_400_000;
   type DatedReview = { review: Review; time: number; day: number };
   const first = new Map<string, Map<Form, Map<number, DatedReview>>>();
-  const active = new Map(ideas.filter(i => !i.status || i.status === "active").map(i => [i.idea.id, i.state]));
+  const active = new Map<string, ScheduledIdea["state"]>();
+  for (const i of ideas) {
+    if (!i.status || i.status === "active") active.set(i.idea.id, i.state);
+  }
   const before = (a: DatedReview, b: DatedReview) =>
     a.time < b.time || (a.time === b.time && a.review.id < b.review.id);
   for (const r of reviews) {
@@ -74,14 +77,16 @@ export function learningProgress(
   // Hipótesis de producto: ofrecer una sola práctica tras fallos en dos
   // días distintos, uno reciente. Reservar el día de vencimiento para el
   // repaso y excluir pasos cortos incluso cuando crucen la medianoche.
-  const tomorrow = startOfNextCalendarDay(now, timeZone).getTime();
   let candidate: DatedReview | undefined;
-  for (const [id, days] of missedDays) {
-    const last = latestMiss.get(id)!;
-    const state = active.get(id)!;
-    if (days.size < 2 || last.day < today - 6) continue;
-    if (state.phase !== "review" || !(Date.parse(state.due) >= tomorrow)) continue;
-    if (!candidate || before(candidate, last)) candidate = last;
+  if (missedDays.size > 0) {
+    const tomorrow = startOfNextCalendarDay(now, timeZone).getTime();
+    for (const [id, days] of missedDays) {
+      const last = latestMiss.get(id)!;
+      const state = active.get(id)!;
+      if (days.size < 2 || last.day < today - 6) continue;
+      if (state.phase !== "review" || !(Date.parse(state.due) >= tomorrow)) continue;
+      if (!candidate || before(candidate, last)) candidate = last;
+    }
   }
   return { byForm: [...totals.values()].filter(row => row.attempts > 0), practiceIdeaId: candidate?.review.ideaId ?? null };
 }

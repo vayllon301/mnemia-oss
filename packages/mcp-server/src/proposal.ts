@@ -123,10 +123,8 @@ const STOPWORDS = new Set([
   "uma",
 ]);
 
-/** Checks whether text inside a question-side diagram or alt description gives away the card's answer. */
-export function svgRevealsAnswer(text: string, answer: string): boolean {
+function svgRevealsNormAnswer(text: string, normAns: string): boolean {
   const normText = normalizeForMatch(text);
-  const normAns = normalizeForMatch(answer);
   if (!normText || normAns.length < 2) return false;
   const words = new Set(normText.split(" "));
   // Short exact-word answers (e.g. "ATP", "CO2", "DNA") match as whole tokens.
@@ -137,6 +135,11 @@ export function svgRevealsAnswer(text: string, answer: string): boolean {
   const tokens = [...new Set(normAns.split(" ").filter((w) => w.length >= 3 && !STOPWORDS.has(w)))];
   if (tokens.length === 0 || tokens.length > 4) return false;
   return tokens.every((w) => words.has(w));
+}
+
+/** Checks whether text inside a question-side diagram or alt description gives away the card's answer. */
+export function svgRevealsAnswer(text: string, answer: string): boolean {
+  return svgRevealsNormAnswer(text, normalizeForMatch(answer));
 }
 
 /** Checks a list of cards for prompt-side media spoiler warnings (used by `add_ideas`, `add_cards`, and `update_idea`). */
@@ -288,19 +291,14 @@ const PORTUGUESE_CUE = /[ãõç]|(?<![\p{L}\p{N}])(?:é|em|onde|um|uma|qual|quai
 const CHOICE_CONNECTOR_WITH_O = /(?<![\p{L}\p{N}])(?:or|o|ou|oder)(?![\p{L}\p{N}])/giu;
 const CHOICE_CONNECTOR_NO_O = /(?<![\p{L}\p{N}])(?:or|ou|oder)(?![\p{L}\p{N}])/giu;
 
-/**
- * Checks whether a card is a trivial binary choice ("A or B?") whose short answer just repeats one
- * of the two options from the prompt without explaining why.
- */
-export function isBinaryChoicePrompt(prompt: string, answer: string): boolean {
-  const normAns = normalizeForMatch(answer);
+function isBinaryChoiceNorm(prompt: string, promptNfc: string, normAns: string): boolean {
   if (normAns.length < 2 || STOPWORDS.has(normAns)) return false;
   const ansWords = normAns.split(" ");
   if (ansWords.length > 4) return false;
   const stripped = normAns.replace(LEADING_ARTICLE, "");
   const ansForms = stripped !== normAns && stripped.length >= 2 && !STOPWORDS.has(stripped) ? [normAns, stripped] : [normAns];
 
-  const connector = PORTUGUESE_CUE.test(prompt.normalize("NFC")) ? CHOICE_CONNECTOR_NO_O : CHOICE_CONNECTOR_WITH_O;
+  const connector = PORTUGUESE_CUE.test(promptNfc) ? CHOICE_CONNECTOR_NO_O : CHOICE_CONNECTOR_WITH_O;
   for (const clause of prompt.split(/[:;,.!?\n—–]+/)) {
     connector.lastIndex = 0;
     let match: RegExpExecArray | null;
@@ -319,12 +317,27 @@ export function isBinaryChoicePrompt(prompt: string, answer: string): boolean {
   return false;
 }
 
+/**
+ * Checks whether a card is a trivial binary choice ("A or B?") whose short answer just repeats one
+ * of the two options from the prompt without explaining why.
+ */
+export function isBinaryChoicePrompt(prompt: string, answer: string): boolean {
+  return isBinaryChoiceNorm(prompt, prompt.normalize("NFC"), normalizeForMatch(answer));
+}
+
+function asksForListNfc(promptNfc: string): boolean {
+  const text = promptNfc.replace(/\s+/g, " ");
+  return ASKS_FOR_LIST.some((pattern) => pattern.test(text));
+}
+
 /** Checks a list of cards for quality and media-spoiler warnings (used by `add_ideas`, `add_cards`, and `update_idea`). */
 export function cardWarnings(where: string, cards: readonly ProposedCard[], opts: ProposalWarningOptions = {}): string[] {
   const warnings: string[] = [];
+  const normAnswers: (string | undefined)[] = new Array(cards.length);
   cards.forEach((card, cardIndex) => {
     const card_ = `${where}, card ${cardIndex + 1}`;
-    if (asksForList(card.prompt)) {
+    const promptNfc = card.prompt.normalize("NFC");
+    if (asksForListNfc(promptNfc)) {
       warnings.push(
         `${card_}: the question asks for a list ("${card.prompt}"). A list cannot be given a single grade: ` +
           "ask about one item, about the criterion that organizes them or about a concrete case.",
@@ -336,22 +349,69 @@ export function cardWarnings(where: string, cards: readonly ProposedCard[], opts
           `${card_}: the answer has ${card.answer.length} characters (recommended maximum: ${MAX_ANSWER_LENGTH}). ` +
             "If it does not fit in a couple of sentences, the question asks for more than one thing.",
         );
-      } else if (isYesNoAnswer(card.answer) && !card.prompt.includes("`")) {
-        warnings.push(
-          `${card_}: the answer ("${card.answer}") is a bare yes/no or true/false. ` +
-            "Rewrite the question so the person must recall the mechanism, reason or outcome instead of guessing a 50/50 choice. " +
-            "If the token itself is the exact fact being asked (for example a code return value or a translation), resubmit with `warningsReviewed: true`.",
-        );
-      } else if (isBinaryChoicePrompt(card.prompt, card.answer)) {
-        warnings.push(
-          `${card_}: the question gives away a binary choice ("${card.prompt}") whose answer just picks one option ("${card.answer}"). ` +
-            "Remove the choices from the prompt or ask for the mechanism or reason.",
-        );
+      } else {
+        const normAns = normalizeForMatch(card.answer);
+        normAnswers[cardIndex] = normAns;
+        if (YES_NO_ANSWERS.has(normAns) && !card.prompt.includes("`")) {
+          warnings.push(
+            `${card_}: the answer ("${card.answer}") is a bare yes/no or true/false. ` +
+              "Rewrite the question so the person must recall the mechanism, reason or outcome instead of guessing a 50/50 choice. " +
+              "If the token itself is the exact fact being asked (for example a code return value or a translation), resubmit with `warningsReviewed: true`.",
+          );
+        } else if (isBinaryChoiceNorm(card.prompt, promptNfc, normAns)) {
+          warnings.push(
+            `${card_}: the question gives away a binary choice ("${card.prompt}") whose answer just picks one option ("${card.answer}"). ` +
+              "Remove the choices from the prompt or ask for the mechanism or reason.",
+          );
+        }
       }
     }
   });
-  warnings.push(...mediaSpoilerWarnings(where, cards, opts.svgTextByUrl));
+  cards.forEach((card, cardIndex) => {
+    if (!card.media?.length || !card.answer) return;
+    const label = `${where}, card ${cardIndex + 1}`;
+    const normAns = normAnswers[cardIndex] ?? normalizeForMatch(card.answer);
+    for (const item of card.media) {
+      const svgText = opts.svgTextByUrl?.get(item.url);
+      if (svgText && svgRevealsNormAnswer(svgText, normAns)) {
+        warnings.push(
+          `${label}: the question diagram contains text that reveals the answer. ` +
+            'Remove those labels from the question diagram, or put it in "answerMedia" so it appears only after the answer is revealed.',
+        );
+        break;
+      }
+      if (item.alt && svgRevealsNormAnswer(item.alt, normAns)) {
+        warnings.push(
+          `${label}: the question image alt text ("${item.alt}") reveals the answer. ` +
+            'Describe the image without naming the answer, or move it to "answerMedia".',
+        );
+        break;
+      }
+    }
+  });
   return warnings;
+}
+
+/** Fast short-circuiting check equivalent to `proposalWarnings([idea]).length > 0`. */
+export function hasIdeaWarnings(idea: ProposedIdea): boolean {
+  if (idea.rubric.length > MAX_RUBRIC_POINTS) return true;
+  if (!idea.cards.some((c) => c.form === "recall")) return true;
+  for (const card of idea.cards) {
+    const promptNfc = card.prompt.normalize("NFC");
+    if (asksForListNfc(promptNfc)) return true;
+    if (card.answer !== undefined) {
+      if (card.answer.length > MAX_ANSWER_LENGTH) return true;
+      const normAns = normalizeForMatch(card.answer);
+      if (YES_NO_ANSWERS.has(normAns) && !card.prompt.includes("`")) return true;
+      if (isBinaryChoiceNorm(card.prompt, promptNfc, normAns)) return true;
+      if (card.media?.length) {
+        for (const item of card.media) {
+          if (item.alt && svgRevealsNormAnswer(item.alt, normAns)) return true;
+        }
+      }
+    }
+  }
+  return false;
 }
 
 export function proposalWarnings(ideas: readonly ProposedIdea[], opts: ProposalWarningOptions = {}): string[] {

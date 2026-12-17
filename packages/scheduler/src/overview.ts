@@ -140,15 +140,16 @@ export function hardestIdeas(
     if (set) set.add(day);
     else failed.set(r.ideaId, new Set([day]));
   }
-  return items
-    .filter((i) => !i.status || i.status === "active")
-    .map(({ idea }) => ({
-      ideaId: idea.id,
-      notebookId: idea.notebookId,
-      title: idea.title,
-      failedDays: failed.get(idea.id)?.size ?? 0,
-    }))
-    .filter((i) => i.failedDays >= minDays)
+  if (failed.size === 0) return [];
+  const out: HardIdea[] = [];
+  for (const { idea, status } of items) {
+    if (status && status !== "active") continue;
+    const failedDays = failed.get(idea.id)?.size ?? 0;
+    if (failedDays >= minDays) {
+      out.push({ ideaId: idea.id, notebookId: idea.notebookId, title: idea.title, failedDays });
+    }
+  }
+  return out
     .sort((a, b) => b.failedDays - a.failedDays || a.title.localeCompare(b.title))
     .slice(0, limit);
 }

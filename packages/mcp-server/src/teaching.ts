@@ -4,8 +4,13 @@ import type { Store, StoredIdea } from "./store.js";
 
 // Match whole words/phrases. The agent supplies domain vocabulary (including
 // foundations in the learner's language), not the conversation or a user profile.
-const words = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase()
-  .match(/[\p{L}\p{N}+#]+/gu)?.join(" ") ?? "";
+const words = (s: string) =>
+  s
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}+#]+/gu, " ")
+    .trim();
 
 const disabled = { goal: "teach", enabled: false, ideas: [],
   guide: "Explain normally. Do not use Mnemia history or other tools for automatic personalization." };
@@ -22,21 +27,33 @@ export async function teachingContext(
     let cached = normalized[index];
     if (cached === undefined) {
       const { idea } = active[index]!;
-      cached = " " + [idea.title, ...idea.topics, ...idea.rubric].map(words).join(" \0 ") + " ";
+      const joined = [idea.title, ...idea.topics, ...idea.rubric]
+        .join("\0")
+        .normalize("NFD")
+        .replace(/\p{M}/gu, "")
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}+#\0]+/gu, " ")
+        .replace(/\0/g, " \0 ");
+      cached = " " + joined + " ";
       normalized[index] = cached;
     }
     return cached;
   };
   const selected = new Map<string, StoredIdea>();
+  // Ideas whose own links were already followed. An idea pulled in only as a
+  // link can still match a later needle and add its own links.
+  const expanded = new Set<string>();
   // Prefer the exact topic, then its known prerequisites and contrasts, then
   // other terms in the order given. Never pad the result with unrelated ideas.
   for (const needle of needles) {
     if (selected.size >= limit) break;
     for (let index = 0; index < active.length; index += 1) {
       if (selected.size >= limit) break;
-      if (!textOf(index).includes(needle)) continue;
       const item = active[index]!;
+      if (expanded.has(item.idea.id)) continue;
+      if (!textOf(index).includes(needle)) continue;
       selected.set(item.idea.id, item);
+      expanded.add(item.idea.id);
       for (const link of item.idea.links) {
         if (selected.size >= limit) break;
         const other = byId.get(link.ideaId);

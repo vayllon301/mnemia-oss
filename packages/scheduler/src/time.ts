@@ -1,5 +1,6 @@
 const MS_PER_DAY = 86_400_000;
 const MAX_TZ_CACHE = 128;
+const MAX_DAY_WINDOWS = 4096;
 const UTC_ZONES = new Set(["UTC", "Etc/UTC", "GMT", "Etc/GMT"]);
 
 interface DayWindowCache {
@@ -14,8 +15,8 @@ const validTimeZones = new Map<string, boolean>();
 const dateTimeFormatCache = new Map<string, Intl.DateTimeFormat>();
 const dayWindowCache = new Map<string, DayWindowCache>();
 
-function setBounded<K, V>(cache: Map<K, V>, key: K, value: V): void {
-  if (cache.size >= MAX_TZ_CACHE) {
+function setBounded<K, V>(cache: Map<K, V>, key: K, value: V, max = MAX_TZ_CACHE): void {
+  if (cache.size >= max) {
     const oldest = cache.keys().next().value;
     if (oldest !== undefined) cache.delete(oldest);
   }
@@ -117,12 +118,35 @@ export function calendarDayMs(timeZone: string): (ms: number) => number {
     if (ms >= cache.lastStartMs && ms < cache.lastEndMs) return cache.lastDay;
     if (cache.windows.size > 0) {
       const estDay = Math.floor((ms + cache.lastOffsetMs) / MS_PER_DAY);
-      const startMs = cache.windows.get(estDay);
+      let startMs = cache.windows.get(estDay);
       if (startMs !== undefined && ms >= startMs && ms < startMs + MS_PER_DAY) {
         cache.lastStartMs = startMs;
         cache.lastEndMs = startMs + MS_PER_DAY;
         cache.lastDay = estDay;
         return estDay;
+      }
+      // Tras cruzar un cambio de hora (DST), `estDay` puede desviarse en ±1 cerca de medianoche.
+      if (startMs !== undefined) {
+        const adjDay = ms < startMs ? estDay - 1 : estDay + 1;
+        startMs = cache.windows.get(adjDay);
+        if (startMs !== undefined && ms >= startMs && ms < startMs + MS_PER_DAY) {
+          cache.lastStartMs = startMs;
+          cache.lastEndMs = startMs + MS_PER_DAY;
+          cache.lastDay = adjDay;
+          cache.lastOffsetMs = adjDay * MS_PER_DAY - startMs;
+          return adjDay;
+        }
+      } else {
+        for (const adjDay of [estDay - 1, estDay + 1]) {
+          startMs = cache.windows.get(adjDay);
+          if (startMs !== undefined && ms >= startMs && ms < startMs + MS_PER_DAY) {
+            cache.lastStartMs = startMs;
+            cache.lastEndMs = startMs + MS_PER_DAY;
+            cache.lastDay = adjDay;
+            cache.lastOffsetMs = adjDay * MS_PER_DAY - startMs;
+            return adjDay;
+          }
+        }
       }
     }
     const { day, secsOfDay } = localOfMs(format, ms);
@@ -131,7 +155,7 @@ export function calendarDayMs(timeZone: string): (ms: number) => number {
     if (startLocal.day === day && startLocal.secsOfDay === 0) {
       const endLocal = localOfMs(format, dayStartMs + 86_399_000);
       if (endLocal.day === day && endLocal.secsOfDay === 86_399) {
-        setBounded(cache.windows, day, dayStartMs);
+        setBounded(cache.windows, day, dayStartMs, MAX_DAY_WINDOWS);
         cache.lastStartMs = dayStartMs;
         cache.lastEndMs = dayStartMs + MS_PER_DAY;
         cache.lastDay = day;
@@ -167,23 +191,46 @@ export function formatCalendarDay(dayNumber: number): string {
 export function startOfNextCalendarDay(date: Date, timeZone: string): Date {
   if (!timeZone) throw new TypeError("Falta la zona horaria de la persona (timeZone).");
   if (!isValidTimeZone(timeZone)) throw new RangeError(`Zona horaria IANA no válida: ${timeZone}`);
+  const ms = date.getTime();
+  if (!Number.isFinite(ms)) throw new RangeError("Invalid time value");
+  if (UTC_ZONES.has(timeZone)) return new Date((Math.floor(ms / MS_PER_DAY) + 1) * MS_PER_DAY);
+  const cache = dayWindowCache.get(timeZone);
+  if (cache) {
+    let hitDay: number | undefined;
+    let hitStart: number | undefined;
+    if (ms >= cache.lastStartMs && ms < cache.lastEndMs) {
+      hitDay = cache.lastDay;
+      hitStart = cache.lastStartMs;
+    } else if (cache.windows.size > 0) {
+      const estDay = Math.floor((ms + cache.lastOffsetMs) / MS_PER_DAY);
+      const startMs = cache.windows.get(estDay);
+      if (startMs !== undefined && ms >= startMs && ms < startMs + MS_PER_DAY) {
+        hitDay = estDay;
+        hitStart = startMs;
+      }
+    }
+    if (hitDay !== undefined && hitStart !== undefined && cache.windows.get(hitDay + 1) === hitStart + MS_PER_DAY) {
+      return new Date(hitStart + MS_PER_DAY);
+    }
+  }
   const format = getDateTimeFormat(timeZone);
   const local = (sec: number) => localOfMs(format, sec * 1000);
 
-  let cur = Math.floor(date.getTime() / 1000);
-  const targetDay = local(cur).day + 1;
+  let cur = Math.floor(ms / 1000);
+  let nowLocal = local(cur);
+  const targetDay = nowLocal.day + 1;
 
   // Avanzamos hacia la medianoche estimada según el reloj local vigente: así una
   // búsqueda binaria ciega no salta por encima de una ventana corta del día siguiente
   // seguida de un atraso horario que devuelve el calendario al día anterior.
   for (let i = 0; i < 8; i += 1) {
-    const nowLocal = local(cur);
     const rem = 86_400 - nowLocal.secsOfDay;
     const candidate = cur + rem;
     const candLocal = local(candidate);
     if (candLocal.day < targetDay) {
       // Hubo un atraso horario antes de alcanzar el día siguiente: seguimos desde aquí.
       cur = candidate;
+      nowLocal = candLocal;
       continue;
     }
     if (local(candidate - 1).day < targetDay) {

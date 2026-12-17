@@ -47,7 +47,7 @@ import {
 import { teachingContext } from "./teaching.js";
 import { goals, guides, learningContext } from "./learning-context.js";
 import { cardWarnings, FORMS_NEEDING_ANSWER, proposalWarnings } from "./proposal.js";
-import { matchesExpectedUpdatedAt, nextUpdatedAt, type Store, type StoredIdea, type StoreReviewInput } from "./store.js";
+import { matchesExpectedUpdatedAt, nextUpdatedAt, type Settings, type Store, type StoredIdea, type StoreReviewInput } from "./store.js";
 
 export const SERVER_NAME = "mnemia";
 /** La misma versión que `package.json` (lo comprueba una prueba). */
@@ -382,6 +382,8 @@ function wireQueue(q: Pick<ReviewQueue, "pending" | "failures" | "answered">) {
 }
 
 // Mapa seguro frente a claves como "__proto__" o "constructor": id de idea → updatedAt visto (o null si no tenía).
+const NullableTimestamp = Timestamp.nullable();
+
 const ExpectedUpdatedAtMap = z
   .unknown()
   .superRefine((val, ctx) => {
@@ -400,7 +402,7 @@ const ExpectedUpdatedAtMap = z
           ctx.addIssue({ ...issue, path: [k, ...issue.path] });
         }
       }
-      const parsedVal = Timestamp.nullable().safeParse(v);
+      const parsedVal = NullableTimestamp.safeParse(v);
       if (!parsedVal.success) {
         for (const issue of parsedVal.error.issues) {
           ctx.addIssue({ ...issue, path: [k, ...issue.path] });
@@ -505,13 +507,47 @@ const UploadImageRuntimeSchema = z.object({
   alt: z.string().trim().max(400).optional(),
 });
 
-const UploadImageInputSchema = z.object({
+/** Cachea la conversión Zod → JSON Schema en el protocolo StandardSchema para no recalcularla en cada `tools/call`. */
+function memoizeToolSchema<T extends z.ZodType>(schema: T): T {
+  const std = schema["~standard"] as unknown as {
+    jsonSchema?: {
+      input?: (opts: unknown) => Record<string, unknown>;
+      output?: (opts: unknown) => Record<string, unknown>;
+    };
+  } & Record<string, unknown>;
+  const jsonSchema = std?.jsonSchema;
+  if (!jsonSchema?.input) return schema;
+  const origInput = jsonSchema.input.bind(jsonSchema);
+  const cache = new Map<string, Record<string, unknown>>();
+  Object.defineProperty(schema, "~standard", {
+    value: {
+      ...std,
+      jsonSchema: {
+        ...jsonSchema,
+        input(opts: unknown) {
+          const key = opts ? JSON.stringify(opts) : "";
+          let hit = cache.get(key);
+          if (!hit) {
+            hit = origInput(opts);
+            cache.set(key, hit);
+          }
+          return hit;
+        },
+      },
+    },
+    enumerable: false,
+    configurable: true,
+  });
+  return schema;
+}
+
+const UploadImageInputSchema = memoizeToolSchema(z.object({
   file: UploadFileRuntimeSchema.omit({ data: true }),
   alt: z.string().trim().max(400).optional().describe("Short accessible alt text for the image"),
-});
+}));
 
 // Esquemas de entrada de las herramientas elevados a nivel de módulo para no reconstruirlos en cada petición.
-const GetLearningContextSchema = z.object({
+const GetLearningContextSchema = memoizeToolSchema(z.object({
   goal: z.enum(goals).default("study"),
   topic: z.string().trim().min(1).max(160).optional().describe("Required for teach only. Short concept name, not a question or conversation."),
   terms: z.array(z.string().trim().min(1).max(100)).max(8).optional().describe("For teach only. Relevant prerequisites, analogies, synonyms or translations, most useful first."),
@@ -519,9 +555,9 @@ const GetLearningContextSchema = z.object({
   focusId: Id.optional().describe("One active idea for an exercise. For connect or tension it must be settled. For analogy it can be new."),
   offset: z.number().int().min(0).max(1_000_000).default(0).describe("Candidates to skip per group for more variety."),
   limit: z.number().int().min(2).max(20).default(8).describe("Maximum candidates per group."),
-});
+}));
 
-const CreateNotebookSchema = z.object({
+const CreateNotebookSchema = memoizeToolSchema(z.object({
   title: Notebook.shape.title,
   description: z.string().optional(),
   language: z
@@ -531,22 +567,22 @@ const CreateNotebookSchema = z.object({
     .describe(
       'BCP 47 code of the language the person is learning in (the language of the conversation, not of these instructions), for example "en", "es", "pt-BR", "fr" or "de". The ideas in the notebook are written in it',
     ),
-});
+}));
 
-const ListIdeasSchema = z.object({
+const ListIdeasSchema = memoizeToolSchema(z.object({
   notebookId: Id.optional(),
   topic: Topic.optional(),
   status: IdeaStatus.optional(),
   query: z.string().trim().min(1).max(200).optional().describe("Text search filter"),
   limit: z.number().int().min(1).max(500).default(100).describe("Max results (default 100)"),
   offset: z.number().int().min(0).optional().describe("Pagination offset"),
-});
+}));
 
-const GetIdeasSchema = z.object({
+const GetIdeasSchema = memoizeToolSchema(z.object({
   ideaIds: z.array(Id).min(1).max(50),
-});
+}));
 
-const AddIdeasSchema = z.object({
+const AddIdeasSchema = memoizeToolSchema(z.object({
   notebookId: Id,
   provider: SourceProvider.default("manual").describe("AI the ideas are created from"),
   conversationTitle: z
@@ -586,46 +622,46 @@ const AddIdeasSchema = z.object({
     .min(1)
     .max(100),
   warningsReviewed: WarningsReviewed,
-});
+}));
 
-const ListInboxSchema = z.object({
+const ListInboxSchema = memoizeToolSchema(z.object({
   notebookId: Id.optional(),
   query: z.string().trim().min(1).max(200).optional().describe("Text search filter"),
   limit: z.number().int().min(1).max(500).default(50).describe("Max results (default 50)"),
   offset: z.number().int().min(0).optional().describe("Pagination offset"),
-});
+}));
 
 const ExpectedUpdatedAtField = ExpectedUpdatedAtMap.optional().describe(
   "Map of ideaId -> updatedAt | null covering all ideaIds",
 );
 
-const AcceptIdeasSchema = z.object({
+const AcceptIdeasSchema = memoizeToolSchema(z.object({
   ideaIds: z.array(Id).min(1).max(100),
   expectedUpdatedAt: ExpectedUpdatedAtField,
-});
+}));
 
-const ArchiveIdeasSchema = z.object({
+const ArchiveIdeasSchema = memoizeToolSchema(z.object({
   ideaIds: z.array(Id).min(1).max(100),
   expectedUpdatedAt: ExpectedUpdatedAtField,
   expectedStatus: ArchivedFrom.optional().describe('Expected status ("inbox" or "active"); mismatches return in stale'),
-});
+}));
 
-const RestoreIdeasSchema = z.object({
+const RestoreIdeasSchema = memoizeToolSchema(z.object({
   ideaIds: z.array(Id).min(1).max(100),
-});
+}));
 
-const UpdateSettingsSchema = z.object({
+const UpdateSettingsSchema = memoizeToolSchema(z.object({
   timeZone: TimeZoneInput.nullable().optional().describe('IANA time zone (e.g. "Europe/Madrid") or null'),
   sessionSize: z.number().int().min(1).max(100).optional().describe("Ideas per light session (1 to 100)"),
-});
+}));
 
-const AddCardsSchema = z.object({
+const AddCardsSchema = memoizeToolSchema(z.object({
   ideaId: Id,
   cards: z.array(CardInput).min(1).max(MAX_CARDS_PER_IDEA),
   warningsReviewed: WarningsReviewed,
-});
+}));
 
-const UpdateIdeaSchema = z.object({
+const UpdateIdeaSchema = memoizeToolSchema(z.object({
   ideaId: Id,
   title: z.string().min(1).optional(),
   rubric: z.array(z.string().min(1)).min(1).max(MAX_RUBRIC_POINTS).optional(),
@@ -635,9 +671,9 @@ const UpdateIdeaSchema = z.object({
     .optional()
     .describe("Version seen in get_ideas (updatedAt or null); required when changing cards"),
   warningsReviewed: WarningsReviewed,
-});
+}));
 
-const LinkIdeasSchema = z.object({
+const LinkIdeasSchema = memoizeToolSchema(z.object({
   links: z
     .array(
       z.object({
@@ -648,9 +684,9 @@ const LinkIdeasSchema = z.object({
     )
     .min(1)
     .max(100),
-});
+}));
 
-const UnlinkIdeasSchema = z.object({
+const UnlinkIdeasSchema = memoizeToolSchema(z.object({
   links: z
     .array(
       z.object({
@@ -661,15 +697,15 @@ const UnlinkIdeasSchema = z.object({
     )
     .min(1)
     .max(100),
-});
+}));
 
-const GetReviewSessionSchema = z.object({
+const GetReviewSessionSchema = memoizeToolSchema(z.object({
   notebookId: Id.optional(),
   limit: z.number().int().min(1).max(100).optional(),
   pace: Pace.default("light"),
-});
+}));
 
-const RecordReviewSchema = z.object({
+const RecordReviewSchema = memoizeToolSchema(z.object({
   reviewId: Id.optional().describe("Id unique to each review (for example a UUID, never a counter such as r1/r2) for idempotent retries"),
   ideaId: Id,
   cardId: Id.optional().describe("Card used to ask the question; leave it out if you created the question yourself"),
@@ -682,17 +718,17 @@ const RecordReviewSchema = z.object({
     .boolean()
     .optional()
     .describe("Marks this review as the answer to the bridge card of a light session (a single review; it ends the session, also with again)"),
-});
+}));
 
-const SaveDiagramSchema = z.object({
+const SaveDiagramSchema = memoizeToolSchema(z.object({
   svg: z.string().min(1).describe('Complete SVG markup starting with <svg viewBox="...">'),
   alt: z.string().trim().max(400).optional().describe("Short accessible description of the diagram"),
-});
+}));
 
-const CreateImageUploadLinkSchema = z.object({
+const CreateImageUploadLinkSchema = memoizeToolSchema(z.object({
   alt: z.string().trim().max(400).optional().describe("Intended accessible alt text for the image"),
   side: z.enum(["prompt", "answer"]).optional().describe('Which side of the card the image is for ("prompt" or "answer")'),
-});
+}));
 
 const MAX_TOOLS_LIST_CACHE = 64;
 const toolsListCache = new Map<string, Record<string, unknown>>();
@@ -1030,10 +1066,12 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         return json(result);
       }
       if (topic || terms) return fail("topic and terms are only available for teach.");
+      const at = now();
+      const sinceIso = new Date(at.getTime() - 30 * 86_400_000).toISOString();
       const [notebooks, ideas, reviews] = await Promise.all([
         store.listNotebooks(),
         store.listIdeas(notebookId),
-        store.listReviews(),
+        store.listReviewsSince ? store.listReviewsSince(sinceIso, at.toISOString()) : store.listReviews(),
       ]);
       if (notebookId && !notebooks.some((n) => n.id === notebookId)) return unknownNotebook(notebookId);
       if (focusId) {
@@ -1042,7 +1080,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         if (!focus) return fail("No active focus idea in this scope.");
         if (goal !== "analogy" && focus.state.phase !== "review") return fail("This focus is still being learned. The analogy exercise accepts new ideas.");
       }
-      return json(learningContext(ideas, reviews, now(), goal, limit, offset, focusId, notebooks));
+      return json(learningContext(ideas, reviews, at, goal, limit, offset, focusId, notebooks));
     },
   );
 
@@ -1088,24 +1126,32 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       },
     },
     async () => {
-      const [notebooks, ideas] = await Promise.all([store.listNotebooks(), store.listIdeas()]);
-      const t = now().getTime();
-      const counts = new Map<string, { ideas: number; due: number; fresh: number; inbox: number }>();
-      for (const item of ideas) {
-        const nbId = item.idea.notebookId;
-        let c = counts.get(nbId);
-        if (!c) {
-          c = { ideas: 0, due: 0, fresh: 0, inbox: 0 };
-          counts.set(nbId, c);
-        }
-        if (item.status === "active") {
-          c.ideas += 1;
-          if (Date.parse(item.state.due) <= t) {
-            if (item.state.phase === "new") c.fresh += 1;
-            else c.due += 1;
+      const at = now();
+      let notebooks: Notebook[];
+      let counts: Map<string, { ideas: number; due: number; fresh: number; inbox: number }>;
+      if (store.listNotebookCounts) {
+        [notebooks, counts] = await Promise.all([store.listNotebooks(), store.listNotebookCounts(at.toISOString())]);
+      } else {
+        const [nbs, ideas] = await Promise.all([store.listNotebooks(), store.listIdeas()]);
+        notebooks = nbs;
+        const t = at.getTime();
+        counts = new Map();
+        for (const item of ideas) {
+          const nbId = item.idea.notebookId;
+          let c = counts.get(nbId);
+          if (!c) {
+            c = { ideas: 0, due: 0, fresh: 0, inbox: 0 };
+            counts.set(nbId, c);
           }
-        } else if (item.status === "inbox") {
-          c.inbox += 1;
+          if (item.status === "active") {
+            c.ideas += 1;
+            if (Date.parse(item.state.due) <= t) {
+              if (item.state.phase === "new") c.fresh += 1;
+              else c.due += 1;
+            }
+          } else if (item.status === "inbox") {
+            c.inbox += 1;
+          }
         }
       }
       return json(
@@ -1765,34 +1811,75 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     },
     async ({ notebookId, limit, pace }) => {
       if (notebookId && !(await store.getNotebook(notebookId))) return unknownNotebook(notebookId);
-      const [ideas, reviews, settings] = await Promise.all([
-        store.listIdeas(notebookId),
-        store.listReviews(),
-        store.getSettings(),
-      ]);
       const at = now();
-      const atMs = at.getTime();
-      const recalledIds = new Set<string>();
-      const failuresByIdea = new Map<string, number>();
-      let latestMs = -Infinity;
-      for (const r of reviews) {
-        if (r.grade === "again") {
-          failuresByIdea.set(r.ideaId, (failuresByIdea.get(r.ideaId) ?? 0) + 1);
+      const atIso = at.toISOString();
+      const canFastLight = Boolean(store.getLastReviewAt && store.listRecalledIdeaIds && (store.countIdeaFailures || store.listReviewsForIdeas));
+      const canFastDeep = Boolean(store.countIdeaFailures || store.listReviewsForIdeas);
+      const useFastPath = pace === "deep" ? canFastDeep : canFastLight;
+
+      let ideas: StoredIdea[];
+      let settings: Settings;
+      let recalledIds: Set<string> | undefined;
+      let lastReview: Date | null | undefined;
+      let failuresByIdea = new Map<string, number>();
+
+      if (useFastPath) {
+        if (pace === "light") {
+          [ideas, settings, recalledIds, lastReview] = await Promise.all([
+            store.listIdeas(notebookId),
+            store.getSettings(),
+            store.listRecalledIdeaIds!(atIso),
+            store.getLastReviewAt!(atIso),
+          ]);
+        } else {
+          [ideas, settings] = await Promise.all([store.listIdeas(notebookId), store.getSettings()]);
         }
-        const ms = Date.parse(r.reviewedAt);
-        if (ms <= atMs) {
-          if (ms > latestMs) latestMs = ms;
-          if (r.form === "recall" && r.grade !== "again") recalledIds.add(r.ideaId);
+      } else {
+        const [loadedIdeas, reviews, loadedSettings] = await Promise.all([
+          store.listIdeas(notebookId),
+          store.listReviews(),
+          store.getSettings(),
+        ]);
+        ideas = loadedIdeas;
+        settings = loadedSettings;
+        const atMs = at.getTime();
+        recalledIds = new Set<string>();
+        let latestMs = -Infinity;
+        for (const r of reviews) {
+          if (r.grade === "again") {
+            failuresByIdea.set(r.ideaId, (failuresByIdea.get(r.ideaId) ?? 0) + 1);
+          }
+          const ms = Date.parse(r.reviewedAt);
+          if (ms <= atMs) {
+            if (ms > latestMs) latestMs = ms;
+            if (r.form === "recall" && r.grade !== "again") recalledIds.add(r.ideaId);
+          }
         }
+        lastReview = Number.isFinite(latestMs) ? new Date(latestMs) : null;
       }
+
       const planned = planSession(ideas, at, {
         pace,
         sessionSize: settings.sessionSize,
         ...(limit !== undefined ? { limit } : {}),
         retrievability: defaultScheduler.retrievability,
-        recalledIds,
-        lastReviewedAt: Number.isFinite(latestMs) ? new Date(latestMs) : null,
+        ...(recalledIds ? { recalledIds } : {}),
+        ...(lastReview !== undefined ? { lastReviewedAt: lastReview } : {}),
       });
+
+      if (useFastPath) {
+        const selectedIds = planned.items.map((s) => s.entry.idea.id);
+        if (planned.bridge) selectedIds.push(planned.bridge.entry.idea.id);
+        if (selectedIds.length > 0) {
+          if (store.countIdeaFailures) {
+            failuresByIdea = await store.countIdeaFailures(selectedIds);
+          } else if (store.listReviewsForIdeas) {
+            for (const r of await store.listReviewsForIdeas(selectedIds)) {
+              if (r.grade === "again") failuresByIdea.set(r.ideaId, (failuresByIdea.get(r.ideaId) ?? 0) + 1);
+            }
+          }
+        }
+      }
       const items = planned.items.map(({ entry, card }) =>
         formatSessionItem(entry as StoredIdea, card, pace, failuresByIdea.get(entry.idea.id) ?? 0, false),
       );

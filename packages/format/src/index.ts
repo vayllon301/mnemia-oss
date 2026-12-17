@@ -167,21 +167,36 @@ function checkIdea(
   idea: { id: string; cards: { id: string }[]; links: Link[] },
   ctx: z.RefinementCtx,
 ): void {
-  const cards = new Set<string>();
-  idea.cards.forEach((card, i) => {
+  const cardCount = idea.cards.length;
+  if (cardCount === 1) {
+    const card = idea.cards[0]!;
     if ("answerMedia" in card && (card as { answerMedia?: unknown }).answerMedia === undefined) {
       delete (card as { answerMedia?: unknown }).answerMedia;
     }
-    if (cards.has(card.id)) ctx.addIssue({ code: "custom", message: `Duplicate card id: ${card.id}`, path: ["cards", i, "id"] });
-    cards.add(card.id);
-  });
-  const links = new Set<string>();
-  idea.links.forEach((link, i) => {
-    const key = `${link.type}:${link.ideaId}`;
-    if (link.ideaId === idea.id) ctx.addIssue({ code: "custom", message: "An idea cannot link to itself", path: ["links", i] });
-    if (links.has(key)) ctx.addIssue({ code: "custom", message: `Duplicate link: ${key}`, path: ["links", i] });
-    links.add(key);
-  });
+  } else {
+    const cards = new Set<string>();
+    for (let i = 0; i < cardCount; i++) {
+      const card = idea.cards[i]!;
+      if ("answerMedia" in card && (card as { answerMedia?: unknown }).answerMedia === undefined) {
+        delete (card as { answerMedia?: unknown }).answerMedia;
+      }
+      if (cards.has(card.id)) ctx.addIssue({ code: "custom", message: `Duplicate card id: ${card.id}`, path: ["cards", i, "id"] });
+      cards.add(card.id);
+    }
+  }
+  const linkCount = idea.links.length;
+  if (linkCount > 0) {
+    const links = linkCount > 1 ? new Set<string>() : undefined;
+    for (let i = 0; i < linkCount; i++) {
+      const link = idea.links[i]!;
+      if (link.ideaId === idea.id) ctx.addIssue({ code: "custom", message: "An idea cannot link to itself", path: ["links", i] });
+      if (links) {
+        const key = `${link.type}:${link.ideaId}`;
+        if (links.has(key)) ctx.addIssue({ code: "custom", message: `Duplicate link: ${key}`, path: ["links", i] });
+        links.add(key);
+      }
+    }
+  }
 }
 
 /**

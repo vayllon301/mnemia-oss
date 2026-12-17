@@ -129,7 +129,7 @@ export function createScheduler(options: SchedulerOptions = {}) {
      */
     retrievability(state: SchedulingState, now: Date = new Date()): number {
       if (state.phase === "new" || !state.lastReview) return 0;
-      const days = Math.max(0, now.getTime() - new Date(state.lastReview).getTime()) / 86_400_000;
+      const days = Math.max(0, now.getTime() - Date.parse(state.lastReview)) / 86_400_000;
       return engine.forgetting_curve(days, state.stability);
     },
     /** Próxima fecha para cada respuesta posible, para mostrarla en los botones. */

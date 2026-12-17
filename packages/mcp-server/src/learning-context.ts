@@ -1,6 +1,6 @@
 import type { Notebook, Review } from "@mnemia/format";
 import { interleaveByTopic } from "@mnemia/scheduler";
-import { proposalWarnings } from "./proposal.js";
+import { hasIdeaWarnings } from "./proposal.js";
 import type { StoredIdea } from "./store.js";
 
 export const goals = ["teach", "study", "connect", "analogy", "tension", "health"] as const;
@@ -134,14 +134,19 @@ export function learningContext(
   }
   if (goal === "health") {
     const titles = new Map<string, string[]>();
-    const key = (i: StoredIdea) => i.idea.title.trim().normalize("NFC").toLowerCase();
-    for (const i of active) {
-      const ids = titles.get(key(i)) ?? [];
-      ids.push(i.idea.id);
-      titles.set(key(i), ids);
+    const titleKeys: string[] = new Array(active.length);
+    for (let idx = 0; idx < active.length; idx += 1) {
+      const i = active[idx]!;
+      const k = i.idea.title.trim().normalize("NFC").toLowerCase();
+      titleKeys[idx] = k;
+      const ids = titles.get(k);
+      if (ids) ids.push(i.idea.id);
+      else titles.set(k, [i.idea.id]);
     }
-    const candidates = active.map(i => {
-      const sameTitle = titles.get(key(i))!;
+    const candidates: (ReturnType<typeof summary> & { signals: string[]; sameTitleIds?: string[] })[] = [];
+    for (let idx = 0; idx < active.length; idx += 1) {
+      const i = active[idx]!;
+      const sameTitle = titles.get(titleKeys[idx]!)!;
       const repeatedMiss = (misses.get(i.idea.id)?.count ?? 0) >= 2;
       const hasUnmasteredPrereq =
         repeatedMiss &&
@@ -150,16 +155,17 @@ export function learningContext(
           const target = activeById.get(l.ideaId);
           return target !== undefined && target.state.phase !== "review";
         });
-      const signals = [
-        ...(sameTitle.length > 1 ? ["same-title"] : []),
-        ...(repeatedMiss ? ["repeated-miss"] : []),
-        ...(hasUnmasteredPrereq ? ["unmastered-prerequisite"] : []),
-        ...(proposalWarnings([i.idea]).length ? ["check-wording"] : []),
-        ...(i.idea.cards.every(c => c.form === "recall") ? ["recall-only"] : []),
-      ];
-      const sameTitleIds = sameTitle.slice(0, 4).filter(id => id !== i.idea.id).slice(0, 3);
-      return { ...summary(i), signals, ...(sameTitleIds.length > 0 ? { sameTitleIds } : {}) };
-    }).filter(i => i.signals.length).sort((a, b) => b.signals.length - a.signals.length);
+      const signals: string[] = [];
+      if (sameTitle.length > 1) signals.push("same-title");
+      if (repeatedMiss) signals.push("repeated-miss");
+      if (hasUnmasteredPrereq) signals.push("unmastered-prerequisite");
+      if (hasIdeaWarnings(i.idea)) signals.push("check-wording");
+      if (i.idea.cards.every(c => c.form === "recall")) signals.push("recall-only");
+      if (signals.length === 0) continue;
+      const sameTitleIds = sameTitle.length > 1 ? sameTitle.slice(0, 4).filter(id => id !== i.idea.id).slice(0, 3) : [];
+      candidates.push({ ...summary(i), signals, ...(sameTitleIds.length > 0 ? { sameTitleIds } : {}) });
+    }
+    candidates.sort((a, b) => b.signals.length - a.signals.length);
     return { ...base, flagged: candidates.length, candidates: page(candidates) };
   }
 

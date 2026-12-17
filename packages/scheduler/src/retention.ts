@@ -55,8 +55,16 @@ export function retention(
   if (reviews.length === 0) return null;
   const nowMs = now.getTime();
   const cutoff = nowMs - days * MS_PER_DAY;
+  const inWindowIds = new Set<string>();
+  for (const r of reviews) {
+    if (inWindowIds.has(r.ideaId)) continue;
+    const at = Date.parse(r.reviewedAt);
+    if (at >= cutoff && at <= nowMs) inWindowIds.add(r.ideaId);
+  }
+  if (inWindowIds.size === 0) return null;
   const byIdea = new Map<string, Pick<Review, "id" | "grade" | "reviewedAt">[]>();
   for (const r of reviews) {
+    if (!inWindowIds.has(r.ideaId)) continue;
     const list = byIdea.get(r.ideaId);
     if (list) list.push(r);
     else byIdea.set(r.ideaId, [r]);
@@ -67,7 +75,6 @@ export function retention(
   for (const list of byIdea.values()) {
     if (list.length < 2) continue;
     const ordered: { id: string; grade: Review["grade"]; at: number }[] = [];
-    let hasInWindow = false;
     let sorted = true;
     let prevAt = -Infinity;
     let prevId = "";
@@ -75,7 +82,6 @@ export function retention(
       const r = list[i]!;
       const at = Date.parse(r.reviewedAt);
       if (at > nowMs) continue;
-      if (at >= cutoff) hasInWindow = true;
       if (ordered.length > 0 && (at < prevAt || (at === prevAt && compareCodePoints(r.id, prevId) < 0))) {
         sorted = false;
       }
@@ -83,7 +89,7 @@ export function retention(
       prevAt = at;
       prevId = r.id;
     }
-    if (ordered.length < 2 || !hasInWindow) continue;
+    if (ordered.length < 2) continue;
     if (!sorted) {
       ordered.sort((a, b) => a.at - b.at || compareCodePoints(a.id, b.id));
     }

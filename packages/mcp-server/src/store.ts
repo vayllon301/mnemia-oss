@@ -134,6 +134,8 @@ export interface Store {
   createNotebook(notebook: Notebook): Promise<void>;
   /** Borra un cuaderno y sus ideas, conservando sus repasos para racha y totales. */
   deleteNotebook(id: string, options?: { at?: string }): Promise<boolean>;
+  /** Conteos por cuaderno para `list_notebooks` sin cargar el contenido completo de las ideas. */
+  listNotebookCounts?(nowIso: string): Promise<Map<string, { ideas: number; due: number; fresh: number; inbox: number }>>;
   /** Ideas con su progreso y situación; solo las del cuaderno si se indica. */
   listIdeas(notebookId?: string): Promise<StoredIdea[]>;
   getIdea(id: string): Promise<StoredIdea | undefined>;
@@ -191,6 +193,14 @@ export interface Store {
   review(review: StoreReviewInput): Promise<ReviewOutcome>;
   /** Todos los repasos (incluidos los de ideas borradas), ordenados por `(reviewedAt, id)`. */
   listReviews(): Promise<Review[]>;
+  /** Repasos en una ventana temporal opcional `[sinceIso, untilIso]` (p. ej. últimos 30 días). */
+  listReviewsSince?(sinceIso: string, untilIso?: string): Promise<Review[]>;
+  /** Instante del último repaso en o antes de `untilIso`, o `null` si no hay ninguno. */
+  getLastReviewAt?(untilIso: string): Promise<Date | null>;
+  /** Ids de ideas con al menos un acierto en forma `recall` en o antes de `untilIso`. */
+  listRecalledIdeaIds?(untilIso: string): Promise<Set<string>>;
+  /** Total de fallos (`again`) por idea para un subconjunto de ids. */
+  countIdeaFailures?(ids: string[]): Promise<Map<string, number>>;
   /** Optional indexed lookup for a small teaching context. */
   listReviewsForIdeas?(ids: string[]): Promise<Review[]>;
   getSettings(): Promise<Settings>;
@@ -584,19 +594,41 @@ function documentStore(
       return [{ changed, stale }, changed.length > 0];
     });
 
+  const ensureReviewsSorted = (reviews: Review[]): boolean => {
+    for (let i = 1; i < reviews.length; i += 1) {
+      if (compareReviews(reviews[i - 1]!, reviews[i]!) > 0) return false;
+    }
+    return true;
+  };
+
+  const insertReviewSorted = (reviews: Review[], saved: Review): void => {
+    if (reviews.length === 0 || compareReviews(reviews[reviews.length - 1]!, saved) <= 0) {
+      reviews.push(saved);
+      return;
+    }
+    let lo = 0;
+    let hi = reviews.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (compareReviews(reviews[mid]!, saved) <= 0) lo = mid + 1;
+      else hi = mid;
+    }
+    reviews.splice(lo, 0, saved);
+  };
+
   return {
-    listNotebooks: () => read((d) => structuredClone(d.notebooks)),
+    listNotebooks: () => read((d) => d.notebooks.map((n) => ({ ...n }))),
     getNotebook: (id) =>
       read((d) => {
         const nb = d.notebooks.find((x) => x.id === id);
-        return nb ? structuredClone(nb) : undefined;
+        return nb ? { ...nb } : undefined;
       }),
     createNotebook: (notebook) =>
       runWrite((d) => {
         if (d.notebooks.some((n) => n.id === notebook.id)) {
           throw new Error(`Notebook ${notebook.id} already exists`);
         }
-        d.notebooks.push(notebook);
+        d.notebooks.push({ ...notebook });
         return [undefined, true];
       }),
     deleteNotebook: (id, options) =>
@@ -609,6 +641,31 @@ function documentStore(
         d.notebooks.splice(idx, 1);
         return [true, true];
       }),
+    listNotebookCounts: (nowIso) =>
+      read((d) => {
+        const t = Date.parse(nowIso);
+        const counts = new Map<string, { ideas: number; due: number; fresh: number; inbox: number }>();
+        for (const idea of d.ideas) {
+          let c = counts.get(idea.notebookId);
+          if (!c) {
+            c = { ideas: 0, due: 0, fresh: 0, inbox: 0 };
+            counts.set(idea.notebookId, c);
+          }
+          const status = getOwn(d.status, idea.id) ?? "active";
+          if (status === "active") {
+            c.ideas += 1;
+            const rawState = getOwn(d.states, idea.id);
+            const dueMs = Date.parse(rawState ? rawState.due : idea.createdAt);
+            if (dueMs <= t) {
+              if (!rawState || rawState.phase === "new") c.fresh += 1;
+              else c.due += 1;
+            }
+          } else if (status === "inbox") {
+            c.inbox += 1;
+          }
+        }
+        return counts;
+      }),
     listIdeas: (notebookId) =>
       read((d) => d.ideas.filter((i) => !notebookId || i.notebookId === notebookId).map((i) => stored(d, i, false, true))),
     getIdea: (id) =>
@@ -618,6 +675,12 @@ function documentStore(
       }),
     getIdeas: (ids) =>
       read((d) => {
+        if (ids.length <= 4) {
+          return ids.map((id) => {
+            const idea = d.ideas.find((i) => i.id === id);
+            return idea && stored(d, idea, true, true);
+          });
+        }
         const byId = new Map(d.ideas.map((i) => [i.id, i]));
         return ids.map((id) => {
           const idea = byId.get(id);
@@ -671,11 +734,12 @@ function documentStore(
             state = item.state ?? newSchedulingState(new Date(item.idea.createdAt));
             firstReviewFrom = item.firstReviewFrom;
           }
-          d.ideas.push(item.idea);
-          setOwn(d.states, item.idea.id, state);
+          const storedIdea = structuredClone(item.idea);
+          d.ideas.push(storedIdea);
+          setOwn(d.states, item.idea.id, { ...state });
           setOwn(d.status, item.idea.id, item.status ?? "active");
           if (firstReviewFrom !== undefined) setOwn(d.firstReviewFrom, item.idea.id, firstReviewFrom);
-          added.push(stored(d, item.idea));
+          added.push(stored(d, storedIdea, false, true));
         }
         return [added, items.length > 0];
       }),
@@ -714,7 +778,7 @@ function documentStore(
           pending.push({ index: indexById.get(id)!, id, idea: updated, retiredCards: merged.retiredCards });
         }
         for (const edit of pending) {
-          d.ideas[edit.index] = edit.idea;
+          d.ideas[edit.index] = structuredClone(edit.idea);
           if (Object.keys(edit.retiredCards).length > 0) setOwn(d.retiredCards, edit.id, edit.retiredCards);
           else deleteOwn(d.retiredCards, edit.id);
         }
@@ -763,10 +827,10 @@ function documentStore(
           return [
             {
               ok: true,
-              ...(idea ? { state: stored(d, idea).state } : {}),
+              ...(idea ? { state: { ...stored(d, idea).state } } : {}),
               failures: failuresOf(d.reviews, existing.ideaId),
               duplicate: true,
-              review: existing,
+              review: { ...existing },
             },
             false,
           ];
@@ -778,18 +842,74 @@ function documentStore(
         const admitted = admitReview(current, review);
         if (!admitted.ok) return [admitted, false];
         const saved: Review = { ...admitted.review, reviewedAt };
-        d.reviews.push(saved);
+        insertReviewSorted(d.reviews, saved);
         const history = () => d.reviews.filter((r) => r.ideaId === idea.id);
         const state = stateAfterReview(scheduler, new Date(idea.createdAt), current.state, saved, history);
         setOwn(d.states, idea.id, state);
-        return [{ ok: true, state, failures: failuresOf(d.reviews, idea.id), duplicate: false, review: saved }, true];
+        return [{ ok: true, state: { ...state }, failures: failuresOf(d.reviews, idea.id), duplicate: false, review: { ...saved } }, true];
       }),
-    listReviews: () => read((d) => structuredClone([...d.reviews].sort(compareReviews))),
+    listReviews: () =>
+      read((d) => {
+        const list = ensureReviewsSorted(d.reviews) ? d.reviews : [...d.reviews].sort(compareReviews);
+        return list.map((r) => ({ ...r }));
+      }),
+    listReviewsSince: (sinceIso, untilIso) =>
+      read((d) => {
+        const sinceMs = Date.parse(sinceIso);
+        const untilMs = untilIso !== undefined ? Date.parse(untilIso) : Infinity;
+        const matched: Review[] = [];
+        let sorted = true;
+        for (const r of d.reviews) {
+          const t = Date.parse(r.reviewedAt);
+          if (t < sinceMs || t > untilMs) continue;
+          if (matched.length > 0 && compareReviews(matched[matched.length - 1]!, r) > 0) sorted = false;
+          matched.push({ ...r });
+        }
+        return sorted ? matched : matched.sort(compareReviews);
+      }),
+    getLastReviewAt: (untilIso) =>
+      read((d) => {
+        const untilMs = Date.parse(untilIso);
+        let latest = -Infinity;
+        for (const r of d.reviews) {
+          const t = Date.parse(r.reviewedAt);
+          if (t <= untilMs && t > latest) latest = t;
+        }
+        return Number.isFinite(latest) ? new Date(latest) : null;
+      }),
+    listRecalledIdeaIds: (untilIso) =>
+      read((d) => {
+        const untilMs = Date.parse(untilIso);
+        const ids = new Set<string>();
+        for (const r of d.reviews) {
+          if (r.form === "recall" && r.grade !== "again" && Date.parse(r.reviewedAt) <= untilMs) ids.add(r.ideaId);
+        }
+        return ids;
+      }),
+    countIdeaFailures: (ids) =>
+      read((d) => {
+        const out = new Map<string, number>();
+        if (ids.length === 0) return out;
+        const wanted = new Set(ids);
+        for (const r of d.reviews) {
+          if (r.grade === "again" && wanted.has(r.ideaId)) {
+            out.set(r.ideaId, (out.get(r.ideaId) ?? 0) + 1);
+          }
+        }
+        return out;
+      }),
     listReviewsForIdeas: (ids) =>
       read((d) => {
         if (ids.length === 0) return [];
         const wanted = new Set(ids);
-        return structuredClone(d.reviews.filter((r) => wanted.has(r.ideaId)).sort(compareReviews));
+        const matched: Review[] = [];
+        let sorted = true;
+        for (const r of d.reviews) {
+          if (!wanted.has(r.ideaId)) continue;
+          if (matched.length > 0 && compareReviews(matched[matched.length - 1]!, r) > 0) sorted = false;
+          matched.push({ ...r });
+        }
+        return sorted ? matched : matched.sort(compareReviews);
       }),
     getSettings: () => read((d) => ({ ...defaultSettings(), ...d.settings })),
     updateSettings: (patch, options) =>
@@ -811,17 +931,18 @@ function documentStore(
             }
           }
         }
-        return [next, true];
+        return [{ ...next }, true];
       }),
   };
 }
 
 export function memoryStore(initial: StoreData = empty(), opts: StoreClockOptions = {}): Store {
   let data = structuredClone(initial);
+  if (data.reviews.length > 1) data.reviews.sort(compareReviews);
   return documentStore(
     async (forWrite = true) => (forWrite ? structuredClone(data) : data),
     async (d) => {
-      data = structuredClone(d);
+      data = d;
     },
     opts,
   );
@@ -1094,6 +1215,9 @@ export function jsonFileStore(path: string, opts: JsonFileStoreOptions = {}): St
           return clean;
         });
       }
+      if (Array.isArray(data.reviews) && data.reviews.length > 1) {
+        data.reviews.sort(compareReviews);
+      }
       cached = { ...fileStat, data };
       return forWrite ? structuredClone(data) : data;
     },
@@ -1115,7 +1239,7 @@ export function jsonFileStore(path: string, opts: JsonFileStoreOptions = {}): St
           throw new Error(`The lock ${path}.lock was lost before saving: ${path} was not overwritten.`);
         }
         await rename(tmp, path);
-        cached = { ...fileStat, data: structuredClone(data) };
+        cached = { ...fileStat, data };
       } catch (err) {
         await unlink(tmp).catch(() => undefined);
         throw err;
