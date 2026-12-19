@@ -18,6 +18,9 @@ ESM, with types included. It has no Node-specific code, so it also runs in the b
 - **`Card`**: one way to ask about an idea. Its `form` is `recall`, `explain`,
   `apply`, `connect` or `tell`.
 - **`Review`**: one answer, with a `grade` (`again`, `hard`, `good`, `easy`).
+  For `again`, the learner can optionally select a `failureReason` from
+  `forgot`, `confused`, `could_not_apply`, `did_not_understand` or `unclear_card`.
+  The scheduler uses the grade to update the interval. The reason is private review history.
 - **`CollectionFile`**: a set of ideas to share, without anyone's progress.
 
 ## Example

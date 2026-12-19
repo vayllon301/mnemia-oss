@@ -6,6 +6,7 @@ import * as constants from "./constants.js";
 import {
   Card,
   Collection,
+  FailureReason,
   Id,
   Idea,
   IdeaStatus,
@@ -383,5 +384,18 @@ describe("formato", () => {
         expect(chunkCode).not.toMatch(/from\s+["']zod["']/);
       }
     }
+  });
+
+  it("admite failureReason cerrado solo cuando grade es again", () => {
+    const base = { id: "r1", ideaId: "i1", form: "recall" as const, reviewedAt: now };
+    for (const reason of ["forgot", "confused", "could_not_apply", "did_not_understand", "unclear_card"] as const) {
+      expect(FailureReason.parse(reason)).toBe(reason);
+      expect(Review.parse({ ...base, grade: "again", failureReason: reason }).failureReason).toBe(reason);
+      for (const grade of ["hard", "good", "easy"] as const) {
+        expect(Review.safeParse({ ...base, grade, failureReason: reason }).success).toBe(false);
+      }
+    }
+    expect(Review.safeParse({ ...base, grade: "again", failureReason: "other" }).success).toBe(false);
+    expect(Review.parse({ ...base, grade: "again" }).failureReason).toBeUndefined();
   });
 });

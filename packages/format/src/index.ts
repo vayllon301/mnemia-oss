@@ -241,6 +241,19 @@ export type Notebook = z.infer<typeof Notebook>;
 export const Grade = z.enum(["again", "hard", "good", "easy"]);
 export type Grade = z.infer<typeof Grade>;
 
+/**
+ * Motivo opcional y cerrado por el que la persona falló (`again`), indicado
+ * voluntariamente por ella. No afecta a FSRS ni a la práctica.
+ */
+export const FailureReason = z.enum([
+  "forgot",
+  "confused",
+  "could_not_apply",
+  "did_not_understand",
+  "unclear_card",
+]);
+export type FailureReason = z.infer<typeof FailureReason>;
+
 /** Ritmo de la sesión en la que se hizo el repaso. */
 export const Pace = z.enum(["light", "deep"]);
 export type Pace = z.infer<typeof Pace>;
@@ -327,23 +340,44 @@ export function compareReviews(
   return Date.parse(a.reviewedAt) - Date.parse(b.reviewedAt) || compareCodePoints(a.id, b.id);
 }
 
+/** Regla compartida para validar `failureReason` en repasos (y esquemas derivados como sincronización). */
+function checkReview(
+  review: { grade: Grade; failureReason?: FailureReason | undefined },
+  ctx: z.RefinementCtx,
+): void {
+  if (review.failureReason !== undefined && review.grade !== "again") {
+    ctx.addIssue({
+      code: "custom",
+      message: 'failureReason is only allowed when grade is "again"',
+      path: ["failureReason"],
+    });
+  }
+}
+
 /** Una respuesta de la persona sobre una idea en un momento dado. */
-export const Review = z.object({
-  /** Id único del repaso: evita contar dos veces el mismo al sincronizar. */
-  id: Id,
-  ideaId: Id,
-  /** Tarjeta guardada con la que se preguntó. Falta si la pregunta se creó en el momento. */
-  cardId: Id.optional(),
-  /** Forma en la que se preguntó. Si se usó una tarjeta guardada, es la suya. */
-  form: Form,
-  pace: Pace.optional(),
-  grade: Grade,
-  reviewedAt: Timestamp,
-  /** Confianza declarada ANTES de ver la respuesta (0–1), para calibración. */
-  confidence: z.number().min(0).max(1).optional(),
-  durationMs: z.number().int().nonnegative().optional(),
-});
+export const Review = z
+  .object({
+    /** Id único del repaso: evita contar dos veces el mismo al sincronizar. */
+    id: Id,
+    ideaId: Id,
+    /** Tarjeta guardada con la que se preguntó. Falta si la pregunta se creó en el momento. */
+    cardId: Id.optional(),
+    /** Forma en la que se preguntó. Si se usó una tarjeta guardada, es la suya. */
+    form: Form,
+    pace: Pace.optional(),
+    grade: Grade,
+    /** Motivo voluntario del fallo; solo se admite cuando `grade` es `"again"`. */
+    failureReason: FailureReason.optional(),
+    reviewedAt: Timestamp,
+    /** Confianza declarada ANTES de ver la respuesta (0–1), para calibración. */
+    confidence: z.number().min(0).max(1).optional(),
+    durationMs: z.number().int().nonnegative().optional(),
+  })
+  .superRefine(checkReview);
 export type Review = z.infer<typeof Review>;
+
+/** Al sincronizar, la tarjeta guardada puede determinar la forma que falta. */
+export const PushReview = z.object({ ...Review.shape, form: Form.optional() }).superRefine(checkReview);
 
 /** Tarjeta retirada de una idea, con su forma inmutable y cuándo se retiró. */
 export interface RetiredCard {

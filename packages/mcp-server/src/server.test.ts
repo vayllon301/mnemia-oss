@@ -131,7 +131,7 @@ describe("servidor MCP", () => {
     ]);
     expect(result.ideas[1]).not.toHaveProperty("missesLast30Days");
     expect(result.ideas[1]).not.toHaveProperty("lastAttempt");
-    expect(Object.keys(result.ideas[0]).sort()).toEqual(["id", "lastAttempt", "links", "missesLast30Days", "phase", "rubric", "title"]);
+    expect(Object.keys(result.ideas[0]).sort()).toEqual(["forms", "id", "lastAttempt", "links", "missesLast30Days", "phase", "rubric", "title"]);
     expect((await teach("cel")).ideas).toEqual([]);
     await tool("archive_ideas", { ideaIds: [ids[1]] });
     const afterArchive = await teach("célula");
@@ -145,7 +145,7 @@ describe("servidor MCP", () => {
 
   it("separa fallos recientes de la fase actual y limita la salud a ideas activas", async () => {
     const { client, tool, ids, notebook } = await seeded();
-    const extra = (await tool("add_ideas", { notebookId: notebook.id, ideas: [cloroplasto] })).data;
+    const extra = (await tool("add_ideas", { notebookId: notebook.id, ideas: [cloroplasto], warningsReviewed: true })).data;
     await tool("record_review", { ideaId: ids[1], form: "recall", grade: "again" });
     await tool("record_review", { ideaId: ids[1], form: "recall", grade: "again" });
     const study = (await tool("get_learning_context")).data;

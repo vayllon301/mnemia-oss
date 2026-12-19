@@ -51,6 +51,8 @@ console.log(state.due, queue.pending.length);
 | --- | --- |
 | `createScheduler` | `review`, `retrievability` and `preview` over FSRS |
 | `planSession`, `buildSession` | Picks what is due, limits new ideas and interleaves topics, in a `light` or `deep` pace |
+| `learningProgress` | Counts first attempts by form and suggests practice after misses on distinct local days in the same form |
+| `planPractice` | Rotates active ideas and cards independently of the review schedule |
 | `createQueue`, `answerCurrent`, `reconcileQueue` | Session queue: a failed idea comes back later in the same session |
 | `replayReviews`, `stateAfterReview` | Rebuilds the state of an idea from its review history |
 | `retention`, `calibration` | How much is remembered, and how well confidence predicts it |

@@ -4,6 +4,7 @@
     "build": { "dependsOn": ["^build"], "outputs": ["dist/**"] },
     "typecheck": { "dependsOn": ["^build"] },
     "test": { "dependsOn": ["^build"] },
+    "@mnemia/scheduler#test": { "dependsOn": ["build"] },
     "lint": {},
     "dev": { "cache": false, "persistent": true }
   }

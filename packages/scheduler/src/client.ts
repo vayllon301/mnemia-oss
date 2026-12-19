@@ -37,4 +37,5 @@ export { reviewsByDay, streak, type DayReviews, type Streak, type StreakOptions 
 export { calendarDay, formatCalendarDay, isValidTimeZone } from "./time.js";
 export type { SchedulingState } from "./fsrs.js";
 export type { LearningProgress } from "./progress.js";
-export type { NextSessions, ScheduledIdea, SessionPreview } from "./session.js";
+export type { NextSessions, ScheduledIdea, SessionMinutes, SessionPreview } from "./session.js";
+export type { WeeklyDifficultyExample, WeeklySpacedSuccessExample, WeeklySummary } from "./weekly.js";

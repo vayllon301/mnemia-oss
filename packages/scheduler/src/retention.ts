@@ -21,7 +21,144 @@ export interface RetentionOptions {
   scheduler?: Scheduler;
 }
 
+export type RetentionReviewInput = Pick<Review, "id" | "ideaId" | "grade" | "reviewedAt"> & {
+  form?: Review["form"];
+};
+
+export interface SpacedReviewEvent {
+  id: string;
+  ideaId: string;
+  grade: Review["grade"];
+  reviewedAt: string;
+  form?: Review["form"];
+  /** Días completos transcurridos desde el repaso anterior de la idea (`>= 1`). */
+  elapsedDays: number;
+  hit: boolean;
+}
+
+export interface RetentionAnalysis {
+  rate: number | null;
+  total: number;
+  hits: number;
+  events: SpacedReviewEvent[];
+}
+
 const MS_PER_DAY = 86_400_000;
+
+/**
+ * Reproduce el historial con FSRS una sola vez y devuelve tanto la tasa de
+ * retención en recuperaciones espaciadas como los eventos que cualificaron
+ * (idea asentada, `>= 24 h` desde el repaso anterior y hecho en su vencimiento
+ * o después). Compartido entre `retention` y el resumen semanal (`weeklySummary`).
+ */
+export function analyzeRetention(
+  reviews: readonly RetentionReviewInput[],
+  now: Date = new Date(),
+  { days = 30, scheduler }: RetentionOptions = {},
+): RetentionAnalysis {
+  if (reviews.length === 0) return { rate: null, total: 0, hits: 0, events: [] };
+  const nowMs = now.getTime();
+  const cutoff = nowMs - days * MS_PER_DAY;
+  const inWindowIds = new Set<string>();
+  for (const r of reviews) {
+    if (inWindowIds.has(r.ideaId)) continue;
+    const at = Date.parse(r.reviewedAt);
+    if (at >= cutoff && at <= nowMs) inWindowIds.add(r.ideaId);
+  }
+  if (inWindowIds.size === 0) return { rate: null, total: 0, hits: 0, events: [] };
+  const byIdea = new Map<string, RetentionReviewInput[]>();
+  for (const r of reviews) {
+    if (!inWindowIds.has(r.ideaId)) continue;
+    const list = byIdea.get(r.ideaId);
+    if (list) list.push(r);
+    else byIdea.set(r.ideaId, [r]);
+  }
+  const fsrsEngine = scheduler ? getFsrsEngine(scheduler) : defaultFsrsEngine;
+  let total = 0;
+  let hits = 0;
+  const events: SpacedReviewEvent[] = [];
+  for (const list of byIdea.values()) {
+    if (list.length < 2) continue;
+    const ordered: { id: string; ideaId: string; grade: Review["grade"]; reviewedAt: string; form?: Review["form"]; at: number }[] = [];
+    let sorted = true;
+    let prevAt = -Infinity;
+    let prevId = "";
+    for (let i = 0; i < list.length; i++) {
+      const r = list[i]!;
+      const at = Date.parse(r.reviewedAt);
+      if (at > nowMs) continue;
+      if (ordered.length > 0 && (at < prevAt || (at === prevAt && compareCodePoints(r.id, prevId) < 0))) {
+        sorted = false;
+      }
+      ordered.push({
+        id: r.id,
+        ideaId: r.ideaId,
+        grade: r.grade,
+        reviewedAt: r.reviewedAt,
+        ...(r.form !== undefined ? { form: r.form } : {}),
+        at,
+      });
+      prevAt = at;
+      prevId = r.id;
+    }
+    if (ordered.length < 2) continue;
+    if (!sorted) {
+      ordered.sort((a, b) => a.at - b.at || compareCodePoints(a.id, b.id));
+    }
+    if (fsrsEngine) {
+      let card = createEmptyCard(new Date(0));
+      for (let i = 0; i < ordered.length; i++) {
+        const r = ordered[i]!;
+        const elapsedMs = card.last_review ? r.at - card.last_review.getTime() : 0;
+        const dueMs = card.due.getTime();
+        // Hipótesis: un repaso solo cuenta para retención si la idea ya había vencido (`r.at >= dueMs`).
+        if (r.at >= cutoff && card.state === FsrsState.Review && elapsedMs >= MS_PER_DAY && r.at >= dueMs) {
+          const hit = r.grade !== "again";
+          total += 1;
+          if (hit) hits += 1;
+          events.push({
+            id: r.id,
+            ideaId: r.ideaId,
+            grade: r.grade,
+            reviewedAt: r.reviewedAt,
+            ...(r.form !== undefined ? { form: r.form } : {}),
+            elapsedDays: Math.floor(elapsedMs / MS_PER_DAY),
+            hit,
+          });
+        }
+        if (i + 1 < ordered.length) {
+          card = fsrsEngine.next(card, new Date(r.at), gradeToRating[r.grade]).card;
+        }
+      }
+    } else {
+      let state = newSchedulingState(new Date(0));
+      for (let i = 0; i < ordered.length; i++) {
+        const r = ordered[i]!;
+        const elapsedMs = state.lastReview ? r.at - Date.parse(state.lastReview) : 0;
+        const dueMs = Date.parse(state.due);
+        // Hipótesis: un repaso solo cuenta para retención si la idea ya había vencido (`r.at >= dueMs`).
+        if (r.at >= cutoff && state.phase === "review" && elapsedMs >= MS_PER_DAY && r.at >= dueMs) {
+          const hit = r.grade !== "again";
+          total += 1;
+          if (hit) hits += 1;
+          events.push({
+            id: r.id,
+            ideaId: r.ideaId,
+            grade: r.grade,
+            reviewedAt: r.reviewedAt,
+            ...(r.form !== undefined ? { form: r.form } : {}),
+            elapsedDays: Math.floor(elapsedMs / MS_PER_DAY),
+            hit,
+          });
+        }
+        if (i + 1 < ordered.length) {
+          state = scheduler!.review(state, r.grade, new Date(r.at));
+        }
+      }
+    }
+  }
+  return { rate: total === 0 ? null : hits / total, total, hits, events };
+}
 
 /**
  * Retención real sobre recuperaciones espaciadas en los últimos `days` días
@@ -48,82 +185,9 @@ const MS_PER_DAY = 86_400_000;
  * saltan antes de repetir su historial.
  */
 export function retention(
-  reviews: Pick<Review, "id" | "ideaId" | "grade" | "reviewedAt">[],
+  reviews: readonly RetentionReviewInput[],
   now: Date = new Date(),
-  { days = 30, scheduler }: RetentionOptions = {},
+  options: RetentionOptions = {},
 ): number | null {
-  if (reviews.length === 0) return null;
-  const nowMs = now.getTime();
-  const cutoff = nowMs - days * MS_PER_DAY;
-  const inWindowIds = new Set<string>();
-  for (const r of reviews) {
-    if (inWindowIds.has(r.ideaId)) continue;
-    const at = Date.parse(r.reviewedAt);
-    if (at >= cutoff && at <= nowMs) inWindowIds.add(r.ideaId);
-  }
-  if (inWindowIds.size === 0) return null;
-  const byIdea = new Map<string, Pick<Review, "id" | "grade" | "reviewedAt">[]>();
-  for (const r of reviews) {
-    if (!inWindowIds.has(r.ideaId)) continue;
-    const list = byIdea.get(r.ideaId);
-    if (list) list.push(r);
-    else byIdea.set(r.ideaId, [r]);
-  }
-  const fsrsEngine = scheduler ? getFsrsEngine(scheduler) : defaultFsrsEngine;
-  let total = 0;
-  let hits = 0;
-  for (const list of byIdea.values()) {
-    if (list.length < 2) continue;
-    const ordered: { id: string; grade: Review["grade"]; at: number }[] = [];
-    let sorted = true;
-    let prevAt = -Infinity;
-    let prevId = "";
-    for (let i = 0; i < list.length; i++) {
-      const r = list[i]!;
-      const at = Date.parse(r.reviewedAt);
-      if (at > nowMs) continue;
-      if (ordered.length > 0 && (at < prevAt || (at === prevAt && compareCodePoints(r.id, prevId) < 0))) {
-        sorted = false;
-      }
-      ordered.push({ id: r.id, grade: r.grade, at });
-      prevAt = at;
-      prevId = r.id;
-    }
-    if (ordered.length < 2) continue;
-    if (!sorted) {
-      ordered.sort((a, b) => a.at - b.at || compareCodePoints(a.id, b.id));
-    }
-    if (fsrsEngine) {
-      let card = createEmptyCard(new Date(0));
-      for (let i = 0; i < ordered.length; i++) {
-        const r = ordered[i]!;
-        const elapsedMs = card.last_review ? r.at - card.last_review.getTime() : 0;
-        const dueMs = card.due.getTime();
-        // Hipótesis: un repaso solo cuenta para retención si la idea ya había vencido (`r.at >= dueMs`).
-        if (r.at >= cutoff && card.state === FsrsState.Review && elapsedMs >= MS_PER_DAY && r.at >= dueMs) {
-          total += 1;
-          if (r.grade !== "again") hits += 1;
-        }
-        if (i + 1 < ordered.length) {
-          card = fsrsEngine.next(card, new Date(r.at), gradeToRating[r.grade]).card;
-        }
-      }
-    } else {
-      let state = newSchedulingState(new Date(0));
-      for (let i = 0; i < ordered.length; i++) {
-        const r = ordered[i]!;
-        const elapsedMs = state.lastReview ? r.at - Date.parse(state.lastReview) : 0;
-        const dueMs = Date.parse(state.due);
-        // Hipótesis: un repaso solo cuenta para retención si la idea ya había vencido (`r.at >= dueMs`).
-        if (r.at >= cutoff && state.phase === "review" && elapsedMs >= MS_PER_DAY && r.at >= dueMs) {
-          total += 1;
-          if (r.grade !== "again") hits += 1;
-        }
-        if (i + 1 < ordered.length) {
-          state = scheduler!.review(state, r.grade, new Date(r.at));
-        }
-      }
-    }
-  }
-  return total === 0 ? null : hits / total;
+  return analyzeRetention(reviews, now, options).rate;
 }

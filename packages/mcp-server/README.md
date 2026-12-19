@@ -63,12 +63,24 @@ otherwise 24 hours later), once you have accepted it. When nothing is due,
 active ideas are waiting, `nextDue` is when the first of them is due (`null` if there
 are none) and `inbox` is how many ideas you have not accepted yet.
 
+For a short review, call `get_review_session` with `minutes` set to 2, 5 or 10.
+For a backlog, use `allDue: true` to review up to 100 previously started ideas
+at a time. Choose one option and omit `limit`. Record the answers before
+requesting another batch.
+
+With an `again` grade, `record_review` accepts an optional `failureReason`
+chosen by the learner (`forgot`, `confused`, `could_not_apply`,
+`did_not_understand` or `unclear_card`). Ask before recording the review and
+leave the field out if they skip it. The reason has no effect on scheduling.
+With a time zone set, `get_stats` includes a seven-day summary and can suggest
+an idea and a specific form to practice. Keep practice out of `record_review`.
+
 ## Learning across subjects
 
 Try “Find two ideas I know from different subjects. Let me work out the
 connection, its limits and a prediction in a new case.” Clients with MCP
 prompts also offer `learning_connect`, `learning_analogy`, `learning_tension`,
-`learning_study`, `learning_health` and `learning_teach`.
+`learning_study`, `learning_health`, `learning_apply` and `learning_teach`.
 
 `get_learning_context` is read-only. It returns active ideas for the signed-in
 person, optionally scoped by `notebookId`. Each group defaults to 8 entries
@@ -78,6 +90,7 @@ person, optionally scoped by `notebookId`. Each group defaults to 8 entries
 | --- | --- |
 | `teach` | Up to five active ideas relevant to an explanation, including linked prerequisites or contrasts, last attempt and misses in 30 days |
 | `study` (default) | Ready count, ideas in learning or relearning, misses in the last 30 days, weak prerequisites of struggling ideas and a sample of settled ideas |
+| `apply` | Ideas and key points for a fresh scenario. Ask for a decision, wait for the attempt and show a worked answer. |
 | `connect` | Settled ideas sampled across notebooks and topics (with notebook titles, rubrics and existing links) to compare across contexts |
 | `analogy` | A familiar example for learning a concept in the conversation or an unfamiliar saved idea |
 | `tension` | Settled ideas to examine for competing objectives, exceptions and changes of assumptions |
@@ -100,6 +113,8 @@ separate from a scheduled review because titles and rubrics can reveal answers.
 
 Health signals are prompts for inspection. Check the actual cards and ask
 for approval before making any change. Nothing is automatically merged or saved.
+If a proposal overlaps with a saved idea, compare the answers. When one answer
+works for both, offer to add a card with `add_cards` and keep the learner’s progress.
 
 ## Use your own storage
 

@@ -28,6 +28,132 @@ export const DEEP_SESSION_DEFAULT_LIMIT = 50;
 /** Máximo absoluto de ideas por sesión que devuelve el planificador en una llamada. */
 export const MAX_SESSION_LIMIT = 100;
 
+/** Presupuestos de tiempo explícitos (en minutos) admitidos por sesión de repaso. */
+export const SESSION_MINUTE_BUDGETS = [2, 5, 10] as const;
+export type SessionMinutes = (typeof SESSION_MINUTE_BUDGETS)[number];
+
+/** Rango válido de duración de un repaso para estimar tiempos por ritmo: 1 s a 300 s. */
+export const MIN_VALID_DURATION_MS = 1_000;
+export const MAX_VALID_DURATION_MS = 300_000;
+
+/** Máximo de repasos recientes considerados al estimar la duración mediana y los reintentos. */
+export const RECENT_DURATION_SAMPLE_LIMIT = 200;
+
+/**
+ * Hipótesis sin datos de uso detrás para presupuestos de tiempo por ritmo:
+ * - Prior de duración por idea: 20 s en ritmo ligero (alineado con `estimateLightMinutes`)
+ *   y 60 s en ritmo profundo (respuesta escrita y formas más exigentes).
+ * - Contracción empírica (peso de prior = 10 muestras) sobre la mediana robusta de duraciones
+ *   válidas (`1 s..300 s`) de los últimos 200 repasos de la cuenta, filtrando por ritmo, para que pocas muestras
+ *   o pausas largas no disparen el presupuesto.
+ * - Sobrecoste acotado por reintentos dentro de la sesión: si una idea se falla (`again`) vuelve
+ *   más tarde en la cola; estimamos la tasa reciente de fallos contraída a 0 (peso 10) y acotamos
+ *   el recargo a +50 % (`MAX_RETRY_OVERHEAD = 0.5`) para no vaciar la sesión con rachas malas.
+ */
+const PRIOR_SECONDS_PER_IDEA: Record<Pace, number> = {
+  light: 20,
+  deep: 60,
+};
+const DURATION_PRIOR_WEIGHT = 10;
+const MISS_PRIOR_WEIGHT = 10;
+const MAX_RETRY_OVERHEAD = 0.5;
+
+export type DurationReviewSample = Pick<Review, "pace" | "grade" | "durationMs" | "reviewedAt">;
+
+/** Comprueba si `minutes` es uno de los presupuestos explícitos admitidos (`2`, `5` o `10`). */
+export function isSessionMinutes(value: number): value is SessionMinutes {
+  return value === 2 || value === 5 || value === 10;
+}
+
+/**
+ * Estima segundos efectivos por idea para `pace` usando la mediana robusta de duraciones válidas
+ * (`1 s..300 s`) en los últimos 200 repasos de la cuenta, filtrando por ritmo, contraída hacia el prior del ritmo
+ * (20 s ligero, 60 s profundo), más un recargo acotado por reintentos de fallos (`again`).
+ */
+export function estimateSecondsPerIdea(
+  pace: Pace,
+  recentReviews: readonly DurationReviewSample[] = [],
+  now: Date = new Date(),
+): number {
+  const priorSec = PRIOR_SECONDS_PER_IDEA[pace];
+  if (recentReviews.length === 0) return priorSec;
+  const nowMs = now.getTime();
+  // Si llegan más de 200 repasos (por ejemplo, de un almacén en memoria), quedarnos con los 200 más recientes <= now.
+  let pool: readonly DurationReviewSample[];
+  if (recentReviews.length > RECENT_DURATION_SAMPLE_LIMIT) {
+    const dated: { review: DurationReviewSample; at: number }[] = [];
+    for (const r of recentReviews) {
+      const at = Date.parse(r.reviewedAt);
+      if (Number.isFinite(at) && at <= nowMs) dated.push({ review: r, at });
+    }
+    dated.sort((a, b) => b.at - a.at);
+    pool = dated.slice(0, RECENT_DURATION_SAMPLE_LIMIT).map((d) => d.review);
+  } else {
+    pool = recentReviews;
+  }
+
+  const durationsSec: number[] = [];
+  let paceTotal = 0;
+  let paceMisses = 0;
+  for (const r of pool) {
+    const at = Date.parse(r.reviewedAt);
+    if (!Number.isFinite(at) || at > nowMs) continue;
+    if (r.pace !== pace) continue;
+    paceTotal += 1;
+    if (r.grade === "again") paceMisses += 1;
+    if (
+      r.durationMs !== undefined &&
+      Number.isFinite(r.durationMs) &&
+      r.durationMs >= MIN_VALID_DURATION_MS &&
+      r.durationMs <= MAX_VALID_DURATION_MS
+    ) {
+      durationsSec.push(r.durationMs / 1000);
+    }
+  }
+
+  let baseSec = priorSec;
+  const n = durationsSec.length;
+  if (n > 0) {
+    durationsSec.sort((a, b) => a - b);
+    const mid = Math.floor(n / 2);
+    const medianSec = n % 2 === 1 ? durationsSec[mid]! : (durationsSec[mid - 1]! + durationsSec[mid]!) / 2;
+    baseSec = (n * medianSec + DURATION_PRIOR_WEIGHT * priorSec) / (n + DURATION_PRIOR_WEIGHT);
+  }
+
+  const shrunkMissRate = paceTotal > 0 ? paceMisses / (paceTotal + MISS_PRIOR_WEIGHT) : 0;
+  const retryOverhead = Math.min(MAX_RETRY_OVERHEAD, shrunkMissRate);
+  return baseSec * (1 + retryOverhead);
+}
+
+/**
+ * Minutos estimados para una sesión de `itemCount` ideas en `pace`, usando `estimateSecondsPerIdea`.
+ */
+export function estimateSessionMinutes(
+  itemCount: number,
+  pace: Pace,
+  recentReviews: readonly DurationReviewSample[] = [],
+  now: Date = new Date(),
+): number {
+  if (itemCount <= 0) return 0;
+  const secPerIdea = estimateSecondsPerIdea(pace, recentReviews, now);
+  return Math.ceil((itemCount * secPerIdea) / 60);
+}
+
+/**
+ * Cuántas ideas caben en un presupuesto explícito de `minutes` (2, 5 o 10) para `pace`.
+ * Siempre devuelve al menos 1 (para evitar sesiones vacías cuando hay ideas listas) y como mucho `MAX_SESSION_LIMIT` (100).
+ */
+export function sessionBudgetLimit(
+  minutes: SessionMinutes,
+  pace: Pace,
+  recentReviews: readonly DurationReviewSample[] = [],
+  now: Date = new Date(),
+): number {
+  const secPerIdea = estimateSecondsPerIdea(pace, recentReviews, now);
+  const raw = Math.floor((minutes * 60) / secPerIdea);
+  return Math.max(1, Math.min(MAX_SESSION_LIMIT, raw));
+}
+
 export interface SessionOptions {
   /** Máximo de ideas en la sesión. Por defecto, `LIGHT_SESSION_SIZE`. */
   limit?: number;
@@ -130,10 +256,13 @@ function attachPrerequisites(
   activeById: ReadonlyMap<string, ScheduledIdea>,
   limit: number,
   nowMs: number,
+  dueOnly = false,
 ): Map<string, string[]> {
   // Retroceso a prerrequisitos (solo con `useLinks`, ritmo profundo): si una
   // idea vencida se resiste y tiene un prerrequisito activo listo (no nuevo con
   // fecha futura), se trae a la sesión justo antes para comprobar la base.
+  // Con `dueOnly` (`allDue`), no se añaden ideas no vencidas ni nuevas: solo se
+  // respeta el orden de prerrequisitos que ya estén entre las vencidas.
   const prereqBefore = new Map<string, string[]>();
   if (pickedDue.length === 0) return prereqBefore;
   const dueIds = new Set(pickedDue.map((i) => i.idea.id));
@@ -146,6 +275,7 @@ function attachPrerequisites(
       if (!prereq) continue;
       // Respetar siempre la espera deliberada de ideas nuevas con fecha futura.
       if (prereq.state.phase === "new" && Date.parse(prereq.state.due) > nowMs) continue;
+      if (dueOnly && !dueIds.has(prereq.idea.id)) continue;
       const list = prereqBefore.get(item.idea.id) ?? [];
       if (!list.includes(prereq.idea.id)) list.push(prereq.idea.id);
       prereqBefore.set(item.idea.id, list);
@@ -198,6 +328,7 @@ function selectSession(
     ahead = false,
     useLinks = false,
   }: SessionOptions,
+  dueOnly = false,
 ) {
   const t = now.getTime();
   const dueAt = (i: ScheduledIdea) => Date.parse(i.state.due);
@@ -214,12 +345,15 @@ function selectSession(
     }
   }
   dueEntries.sort((a, b) => a.key - b.key || a.dueMs - b.dueMs);
+  const totalDue = dueEntries.length;
   const pickedDue = dueEntries.slice(0, limit).map(({ item }) => item);
 
-  const prereqBefore = useLinks ? attachPrerequisites(pickedDue, getActiveById(), limit, t) : new Map<string, string[]>();
+  const prereqBefore = useLinks
+    ? attachPrerequisites(pickedDue, getActiveById(), limit, t, dueOnly)
+    : new Map<string, string[]>();
 
   const pickedIds = new Set(pickedDue.map((i) => i.idea.id));
-  const slots = Math.min(newLimit, Math.max(0, limit - pickedDue.length));
+  const slots = dueOnly ? 0 : Math.min(newLimit, Math.max(0, limit - pickedDue.length));
   const fresh =
     slots > 0 ? active.filter((i) => i.state.phase === "new" && dueAt(i) <= t && !pickedIds.has(i.idea.id)) : [];
   // Prerrequisitos al introducir nuevas: una idea nueva cuyo prerrequisito activo
@@ -230,7 +364,7 @@ function selectSession(
   const pickedFresh = interleave ? interleaveByTopic(freshPool, slots) : freshPool.slice(0, slots);
   for (const item of pickedFresh) pickedIds.add(item.idea.id);
 
-  const room = Math.max(0, limit - pickedDue.length - pickedFresh.length);
+  const room = dueOnly ? 0 : Math.max(0, limit - pickedDue.length - pickedFresh.length);
   let pickedAhead: ScheduledIdea[] = [];
   if (ahead && room > 0) {
     const aheadEntries: { item: ScheduledIdea; dueMs: number; key: number }[] = [];
@@ -244,7 +378,7 @@ function selectSession(
     aheadEntries.sort((a, b) => a.key - b.key || a.dueMs - b.dueMs);
     pickedAhead = aheadEntries.slice(0, room).map(({ item }) => item);
   }
-  return { due: pickedDue, fresh: pickedFresh, early: pickedAhead, prereqBefore };
+  return { due: pickedDue, fresh: pickedFresh, early: pickedAhead, prereqBefore, totalDue };
 }
 
 /**
@@ -522,6 +656,18 @@ export interface PlanSessionOptions extends SessionOptions {
    * vencidas cuando la persona repasó por última vez.
    */
   lastReviewedAt?: Date | string | null;
+  /**
+   * Presupuesto explícito de tiempo en minutos (`2`, `5` o `10`). Ignora `sessionSize`,
+   * acotado por `MAX_SESSION_LIMIT` (100). Incompatible con `allDue`, `limit` y `ahead`.
+   */
+  minutes?: SessionMinutes;
+  /**
+   * Cuando es `true`, devuelve solo ideas ya empezadas y vencidas (sin nuevas ni adelantadas),
+   * ignorando `sessionSize`, hasta `MAX_SESSION_LIMIT` (100). Incompatible con `minutes`, `limit` y `ahead`.
+   */
+  allDue?: boolean;
+  /** Repasos recientes (hasta 200) para estimar la duración mediana por ritmo y el recargo por fallos. */
+  recentReviews?: readonly DurationReviewSample[];
 }
 
 export interface PlannedSessionItem {
@@ -533,6 +679,12 @@ export interface PlannedSession {
   items: PlannedSessionItem[];
   /** Solo en ligero: idea reservada fuera de `items` y ofrecida al final con tarjeta profunda. */
   bridge?: PlannedSessionItem;
+  /** Solo con presupuesto explícito (`minutes` o `allDue`): total de ideas ya empezadas y vencidas en el ámbito. */
+  totalDue?: number;
+  /** Solo con presupuesto explícito (`minutes` o `allDue`): cierto si quedaron ideas vencidas fuera de esta sesión. */
+  hasMoreDue?: boolean;
+  /** Solo con presupuesto explícito (`minutes` o `allDue`): duración estimada de esta sesión en minutos. */
+  estimatedMinutes?: number;
 }
 
 /** Tope de ideas de una sesión según su ritmo (ver `planSession`). */
@@ -556,6 +708,9 @@ function limitFor(pace: Pace, sessionSize: number, limit: number | undefined): n
  * - Con `ahead`, el sitio libre se completa con ideas que aún no tocan (ver
  *   `buildSession`) y no hay tarjeta puente: reservarla dejaría una idea
  *   vencida, quizá la única, como opcional detrás de lo adelantado.
+ * - Con `minutes` (`2`, `5` o `10`) o `allDue: true`, se ignora `sessionSize`
+ *   (siempre acotado por `MAX_SESSION_LIMIT`), se añaden `totalDue`, `hasMoreDue`
+ *   y `estimatedMinutes` y se rechazan conflictos con `limit`, `ahead` o entre sí.
  */
 export function planSession(
   items: ScheduledIdea[],
@@ -571,26 +726,54 @@ export function planSession(
     useLinks,
     recalledIds,
     lastReviewedAt: lastReviewOpt,
+    minutes,
+    allDue = false,
+    recentReviews,
   }: PlanSessionOptions = {},
 ): PlannedSession {
-  const effectiveLimit = limitFor(pace, sessionSize, limit);
-  const effectiveNewLimit = newLimit ?? newLimitForSession(sessionSize);
+  if (minutes !== undefined && !isSessionMinutes(minutes)) {
+    throw new RangeError("minutes must be 2, 5, or 10");
+  }
+  if (minutes !== undefined && allDue) {
+    throw new RangeError("minutes and allDue cannot be combined");
+  }
+  const hasExplicitBudget = minutes !== undefined || allDue;
+  if (hasExplicitBudget && limit !== undefined) {
+    throw new RangeError("minutes and allDue cannot be combined with limit");
+  }
+  if (hasExplicitBudget && ahead) {
+    throw new RangeError("minutes and allDue cannot be combined with ahead");
+  }
+
+  const effectiveLimit = allDue
+    ? MAX_SESSION_LIMIT
+    : minutes !== undefined
+      ? sessionBudgetLimit(minutes, pace, recentReviews ?? [], now)
+      : limitFor(pace, sessionSize, limit);
+  const effectiveNewLimit = allDue
+    ? 0
+    : newLimit ?? newLimitForSession(minutes !== undefined ? effectiveLimit : sessionSize);
   const effectiveUseLinks = useLinks ?? pace === "deep";
 
-  const { due, fresh, early, prereqBefore } = selectSession(items, now, {
-    limit: effectiveLimit,
-    newLimit: effectiveNewLimit,
-    interleave,
-    ahead,
-    useLinks: effectiveUseLinks,
-    ...(retrievability ? { retrievability } : {}),
-  });
+  const { due, fresh, early, prereqBefore, totalDue } = selectSession(
+    items,
+    now,
+    {
+      limit: effectiveLimit,
+      newLimit: effectiveNewLimit,
+      interleave,
+      ahead,
+      useLinks: effectiveUseLinks,
+      ...(retrievability ? { retrievability } : {}),
+    },
+    allDue,
+  );
 
   // Hipótesis: solo reservamos puente si hay al menos otra idea en `items` y la
   // candidata venció después del último repaso de la cuenta; si se salta tras
   // repasar otras ideas, en la siguiente sesión ya no se reserva y entra en `items`.
   let bridgePick: BridgeSelection | undefined;
-  if (pace === "light" && !ahead && due.length + fresh.length >= 2 && recalledIds) {
+  if (pace === "light" && !hasExplicitBudget && !ahead && due.length + fresh.length >= 2 && recalledIds) {
     const fallbackLastReviewMs = lastReviewOpt === undefined ? latestStateReviewMs(items, now.getTime()) : undefined;
     const effectiveLastReviewedAt =
       lastReviewOpt !== undefined ? lastReviewOpt : fallbackLastReviewMs !== undefined ? new Date(fallbackLastReviewMs) : null;
@@ -599,10 +782,25 @@ export function planSession(
 
   const remainingDue = bridgePick ? due.filter((entry) => entry.idea.id !== bridgePick.item.idea.id) : due;
   const ordered = orderSession(remainingDue, fresh, early, interleave, effectiveUseLinks, prereqBefore);
+  const plannedItems = ordered.map((entry) => ({ entry, card: pickCard(entry.idea, entry.state, pace) }));
 
+  if (!hasExplicitBudget) {
+    return {
+      items: plannedItems,
+      ...(bridgePick ? { bridge: { entry: bridgePick.item, card: bridgePick.card } } : {}),
+    };
+  }
+
+  // Un presupuesto explícito reserva todo el tiempo para las preguntas del ritmo
+  // elegido. Una puente opcional podría dejar una vencida fuera de «todas».
+  const includedDue = plannedItems.filter(({ entry }) =>
+    entry.state.phase !== "new" && Date.parse(entry.state.due) <= now.getTime(),
+  ).length;
   return {
-    items: ordered.map((entry) => ({ entry, card: pickCard(entry.idea, entry.state, pace) })),
-    ...(bridgePick ? { bridge: { entry: bridgePick.item, card: bridgePick.card } } : {}),
+    items: plannedItems,
+    totalDue,
+    hasMoreDue: totalDue > includedDue,
+    estimatedMinutes: estimateSessionMinutes(plannedItems.length, pace, recentReviews ?? [], now),
   };
 }
 
@@ -610,6 +808,13 @@ export function planSession(
 export interface PracticeRecord {
   count: number;
   lastAt: string;
+}
+
+/** Idea sugerida que debe abrir la práctica apuntando a la forma que se resistió. */
+export interface PracticeTarget {
+  ideaId: string;
+  /** Forma objetivo (incluidas formas profundas); si la idea no tiene tarjeta en esa forma, cae a `pickCard`. */
+  form?: Form;
 }
 
 export interface PracticeOptions {
@@ -622,6 +827,11 @@ export interface PracticeOptions {
   retrievability?: (state: SchedulingState, now: Date) => number;
   /** Prácticas anteriores, por id de idea. */
   practiced?: ReadonlyMap<string, PracticeRecord>;
+  /**
+   * Idea prioritaria (por ejemplo la sugerida por `learningProgress`): va primera y apunta
+   * a su forma fallada rotando entre sus tarjetas disponibles, sin forzar al resto de ideas.
+   */
+  target?: PracticeTarget;
 }
 
 /**
@@ -639,10 +849,15 @@ export interface PracticeOptions {
 export function planPractice(
   items: ScheduledIdea[],
   now: Date = new Date(),
-  { pace = "light", sessionSize = LIGHT_SESSION_SIZE, limit, retrievability, practiced }: PracticeOptions = {},
+  { pace = "light", sessionSize = LIGHT_SESSION_SIZE, limit, retrievability, practiced, target }: PracticeOptions = {},
 ): PlannedSessionItem[] {
-  const picked = items
-    .filter((i) => !i.status || i.status === "active")
+  const effectiveLimit = limitFor(pace, sessionSize, limit);
+  const active = items.filter((i) => !i.status || i.status === "active");
+  const targetItem = target ? active.find((i) => i.idea.id === target.ideaId) : undefined;
+  const pool = targetItem ? active.filter((i) => i.idea.id !== targetItem.idea.id) : active;
+  const restLimit = targetItem ? Math.max(0, effectiveLimit - 1) : effectiveLimit;
+
+  const pickedRest = pool
     .map((item) => {
       const record = practiced?.get(item.idea.id);
       return {
@@ -652,10 +867,18 @@ export function planPractice(
       };
     })
     .sort((a, b) => a.last - b.last || a.recall - b.recall)
-    .slice(0, limitFor(pace, sessionSize, limit))
+    .slice(0, restLimit)
     .map(({ item }) => item);
-  return interleaveByTopic(picked).map((entry) => {
+
+  const ordered = targetItem && effectiveLimit > 0 ? [targetItem, ...interleaveByTopic(pickedRest)] : interleaveByTopic(pickedRest);
+  return ordered.map((entry) => {
     const reps = entry.state.reps + (practiced?.get(entry.idea.id)?.count ?? 0);
+    if (targetItem && entry.idea.id === targetItem.idea.id && target?.form) {
+      const matching = entry.idea.cards.filter((c) => c.form === target.form);
+      if (matching.length > 0) {
+        return { entry, card: matching[reps % matching.length]! };
+      }
+    }
     return { entry, card: pickCard(entry.idea, { ...entry.state, reps }, pace) };
   });
 }

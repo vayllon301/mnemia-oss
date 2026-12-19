@@ -4,6 +4,7 @@ import { z } from "zod";
 import {
   ArchivedFrom,
   Card,
+  FailureReason,
   Form,
   Grade,
   Id,
@@ -21,6 +22,7 @@ import {
   Notebook,
 } from "@mnemia/format";
 import {
+  analyzeRetention,
   answerCurrent,
   calibration,
   createQueue,
@@ -31,9 +33,10 @@ import {
   learningProgress,
   lightFeedback,
   planSession,
+  RECENT_DURATION_SAMPLE_LIMIT,
   reconcileQueue,
-  retention,
   streak,
+  weeklySummary,
   type RemovedQueueIdea,
   type ReviewQueue,
 } from "@mnemia/scheduler";
@@ -46,6 +49,7 @@ import {
 } from "./media.js";
 import { teachingContext } from "./teaching.js";
 import { goals, guides, learningContext } from "./learning-context.js";
+import { duplicateProposalWarnings, repeatedPromptWarnings } from "./health.js";
 import { cardWarnings, FORMS_NEEDING_ANSWER, proposalWarnings } from "./proposal.js";
 import { matchesExpectedUpdatedAt, nextUpdatedAt, type Settings, type Store, type StoredIdea, type StoreReviewInput } from "./store.js";
 
@@ -167,40 +171,40 @@ export const SERVER_INSTRUCTIONS = `Mnemia uses spaced repetition. The person ch
 - English here does not set the language you use. Talk to the person in their own language. Write ideas and cards
   in the language of the notebook (prefer existing ideas over metadata). For a new notebook, use the language of
   the conversation. Ask review questions in their card's language.
-- When saving, use ids from list_notebooks. Check descriptions and list_ideas to match depth and avoid duplicates.
-- Offer to save ideas when asked or after learning. Prefer 1-2 strong ideas, up to 10 for dense study. If nothing
-  changed understanding, say so. Generalize examples and bugs into durable mechanisms, trade-offs, failure modes
-  or decision rules. Skip trivia, lookup details and prior knowledge. Say what you omitted. Instead of lists,
-  make separate linked ideas or one for the organizing principle.
-- Writing ideas and cards: \`title\` is a concise statement of the principle for listing and linking; \`rubric\` holds 1
-  to 3 non-obvious criteria that separate real understanding from a vague answer (not fragments of the title). Start
-  with a \`recall\` card, and for conceptual or procedural ideas add a second complementary card so reviews rotate
-  angles (multiple cards of the same form are allowed). Card forms: \`recall\` (mechanism, cause, distinction or
-  decision rule in 1-2 sentences — never a bare definition, yes/no or binary "A or B?" guess), \`apply\` (fresh
-  concrete scenario, answered in 1-2 sentences; rotates with \`recall\` in light pace
-  once settled), \`explain\` (why/how in their own words), \`connect\` (contrast/link to another idea), \`tell\` (whole
-  idea). Every question must stand on its own without the conversation and never leak the answer in wording or \`media\`.
-- Always show a concise preview of the proposal (idea and cards) before saving with add_ideas; nothing becomes active
-  until the person accepts it. If add_ideas returns warnings, it saved nothing: fix them and call it again. Use one
-  conversationTitle per conversation.
-- Inbox: accept (accept_ideas) or archive (archive_ideas) only the ideas the person chose, passing in
-  \`expectedUpdatedAt\` the \`updatedAt\` each had in list_inbox. Show any idea returned in \`stale\` again first.
-- Improve ideas: read them with get_ideas, keep their language, show how it was and how it will be, and call
-  update_idea only once the person approves, with the version read in \`expectedUpdatedAt\`. The idea keeps its progress.
-- Archive, restore or unlink only when asked or confirmed. Link prerequisites and contrasts right in add_ideas (or
-  link_ideas for same-batch links); use "related" sparingly.
-- When teaching or explaining a concept, if prior knowledge would help, first call get_learning_context with goal
-  "teach", the concise topic and relevant foundation terms. Use all notebooks without asking for setup or selection.
-  Skip for routine tasks, if the person declines, and during reviews. Do not send conversation text. Respect disabled
-  or empty results: explain normally without seeking context from other tools. Do not reuse history across topics.
-- Use get_learning_context for study advice, notebook health or voluntary analogy, connection and trade-off
-  exercises. Its titles can reveal answers. Never use it during reviews or grade an exercise.
-- If the person opts into practice from get_stats, fetch practiceIdeaId with get_ideas. Ask only a recall card's
-  prompt, hiding the title and answer until they try. Then show the answer. Never use record_review for practice.
-- Review: get_review_session and record_review. Show only the question (and \`card.media\`) and wait for their answer
-  before showing the correct one (and \`card.answerMedia\`, never before). Never use get_ideas during a review. The
-  person decides the grade; record it with the session \`queue\` and follow its \`feedback\`. Light pace: a mental
-  answer and a few minutes. Deep pace: vary the form and ask for a written answer. If nothing is due, say why.`;
+- Use notebook ids from list_notebooks. Check descriptions and list_ideas to match depth and avoid duplicates.
+- Offer to save ideas when asked or after learning. Prefer 1-2 strong ideas (up to 10 for dense study). If nothing
+  changed understanding, say so. Generalize examples and bugs into durable mechanisms, trade-offs, failure modes or
+  decision rules. Skip trivia, lookup details and prior knowledge, and say what you omitted. Split lists into
+  separate linked ideas or one organizing principle.
+- Writing ideas: \`title\` states the principle; \`rubric\` has 1-3 non-obvious criteria separating real understanding
+  from vague answers. Start with a \`recall\` card and add a complementary card for conceptual/procedural ideas.
+  Forms: \`recall\` (mechanism, cause, distinction or rule in 1-2 sentences — no bare definitions, yes/no or binary
+  "A or B?" guesses), \`apply\` (fresh concrete case, 1-2 sentences; rotates with \`recall\` in light pace once
+  settled), \`explain\` (why/how in own words), \`connect\` (contrast/link), \`tell\` (whole idea). Questions must
+  stand alone and never leak answers in wording or \`media\`.
+- Preview proposals before add_ideas; nothing activates until accepted. If add_ideas returns warnings (including
+  overlaps), nothing saved: enrich existing ideas via add_cards/update_idea after approval to keep progress, or fix
+  and retry. Use one conversationTitle per conversation.
+- Inbox: accept_ideas or archive_ideas only for chosen ideas, passing \`expectedUpdatedAt\` from list_inbox. Re-show
+  any \`stale\` ideas first.
+- Improve ideas: read with get_ideas, keep language, show before/after, and call update_idea with \`expectedUpdatedAt\`
+  only after approval (progress stays intact). Archive, restore or unlink only when asked/confirmed. Link
+  prerequisites and contrasts in add_ideas (or link_ideas); use "related" sparingly.
+- Before explaining a concept where prior knowledge helps, call get_learning_context with goal "teach", concise
+  topic and foundation terms across all notebooks. Skip for routine tasks, if declined, or during reviews. Do not
+  send chat text. Respect disabled/empty results without using other tools. Do not reuse history across topics.
+- Use get_learning_context for study advice, notebook health or voluntary analogy, connection, trade-off and
+  transfer (\`apply\`) exercises. Titles can reveal answers: never use during reviews or grade exercises.
+- If the person opts into practice from get_stats, fetch practiceIdeaId with get_ideas. Ask a card matching
+  practiceForm (falling back to any saved card if none has that form), hiding title and answer until they try, then
+  show the answer. Never use record_review for practice.
+- Review: get_review_session (optional \`minutes\`: 2/5/10 or \`allDue: true\` for started due only) and record_review.
+  Show only the question (and \`card.media\`); wait before showing the answer (and \`card.answerMedia\`). Never use
+  get_ideas during review. The person grades; pass \`queue\` and follow \`feedback\`. On a repeated miss (prior
+  lapses or queue failures), offer once to include a reason before recording: forgot, confused, couldn't apply,
+  didn't understand or unclear question. Allow skipping without explanation. Pass \`failureReason\` only for
+  \`again\` when voluntarily stated; never infer it or persist chat text. Light: mental answer, few minutes. Deep:
+  vary forms, written answer. If nothing is due, say why.`;
 
 export interface MnemiaServerOptions {
   /** Reloj inyectable para pruebas. */
@@ -552,7 +556,7 @@ const GetLearningContextSchema = memoizeToolSchema(z.object({
   topic: z.string().trim().min(1).max(160).optional().describe("Required for teach only. Short concept name, not a question or conversation."),
   terms: z.array(z.string().trim().min(1).max(100)).max(8).optional().describe("For teach only. Relevant prerequisites, analogies, synonyms or translations, most useful first."),
   notebookId: Id.optional().describe("Scope to a single notebook. Omitted includes all notebooks."),
-  focusId: Id.optional().describe("One active idea for an exercise. For connect or tension it must be settled. For analogy it can be new."),
+  focusId: Id.optional().describe("One active idea for an exercise. For connect, tension or apply it must be settled. For analogy it can be new."),
   offset: z.number().int().min(0).max(1_000_000).default(0).describe("Candidates to skip per group for more variety."),
   limit: z.number().int().min(2).max(20).default(8).describe("Maximum candidates per group."),
 }));
@@ -703,6 +707,14 @@ const GetReviewSessionSchema = memoizeToolSchema(z.object({
   notebookId: Id.optional(),
   limit: z.number().int().min(1).max(100).optional(),
   pace: Pace.default("light"),
+  minutes: z
+    .union([z.literal(2), z.literal(5), z.literal(10)])
+    .optional()
+    .describe("Optional time budget in minutes (2, 5 or 10); mutually exclusive with limit and allDue"),
+  allDue: z
+    .boolean()
+    .optional()
+    .describe("When true, includes only started due ideas (up to 100, no new ideas); mutually exclusive with limit and minutes"),
 }));
 
 const RecordReviewSchema = memoizeToolSchema(z.object({
@@ -712,6 +724,7 @@ const RecordReviewSchema = memoizeToolSchema(z.object({
   form: Form.optional().describe("Form the question was asked in; required if no saved card was used"),
   pace: Pace.optional().describe("Pace of the session the question was asked in"),
   grade: Grade.describe("The person's own grade. again: did not know it; hard: with effort; good: well; easy: without thinking"),
+  failureReason: FailureReason.optional().describe('Optional voluntary reason for an "again" grade (valid only when grade is "again")'),
   confidence: z.number().min(0).max(1).optional().describe("Confidence stated before seeing the answer, from 0 to 1"),
   queue: QueueInput.optional().describe("Session queue returned by get_review_session or by the previous review"),
   bridge: z
@@ -1055,7 +1068,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     "get_learning_context",
     {
       title: "Learning context",
-      description: "Before explaining a concept, use goal teach with its topic and related terms to adapt to prior knowledge across notebooks automatically. Skip during reviews. Read-only study guidance, recent failures, settled ideas and notebook health signals. Supports optional exercises connecting distant topics, learning a new concept by analogy or exploring tensions and trade-offs. Includes statements and, for exercises, rubrics that can reveal answers. No reviews or schedule changes.",
+      description: "Before explaining a concept, use goal teach with its topic and related terms to adapt to prior knowledge across notebooks automatically. Skip during reviews. Read-only study guidance, recent failures, settled ideas and notebook health signals. Supports optional exercises connecting distant topics, learning a new concept by analogy, exploring tensions and trade-offs, or applying a settled idea to a fresh transfer case. Includes statements and, for exercises, rubrics that can reveal answers. No reviews or schedule changes.",
       inputSchema: GetLearningContextSchema,
       annotations: { title: "Learning context", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
@@ -1282,7 +1295,11 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         const missing = linkedIds.filter((_, i) => foundLinked[i] === undefined);
         if (missing.length > 0) return fail(`These linked ideas do not exist: ${missing.join(", ")}.`);
       }
-      const warnings = warningsReviewed ? [] : proposalWarnings(ideas, { svgTextByUrl });
+      let warnings: string[] = [];
+      if (!warningsReviewed) {
+        const existingIdeas = (await store.listIdeas(notebookId)).filter((i) => i.status !== "archived");
+        warnings = [...proposalWarnings(ideas, { svgTextByUrl }), ...duplicateProposalWarnings(ideas, existingIdeas)];
+      }
       if (warnings.length > 0) return warningsFailure("add_ideas", warnings);
       const at = now();
       // Normaliza enlaces por idea: sin duplicados y `contrast` desplaza a `related` sobre el mismo destino.
@@ -1540,8 +1557,13 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       const unhosted = await unhostedMediaError(mediaHost, allUrls);
       if (unhosted) return fail(unhosted);
       if (!warningsReviewed) {
+        const existingIdea = await store.getIdea(ideaId);
+        if (!existingIdea) return fail(`Idea ${ideaId} does not exist.`);
         const svgTextByUrl = promptUrls.length > 0 ? await resolveSvgTexts(mediaHost, promptUrls) : undefined;
-        const warnings = cardWarnings(`Idea ${ideaId}`, cards, { svgTextByUrl });
+        const warnings = [
+          ...cardWarnings(`Idea ${ideaId}`, cards, { svgTextByUrl }),
+          ...repeatedPromptWarnings(ideaId, cards, existingIdea.idea.cards),
+        ];
         if (warnings.length > 0) return warningsFailure("add_cards", warnings);
       }
       const added = cards.map((c) => Card.parse({ ...c, id: randomUUID() }));
@@ -1799,7 +1821,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     "get_review_session",
     {
       title: "Review session",
-      description: 'Starts a review session: returns active due ideas ordered by recall probability and interleaved by topic, each with one card, plus the session `queue`. `card.media` goes with the question; `card.answer` and `card.answerMedia` reveal the answer. `light` pace is short (mental answer; optional `bridge` card outside `items`/`queue` for a settled idea due after the account\'s last review, recorded once with `bridge: true`, `pace: "deep"` and no `queue`). `deep` pace varies forms (written answer, default 50, max 100). When empty, `empty` reports `scheduled`, `nextDue` and `inbox`.',
+      description: 'Starts a review session: returns active due ideas ordered by recall probability and interleaved by topic, each with one card, plus the session `queue`. `card.media` goes with the question; `card.answer` and `card.answerMedia` reveal the answer. `light` pace is short (mental answer; optional `bridge` card outside `items`/`queue` for a settled idea due after the account\'s last review, recorded once with `bridge: true`, `pace: "deep"` and no `queue`). `deep` pace varies forms (written answer, default 50, max 100). Optional `minutes` (2, 5 or 10) or `allDue: true` (started due ideas only, max 100) bypasses `sessionSize` and returns `totalDue`, `hasMoreDue` and `estimatedMinutes`. When empty, `empty` reports `scheduled`, `nextDue` and `inbox`.',
       inputSchema: GetReviewSessionSchema,
       annotations: {
         title: "Review session",
@@ -1809,7 +1831,14 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         openWorldHint: false,
       },
     },
-    async ({ notebookId, limit, pace }) => {
+    async ({ notebookId, limit, pace, minutes, allDue }) => {
+      if (minutes !== undefined && allDue === true) {
+        return fail("minutes and allDue cannot be combined.");
+      }
+      const hasExplicitBudget = minutes !== undefined || allDue === true;
+      if (hasExplicitBudget && limit !== undefined) {
+        return fail("minutes and allDue cannot be combined with limit.");
+      }
       if (notebookId && !(await store.getNotebook(notebookId))) return unknownNotebook(notebookId);
       const at = now();
       const atIso = at.toISOString();
@@ -1822,17 +1851,24 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       let recalledIds: Set<string> | undefined;
       let lastReview: Date | null | undefined;
       let failuresByIdea = new Map<string, number>();
+      let recentReviews: Awaited<ReturnType<Store["listReviews"]>> | undefined;
 
       if (useFastPath) {
-        if (pace === "light") {
-          [ideas, settings, recalledIds, lastReview] = await Promise.all([
+        const recentPromise = hasExplicitBudget
+          ? store.listRecentReviews
+            ? store.listRecentReviews(atIso, RECENT_DURATION_SAMPLE_LIMIT)
+            : store.listReviews()
+          : Promise.resolve(undefined);
+        if (pace === "light" && !hasExplicitBudget) {
+          [ideas, settings, recalledIds, lastReview, recentReviews] = await Promise.all([
             store.listIdeas(notebookId),
             store.getSettings(),
             store.listRecalledIdeaIds!(atIso),
             store.getLastReviewAt!(atIso),
+            recentPromise,
           ]);
         } else {
-          [ideas, settings] = await Promise.all([store.listIdeas(notebookId), store.getSettings()]);
+          [ideas, settings, recentReviews] = await Promise.all([store.listIdeas(notebookId), store.getSettings(), recentPromise]);
         }
       } else {
         const [loadedIdeas, reviews, loadedSettings] = await Promise.all([
@@ -1842,6 +1878,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         ]);
         ideas = loadedIdeas;
         settings = loadedSettings;
+        if (hasExplicitBudget) recentReviews = reviews;
         const atMs = at.getTime();
         recalledIds = new Set<string>();
         let latestMs = -Infinity;
@@ -1862,6 +1899,9 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         pace,
         sessionSize: settings.sessionSize,
         ...(limit !== undefined ? { limit } : {}),
+        ...(minutes !== undefined ? { minutes } : {}),
+        ...(allDue === true ? { allDue: true } : {}),
+        ...(recentReviews !== undefined ? { recentReviews } : {}),
         retrievability: defaultScheduler.retrievability,
         ...(recalledIds ? { recalledIds } : {}),
         ...(lastReview !== undefined ? { lastReviewedAt: lastReview } : {}),
@@ -1896,6 +1936,13 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         pace,
         items,
         ...(bridge ? { bridge } : {}),
+        ...(planned.totalDue !== undefined
+          ? {
+              totalDue: planned.totalDue,
+              hasMoreDue: planned.hasMoreDue,
+              estimatedMinutes: planned.estimatedMinutes,
+            }
+          : {}),
         queue: wireQueue(createQueue(planned.items.map((s) => s.entry.idea.id))),
         ...(items.length === 0 ? { empty: whyEmpty(ideas) } : {}),
       });
@@ -1916,7 +1963,10 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         openWorldHint: false,
       },
     },
-    async ({ reviewId, ideaId, cardId, form, pace, grade, confidence, queue, bridge }) => {
+    async ({ reviewId, ideaId, cardId, form, pace, grade, failureReason, confidence, queue, bridge }) => {
+      if (failureReason !== undefined && grade !== "again") {
+        return fail('failureReason is only allowed when grade is "again".');
+      }
       const isBridge = bridge === true;
       const normalizedQueue: ReviewQueue | undefined = queue ? { ...queue, completed: [] } : undefined;
       if (isBridge && pace === "light") {
@@ -1992,6 +2042,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         ...(form !== undefined ? { form } : {}),
         ...(effectivePace ? { pace: effectivePace } : {}),
         grade,
+        ...(failureReason !== undefined ? { failureReason } : {}),
         reviewedAt: now().toISOString(),
         ...(confidence !== undefined ? { confidence } : {}),
       };
@@ -2085,7 +2136,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     "get_stats",
     {
       title: "Stats",
-      description: "Summary of progress, streak (if there is a time zone in the settings), retention and calibration. Progress counts the first review per active idea, form and local day over 30 days. Optional practice suggestions exclude ideas due today or overdue.",
+      description: "Summary of progress, weekly review highlights, streak (if there is a time zone in the settings), retention and calibration. Progress counts the first review per active idea, form and local day over 30 days. Weekly covers the last 7 local days with difficulty and spaced success examples. Optional practice suggestions exclude ideas due today or overdue.",
       annotations: {
         title: "Stats",
         readOnlyHint: true,
@@ -2104,6 +2155,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       const at = now();
       const existingIdeaIds = new Set(ideas.map((i) => i.idea.id));
       const liveReviews = reviews.filter((r) => existingIdeaIds.has(r.ideaId));
+      const retentionAnalysis = analyzeRetention(liveReviews, at);
       return json({
         notebooks: notebooks.length,
         ideas: ideas.length,
@@ -2113,7 +2165,11 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         reviews: reviews.length,
         streak: settings.timeZone ? streak(reviews, at, { timeZone: settings.timeZone }) : null,
         progress: learningProgress(ideas, reviews, at, settings.timeZone),
-        retention: retention(liveReviews, at),
+        weekly: weeklySummary(ideas, liveReviews, at, {
+          timeZone: settings.timeZone,
+          spacedEvents: retentionAnalysis.events,
+        }),
+        retention: retentionAnalysis.rate,
         calibration: calibration(reviews),
       });
     },

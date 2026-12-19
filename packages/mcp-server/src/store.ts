@@ -195,6 +195,8 @@ export interface Store {
   listReviews(): Promise<Review[]>;
   /** Repasos en una ventana temporal opcional `[sinceIso, untilIso]` (p. ej. últimos 30 días). */
   listReviewsSince?(sinceIso: string, untilIso?: string): Promise<Review[]>;
+  /** Últimos `limit` repasos en o antes de `untilIso` (más recientes primero o en orden canónico). */
+  listRecentReviews?(untilIso: string, limit: number): Promise<Review[]>;
   /** Instante del último repaso en o antes de `untilIso`, o `null` si no hay ninguno. */
   getLastReviewAt?(untilIso: string): Promise<Date | null>;
   /** Ids de ideas con al menos un acierto en forma `recall` en o antes de `untilIso`. */
@@ -866,6 +868,18 @@ function documentStore(
           matched.push({ ...r });
         }
         return sorted ? matched : matched.sort(compareReviews);
+      }),
+    listRecentReviews: (untilIso, limit) =>
+      read((d) => {
+        if (limit <= 0 || d.reviews.length === 0) return [];
+        const untilMs = Date.parse(untilIso);
+        const list = ensureReviewsSorted(d.reviews) ? d.reviews : [...d.reviews].sort(compareReviews);
+        const out: Review[] = [];
+        for (let i = list.length - 1; i >= 0 && out.length < limit; i -= 1) {
+          const r = list[i]!;
+          if (Date.parse(r.reviewedAt) <= untilMs) out.push({ ...r });
+        }
+        return out;
       }),
     getLastReviewAt: (untilIso) =>
       read((d) => {

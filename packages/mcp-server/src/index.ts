@@ -75,6 +75,25 @@ export {
   type ProposedIdea,
 } from "./proposal.js";
 export {
+  analyzeNotebookHealth,
+  duplicateProposalWarnings,
+  findDuplicateMatches,
+  hasPromptSpoiler,
+  HEALTH_SIGNALS,
+  notebookSuggestions,
+  repeatedPromptWarnings,
+  type AnalyzeHealthOptions,
+  type DuplicateCandidateInput,
+  type DuplicateCheckResult,
+  type DuplicateMatch,
+  type DuplicateMatchKind,
+  type HealthCandidate,
+  type HealthIdeaInput,
+  type HealthSignal,
+  type NotebookSuggestion,
+  type RecentMissSummary,
+} from "./health.js";
+export {
   createMcpFetchHandler,
   exceedsJsonValues,
   handleMcpRequest,
