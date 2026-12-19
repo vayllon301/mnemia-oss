@@ -55,3 +55,25 @@ export function learningProgress(
     practiceForm: candidate?.review.form ?? null,
   };
 }
+
+/** Ideas con fallos iniciales de una misma forma en dos días locales distintos.
+ * Para revisar el contenido no exigimos que la idea esté asentada o venza mañana. */
+export function repeatedFirstMisses(
+  active: ReadonlyMap<string, unknown>, reviews: readonly Review[], now: Date, timeZone: string,
+): Set<string> {
+  const { first } = firstAttempts(active, reviews, now, timeZone, 30);
+  const recurring = new Set<string>();
+  for (const [ideaId, byForm] of first) {
+    for (const byDay of byForm.values()) {
+      let misses = 0;
+      for (const { review } of byDay.values()) {
+        if (review.grade === "again" && ++misses >= 2) {
+          recurring.add(ideaId);
+          break;
+        }
+      }
+      if (recurring.has(ideaId)) break;
+    }
+  }
+  return recurring;
+}

@@ -1,5 +1,5 @@
-import type { Card, FailureReason, Form, Idea, IdeaStatus, Review } from "@mnemia/format";
-import type { SchedulingState } from "@mnemia/scheduler";
+import type { Card, FailureReason, Form, Idea, IdeaStatus, Link, Review } from "@mnemia/format";
+import { repeatedFirstMisses, type SchedulingState } from "@mnemia/scheduler";
 import { hasIdeaWarnings, isBinaryChoicePrompt, svgRevealsAnswer, type ProposedCard, type ProposedIdea } from "./proposal.js";
 
 /**
@@ -38,6 +38,7 @@ export interface DuplicateCandidateInput {
   rubric?: readonly string[] | undefined;
   topics?: readonly string[] | undefined;
   prompts?: readonly string[] | undefined;
+  links?: readonly Link[] | undefined;
 }
 
 export type DuplicateMatchKind = "exact_title" | "same_prompt" | "overlap";
@@ -83,6 +84,7 @@ export interface NotebookSuggestion {
 }
 
 export interface AnalyzeHealthOptions {
+  timeZone?: string | null | undefined;
   /** Optional status/state for linked prerequisite ideas outside `ideas` (e.g. another notebook). */
   externalStates?: ReadonlyMap<string, Pick<HealthIdeaInput, "status" | "state">>;
 }
@@ -223,15 +225,13 @@ function buildSearchIndex(existing: readonly HealthIdeaInput[]): IdeaSearchIndex
       const list = byExactTitle.get(entry.exactTitle);
       if (list) {
         if (list.length < MAX_POSTINGS_PER_TOKEN) list.push(entry.index);
-      }
-      else byExactTitle.set(entry.exactTitle, [entry.index]);
+      } else byExactTitle.set(entry.exactTitle, [entry.index]);
     }
     for (const pKey of entry.promptKeys) {
       const list = byExactPrompt.get(pKey);
       if (list) {
         if (list.length < MAX_POSTINGS_PER_TOKEN) list.push(entry.index);
-      }
-      else byExactPrompt.set(pKey, [entry.index]);
+      } else byExactPrompt.set(pKey, [entry.index]);
     }
     for (const token of entry.titleTokens) {
       const list = rawByToken.get(token);
@@ -256,7 +256,7 @@ interface CandidateQuery {
   topicSet: Set<string>;
   promptKeys: string[];
   excludeId?: string | undefined;
-  skipContrastOf?: ReadonlySet<string> | undefined;
+  skipOverlapWith?: ReadonlySet<string> | undefined;
 }
 
 function queryIndex(index: IdeaSearchIndex, query: CandidateQuery, maxMatches = MAX_MATCHES_PER_ITEM): DuplicateMatch[] {
@@ -303,7 +303,7 @@ function queryIndex(index: IdeaSearchIndex, query: CandidateQuery, maxMatches = 
       if (bestByIdx.has(idx)) continue;
       const target = index.items[idx]!;
       if (query.excludeId !== undefined && target.ideaId === query.excludeId) continue;
-      if (query.skipContrastOf?.has(target.ideaId) || (query.excludeId && target.contrastIds.has(query.excludeId))) {
+      if (query.skipOverlapWith?.has(target.ideaId) || (query.excludeId && target.contrastIds.has(query.excludeId))) {
         continue;
       }
       const minLen = Math.min(query.titleTokens.length, target.titleTokens.length);
@@ -368,7 +368,9 @@ export function findDuplicateMatches(
     const bodyTokens = contentTokens([cand.title, ...(cand.rubric ?? [])].join(" "));
     const promptKeys = (cand.prompts ?? []).map(exactKey).filter((p) => p.length >= MIN_EXACT_PROMPT_LEN);
     const topicSet = new Set((cand.topics ?? []).map(exactKey).filter(Boolean));
-    return { exactTitle: exactKey(cand.title), titleTokens, bodyTokens, topicSet, promptKeys, excludeId: excludeIdeaId };
+    // An explicit distinction resolves lexical overlap, never an identical title or prompt.
+    const skipOverlapWith = new Set(cand.links?.filter(l => l.type === "contrast" || l.type === "prerequisite").map(l => l.ideaId));
+    return { exactTitle: exactKey(cand.title), titleTokens, bodyTokens, topicSet, promptKeys, excludeId: excludeIdeaId, skipOverlapWith };
   });
   const results: DuplicateCheckResult[] = candidates.map((_, index) => ({ index, matches: [] }));
   // Keep the index bounded without silently missing recently added ideas in large notebooks.
@@ -389,7 +391,7 @@ export function findDuplicateMatches(
  * (preserving progress) instead of creating duplicates.
  */
 export function duplicateProposalWarnings(
-  proposed: readonly (ProposedIdea & { topics?: readonly string[] | undefined })[],
+  proposed: readonly (ProposedIdea & Pick<DuplicateCandidateInput, "topics" | "links">)[],
   existing: readonly HealthIdeaInput[],
 ): string[] {
   if (proposed.length === 0) return [];
@@ -399,6 +401,7 @@ export function duplicateProposalWarnings(
     title: idea.title,
     rubric: idea.rubric,
     topics: idea.topics,
+    links: idea.links,
     prompts: idea.cards.map((c) => c.prompt),
   }));
 
@@ -556,6 +559,9 @@ export function analyzeNotebookHealth(
     }
   }
 
+  const recurring = options.timeZone && [...misses.values()].some(m => m.reasons.has("did_not_understand"))
+    ? repeatedFirstMisses(activeById, reviews, now, options.timeZone)
+    : undefined;
   const index = buildSearchIndex(active);
   const byTopic = new Map<string, string[]>();
   for (const entry of index.items) {
@@ -590,7 +596,7 @@ export function analyzeNotebookHealth(
         topicSet: indexed.topicSet,
         promptKeys: [...indexed.promptKeys],
         excludeId: idea.id,
-        skipContrastOf: indexed.contrastIds,
+        skipOverlapWith: indexed.contrastIds,
       },
       MAX_MATCHES_PER_ITEM,
     );
@@ -608,7 +614,7 @@ export function analyzeNotebookHealth(
       }
     }
     const missingPrereq =
-      prereqLinks.length === 0 && (didNotUnderstandCount >= 2 || (didNotUnderstandCount >= 1 && repeatedMiss));
+      prereqLinks.length === 0 && didNotUnderstandCount > 0 && recurring?.has(idea.id);
 
     const spoiler = hasPromptSpoiler(idea);
     const wording = hasIdeaWarnings(idea);

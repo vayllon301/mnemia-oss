@@ -113,6 +113,15 @@ describe("MCP backend enhancements", () => {
       expect(health.candidates[0].signals).toContain("confusion-contrast");
       expect(health.candidates[0].recentMisses.reasons).toEqual({ unclear_card: 1, confused: 1 });
 
+      const signals = async () => (await tool("get_learning_context", { goal: "health" })).data.candidates[0].signals;
+      await tool("update_settings", { timeZone: "America/Chicago" });
+      clock = new Date("2026-12-13T01:00:00Z");
+      await tool("record_review", { ideaId, form: "apply", grade: "again", failureReason: "did_not_understand" });
+      expect(await signals()).not.toContain("missing-prerequisite"); // Still Dec 12 locally.
+      clock = new Date("2026-12-13T07:00:00Z");
+      await tool("record_review", { ideaId, form: "apply", grade: "again" });
+      expect(await signals()).toContain("missing-prerequisite");
+
       await client.close();
       await handler.close();
     } finally {
@@ -214,6 +223,8 @@ describe("MCP backend enhancements", () => {
 
     // Start 5 ideas on Dec 2 (3 easy -> settled; 2 again -> learning); leave 3 as new.
     clock = new Date("2026-12-02T10:00:00.000Z");
+    const empty = (await tool("get_review_session", { allDue: true })).data;
+    expect(empty.empty).toMatchObject({ reason: "no_started_ideas_due", scheduled: 0, nextDue: null });
     for (let i = 0; i < 3; i += 1) {
       await tool("record_review", { ideaId: ids[i], form: "recall", pace: "light", grade: "easy" });
     }
@@ -322,6 +333,17 @@ describe("MCP backend enhancements", () => {
     expect(dup.data).toContain(existingId);
     expect(dup.data).toContain("add_cards");
     expect(dup.data).toContain("warningsReviewed");
+
+    const linked = {
+      title: "Composite B-tree indexes put equality columns before range columns",
+      rubric: ["Different leading columns change which queries can use the index."],
+      cards: [{ form: "recall", prompt: "What happens when the equality predicate is removed?", answer: "The range scan loses its fixed prefix." }],
+      links: [{ type: "contrast", ideaId: existingId }],
+    };
+    const propose = (idea: typeof linked) => tool("add_ideas", { notebookId: nb.id, ideas: [idea] });
+    expect((await propose({ ...linked, links: [{ type: "related", ideaId: existingId }] })).isError).toBe(true);
+    expect((await propose({ ...linked, title: "Composite B-tree indexes place equality columns before range columns" })).isError).toBe(true);
+    expect((await propose(linked)).isError).toBe(false);
 
     // Repeated prompt in add_cards triggers warning; warningsReviewed overrides.
     const repeatCard = await tool("add_cards", {

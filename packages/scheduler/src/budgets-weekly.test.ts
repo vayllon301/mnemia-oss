@@ -202,6 +202,21 @@ describe("planPractice target form", () => {
 });
 
 describe("weeklySummary & shared retention replay", () => {
+  it("attributes a retry reason to its own review without counting the retry again", () => {
+    const miss = { ideaId: "a", form: "apply", grade: "again" } as const;
+    const reviews: Review[] = [
+      { ...miss, id: "first", reviewedAt: "2026-12-19T10:00:00Z" },
+      { ...miss, id: "retry", failureReason: "confused", reviewedAt: "2026-12-19T10:01:00Z" },
+      { ...miss, id: "earlier", failureReason: "forgot", reviewedAt: "2026-12-19T10:00:30Z" },
+      { ...miss, id: "future", failureReason: "unclear_card", reviewedAt: "2026-12-21T10:00:00Z" },
+    ];
+    const summary = weeklySummary([dueItem("a")], reviews, now, { timeZone: "UTC" });
+    expect(summary).toMatchObject({
+      attempts: 1, again: 1,
+      difficulties: [{ reviewId: "first", misses: 1, failureReason: "confused", reasonReviewId: "retry" }],
+    });
+  });
+
   it("returns null without timezone and computes 7-day active first attempts, difficulties, and spaced successes", () => {
     const scheduler = createScheduler();
     const a = dueItem("a", "review", 24);

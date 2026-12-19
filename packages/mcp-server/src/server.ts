@@ -300,9 +300,10 @@ function matchesIdeaQuery(idea: Idea, needle: string): boolean {
 }
 
 /** Por qué una sesión sale vacía: lo que espera su fecha y lo que sigue sin aceptar. */
-function whyEmpty(ideas: readonly StoredIdea[]) {
-  const dues = ideas.filter((i) => i.status === "active").map((i) => new Date(i.state.due).getTime());
+function whyEmpty(ideas: readonly StoredIdea[], allDue = false) {
+  const dues = ideas.filter((i) => i.status === "active" && (!allDue || i.state.phase !== "new")).map((i) => new Date(i.state.due).getTime());
   return {
+    ...(allDue ? { reason: "no_started_ideas_due" } : {}),
     scheduled: dues.length,
     nextDue: dues.length ? new Date(dues.reduce((a, b) => Math.min(a, b))).toISOString() : null,
     inbox: ideas.filter((i) => i.status === "inbox").length,
@@ -1093,7 +1094,8 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         if (!focus) return fail("No active focus idea in this scope.");
         if (goal !== "analogy" && focus.state.phase !== "review") return fail("This focus is still being learned. The analogy exercise accepts new ideas.");
       }
-      return json(learningContext(ideas, reviews, at, goal, limit, offset, focusId, notebooks));
+      const timeZone = goal === "health" ? (await store.getSettings()).timeZone : undefined;
+      return json(learningContext(ideas, reviews, at, goal, limit, offset, focusId, notebooks, timeZone));
     },
   );
 
@@ -1944,7 +1946,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
             }
           : {}),
         queue: wireQueue(createQueue(planned.items.map((s) => s.entry.idea.id))),
-        ...(items.length === 0 ? { empty: whyEmpty(ideas) } : {}),
+        ...(items.length === 0 ? { empty: whyEmpty(ideas, allDue) } : {}),
       });
     },
   );

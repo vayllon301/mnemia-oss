@@ -51,6 +51,7 @@ export function learningContext(
   offset: number,
   focusId?: string,
   notebooks: Notebook[] = [],
+  timeZone?: string | null,
 ) {
   const active = ideas.filter((i) => i.status === "active");
   const activeById = new Map(active.map((i) => [i.idea.id, i]));
@@ -147,7 +148,7 @@ export function learningContext(
     };
   }
   if (goal === "health") {
-    const { candidates } = analyzeNotebookHealth(active, reviews, now);
+    const { candidates } = analyzeNotebookHealth(active, reviews, now, { timeZone });
     const formatted = candidates.map((c) => {
       const item = c.item as StoredIdea;
       return {

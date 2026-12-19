@@ -17,6 +17,8 @@ export interface WeeklyDifficultyExample {
   reviewedAt: string;
   misses: number;
   failureReason?: FailureReason;
+  /** Si se indicó en otro intento de la misma forma, su identificador. */
+  reasonReviewId?: string;
 }
 
 export interface WeeklySpacedSuccessExample {
@@ -119,6 +121,20 @@ export function weeklySummary(
     }
   }
 
+  // El motivo puede llegar al fallar de nuevo en la misma sesión. Conservar
+  // su procedencia sin sumar el reintento a los primeros intentos del día.
+  const reasonByIdea = new Map<string, DatedReview>();
+  for (const r of reviews) {
+    if (!r.failureReason || r.grade !== "again" || diffByIdea.get(r.ideaId)?.latest.review.form !== r.form) continue;
+    const time = Date.parse(r.reviewedAt);
+    if (!Number.isFinite(time) || time > nowMs) continue;
+    const day = dayOf(time);
+    if (day < firstDay || day > today) continue;
+    const entry = { review: r, time, day };
+    const previous = reasonByIdea.get(r.ideaId);
+    if (!previous || before(previous, entry)) reasonByIdea.set(r.ideaId, entry);
+  }
+
   const difficulties: WeeklyDifficultyExample[] = [...diffByIdea.entries()]
     .sort(([, a], [, b]) =>
       b.misses - a.misses || b.latest.time - a.latest.time || compareCodePoints(b.latest.review.id, a.latest.review.id),
@@ -126,6 +142,7 @@ export function weeklySummary(
     .slice(0, Math.max(0, limit))
     .map(([ideaId, { misses, latest }]) => {
       const { idea } = active.get(ideaId)!;
+      const reason = reasonByIdea.get(ideaId)?.review;
       return {
         ideaId,
         notebookId: idea.notebookId,
@@ -134,7 +151,8 @@ export function weeklySummary(
         reviewId: latest.review.id,
         reviewedAt: latest.review.reviewedAt,
         misses,
-        ...(latest.review.failureReason !== undefined ? { failureReason: latest.review.failureReason } : {}),
+        ...(reason?.failureReason ? { failureReason: reason.failureReason } : {}),
+        ...(reason && reason.id !== latest.review.id ? { reasonReviewId: reason.id } : {}),
       };
     });
 
