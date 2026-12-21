@@ -153,6 +153,38 @@ Each method's contract is documented in
 [`store.ts`](https://github.com/vayllon301/mnemia-oss/blob/main/packages/mcp-server/src/store.ts).
 `addIdeas`, `updateIdeas` and `review` must be atomic.
 
+## Limit what a connection can do
+
+Over stdio, and with a personal token, every tool is available. A host that
+gives OAuth tokens with narrower scopes can pass `toolScopeChallenge` to
+`createMnemiaServer` or `handleMcpRequest`. It runs before every `tools/call`
+with the tool name and the request's `authInfo`. Return `undefined` to allow
+the call, or a `ScopeChallenge` (`{ scopes, errorDescription? }`) to refuse it.
+Over HTTP the client then gets `403` with
+`WWW-Authenticate: Bearer error="insufficient_scope", scope="…"` (the MCP scope
+challenge), so it can ask the person for those scopes. On other transports the
+call returns an error result. Return every scope the token should end up with,
+not only the missing one: the new authorization replaces the old one.
+`tools/list` is not filtered, because a client only learns that it can ask for
+more by calling the tool. Pass the token's `authInfo` to `handleMcpRequest`;
+its `resourceMetadataUrl` goes into the challenge. `guardToolScopes(server, check)`
+adds the same check to an `McpServer` you built yourself.
+
+```ts
+import type { AuthInfo } from "@modelcontextprotocol/server";
+import { handleMcpRequest, memoryStore, type ToolScopeChallenge } from "@mnemia/mcp-server";
+
+const store = memoryStore();
+const reading = new Set(["list_notebooks", "list_ideas", "get_ideas", "list_inbox", "get_settings"]);
+
+// Tokens with the "read" scope can only read; "write" opens everything else.
+const check: ToolScopeChallenge = ({ toolName, authInfo }) =>
+  reading.has(toolName) || authInfo?.scopes.includes("write") ? undefined : { scopes: ["read", "write"] };
+
+export const handle = (request: Request, authInfo: AuthInfo) =>
+  handleMcpRequest(request, store, { toolScopeChallenge: check, authInfo });
+```
+
 ## How reviews are accepted
 
 - Only active ideas accept reviews from `record_review`, which dates them with the

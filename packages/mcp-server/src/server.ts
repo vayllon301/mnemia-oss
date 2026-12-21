@@ -68,6 +68,7 @@ import {
   type ReviewSessionState,
 } from "./review-session.js";
 import { goals, guides, learningContext } from "./learning-context.js";
+import { guardToolScopes, type ToolScopeChallenge } from "./tool-scopes.js";
 import { duplicateProposalWarnings, repeatedPromptWarnings } from "./health.js";
 import { cardWarnings, FORMS_NEEDING_ANSWER, proposalWarnings } from "./proposal.js";
 import { matchesExpectedUpdatedAt, nextUpdatedAt, type Settings, type Store, type StoredIdea, type StoreReviewInput } from "./store.js";
@@ -232,6 +233,8 @@ export interface MnemiaServerOptions {
   now?: () => Date;
   /** Optional media storage adapter (R2/S3 or cloud API); omitted in offline local stdio mode. */
   media?: MediaHost;
+  /** Optional per-tool OAuth scope check (see `ToolScopeChallenge`). Without it every tool is available. */
+  toolScopeChallenge?: ToolScopeChallenge;
 }
 
 // Mismas reglas que el formato: lo que entra por aquí tiene que poder exportarse después.
@@ -1048,6 +1051,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       ...(extensions.length > 0 ? { extensions } : {}),
     },
   );
+  if (opts.toolScopeChallenge) guardToolScopes(server, opts.toolScopeChallenge);
 
   const hasMedia = mediaHost !== undefined;
   const hasUploadLink = Boolean(mediaHost?.createUploadLink);
