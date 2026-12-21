@@ -63,6 +63,7 @@ import {
   encodeSession,
   failuresPairs,
   failuresRecord,
+  sessionFailures,
   newSessionId,
   type ReviewSessionState,
 } from "./review-session.js";
@@ -1467,10 +1468,11 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       }
       // Con formularios, la persona marca en uno qué ideas acepta: la lista de la IA solo sale preseleccionada.
       let chosen = ideaIds;
+      let notChosen: string[] = [];
       if (canAskPerson(ctx)) {
         const offered = [...new Set(ideaIds)];
         const answer = acceptAnswer(ctx, offered);
-        if (answer.kind === "declined") return json({ accepted: [], stale: [], notChosen: offered });
+        if (answer.kind === "declined") return json({ accepted: [], stale: [], notChosen: offered, declined: true });
         if (answer.kind === "ask") {
           const found = store.getIdeas ? await store.getIdeas(offered) : await Promise.all(offered.map((id) => store.getIdea(id)));
           const inbox = found.filter((i): i is StoredIdea => i !== undefined && i.status === "inbox");
@@ -1480,9 +1482,13 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
           }
         } else {
           chosen = answer.value;
+          // Solo vuelven en `notChosen` las que el formulario enseñó: las que siguen en la bandeja.
+          const found = store.getIdeas ? await store.getIdeas(offered) : await Promise.all(offered.map((id) => store.getIdea(id)));
+          notChosen = found
+            .filter((i): i is StoredIdea => i !== undefined && i.status === "inbox" && !chosen.includes(i.idea.id))
+            .map((i) => i.idea.id);
         }
       }
-      const notChosen = [...new Set(ideaIds)].filter((id) => !chosen.includes(id));
       if (chosen.length === 0) return json({ accepted: [], stale: [], notChosen });
       const { changed, stale } = await store.setIdeaStatusChecked(chosen, "active", {
         onlyFrom: "inbox",
@@ -1889,14 +1895,19 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
    * Con un cliente que admite formularios, la calificación la elige la persona en uno y la que mande el modelo
    * no cuenta. El motivo de fallo solo se ofrece si la idea ya había fallado, como en las instrucciones.
    */
-  async function personGrade(ideaId: string, sessionFailures: number, ctx: ServerContext | undefined): Promise<PersonGrade> {
+  async function personGrade(
+    ideaId: string,
+    inSession: number,
+    ctx: ServerContext | undefined,
+    loaded?: StoredIdea,
+  ): Promise<PersonGrade> {
     if (!canAskPerson(ctx)) return { kind: "model" };
     const answer = gradeAnswer(ctx);
     if (answer.kind !== "ask") return answer;
-    const item = await store.getIdea(ideaId);
+    const item = loaded ?? (await store.getIdea(ideaId));
     if (!item) return { kind: "model" };
     const [notebook, failures] = await Promise.all([store.getNotebook(item.idea.notebookId), ideaFailures(ideaId)]);
-    return { kind: "ask", request: askGrade(notebook?.language, failures + sessionFailures > 0) };
+    return { kind: "ask", request: askGrade(notebook?.language, failures + inSession > 0) };
   }
 
   function withPersonGrade<T extends { grade?: Grade | undefined; failureReason?: FailureReason | undefined }>(args: T, value: GradeAnswer): T {
@@ -2049,11 +2060,14 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
   );
 
   type RecordArgs = z.output<typeof RecordReviewSchema>;
-  type RecordOutcome = { ok: true; value: Record<string, unknown> } | { ok: false; error: ReturnType<typeof fail> };
+  type RecordOutcome =
+    | { ok: true; value: Record<string, unknown> }
+    | { ok: false; error: ReturnType<typeof fail>; conflict?: boolean };
   /** Guarda una calificación con su cola: la comparten `record_review` y `submit_grade`. */
   async function recordReview({ reviewId, ideaId, cardId, form, pace, grade, failureReason, confidence, queue, bridge }: RecordArgs): Promise<RecordOutcome> {
     const done = (value: Record<string, unknown>): RecordOutcome => ({ ok: true, value });
     const fail = (message: string): RecordOutcome => ({ ok: false, error: failResult(message) });
+    const conflict = (message: string): RecordOutcome => ({ ok: false, error: failResult(message), conflict: true });
     if (failureReason !== undefined && grade !== "again") {
       return fail('failureReason is only allowed when grade is "again".');
     }
@@ -2174,7 +2188,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         );
       }
       if (outcome.reason === "card_mismatch") return fail(`${outcome.message}.`);
-      return fail(
+      return conflict(
         `The reviewId ${review.id} was already used for another review (idea ${outcome.existingIdeaId}, ${outcome.existingReviewedAt}): use a new, unique reviewId (for example a UUID).`,
       );
     }
@@ -2236,7 +2250,8 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       },
     },
     async (args, ctx) => {
-      const asked = await personGrade(args.ideaId, args.queue?.failures?.[args.ideaId] ?? 0, ctx);
+      const failures = args.queue?.failures;
+      const asked = await personGrade(args.ideaId, failures && Object.hasOwn(failures, args.ideaId) ? failures[args.ideaId]! : 0, ctx);
       if (asked.kind === "ask") return asked.request;
       if (asked.kind === "declined") return json({ ideaId: args.ideaId, recorded: false, reason: "person_did_not_grade" });
       const outcome = await recordReview(asked.kind === "answered" ? withPersonGrade(args, asked.value) : args);
@@ -2276,7 +2291,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       ...(bridge ? { bridge: true } : {}),
       isNew,
       lapses,
-      failuresInSession: bridge ? 0 : (failuresRecord(state)[state.b && bridge ? state.b[0] : currentIdeaId(sessionQueue(state)) ?? ""] ?? 0),
+      failuresInSession: bridge ? 0 : sessionFailures(state, currentIdeaId(sessionQueue(state)) ?? ""),
     };
   }
 
@@ -2293,7 +2308,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     const removed: RemovedQueueIdea[] = [];
     for (;;) {
       const target = currentTarget(state);
-      if (!target) return { state, question: null, removed };
+      if (!target) return { state, question: null, removed, item: undefined, card: undefined };
       const item = await store.getIdea(target.ideaId);
       if (!item || item.status !== "active") {
         const reason = !item ? "deleted" : item.status;
@@ -2314,7 +2329,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
           : { ...state, c: state.c.map(([id, c]) => [id, id === target.ideaId ? card!.id : c] as [string, string]) };
       }
       const lapses = await ideaFailures(target.ideaId);
-      return { state, question: questionOf(state, card, lapses, item.state.phase === "new", target.bridge), removed };
+      return { state, question: questionOf(state, card, lapses, item.state.phase === "new", target.bridge), removed, item, card };
     }
   }
 
@@ -2386,8 +2401,11 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       if (!decoded) return invalidSession();
       // Si la idea de la pregunta dejó de estar activa, la sesión pasa a la siguiente sin revelar nada.
       const loaded = await nextQuestion(decoded);
-      const changed = loaded.removed.length > 0 || loaded.state.b?.[0] !== decoded.b?.[0];
-      if (!loaded.question) {
+      const before = currentTarget(decoded);
+      const after = currentTarget(loaded.state);
+      // También si la tarjeta preguntada ya no existe: la persona contestó a otra pregunta.
+      const changed = before?.ideaId !== after?.ideaId || before?.cardId !== after?.cardId || before?.bridge !== after?.bridge;
+      if (!loaded.question || !loaded.item || !loaded.card) {
         return json({ session: null, sessionFinished: true, question: null, ...(loaded.removed.length ? { removedFromQueue: loaded.removed } : {}) });
       }
       if (changed) {
@@ -2399,9 +2417,8 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
           progress: progressOf(loaded.state),
         });
       }
-      const target = currentTarget(loaded.state)!;
-      const item = (await store.getIdea(target.ideaId))!;
-      const card = item.idea.cards.find((c) => c.id === target.cardId)!;
+      const target = after!;
+      const { item, card } = loaded;
       const pace = target.bridge ? "deep" : loaded.state.p;
       const includeRubric = target.bridge || pace === "deep" || card.answer === undefined;
       return json({
@@ -2439,21 +2456,33 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       }
       const target = currentTarget(state);
       if (!target) return fail("This review session is already finished.");
-      const asked = await personGrade(target.ideaId, target.bridge ? 0 : failuresRecord(state)[target.ideaId] ?? 0, ctx);
+      const item = await store.getIdea(target.ideaId);
+      if (!item || item.status !== "active") {
+        // La idea se archivó o borró después de enseñar la respuesta: no se guarda nada y la sesión sigue.
+        const loaded = await nextQuestion({ ...state, r: false, k: state.k + 1 });
+        return json({
+          recorded: false,
+          ...(loaded.removed.length > 0 ? { removedFromQueue: loaded.removed } : {}),
+          session: loaded.question ? encodeSession(loaded.state) : null,
+          sessionFinished: loaded.question === null,
+          question: loaded.question,
+          progress: progressOf(loaded.state),
+        });
+      }
+      const asked = await personGrade(target.ideaId, target.bridge ? 0 : sessionFailures(state, target.ideaId), ctx, item);
       if (asked.kind === "ask") return asked.request;
       if (asked.kind === "declined") {
         return json({ recorded: false, reason: "person_did_not_grade", session, progress: progressOf(state) });
       }
       const chosen = asked.kind === "answered" ? asked.value : grade ? { grade, ...(failureReason ? { failureReason } : {}) } : undefined;
       if (!chosen) return fail("grade is required: it is the person's own grade after seeing the answer.");
-      const item = await store.getIdea(target.ideaId);
-      const card = item?.idea.cards.find((c) => c.id === target.cardId);
+      const card = item.idea.cards.find((c) => c.id === target.cardId);
       const outcome = await recordReview({
         reviewId: attemptReviewId(state.s, state.k),
         ideaId: target.ideaId,
-        ...(card ? { cardId: card.id } : {}),
-        // Si la tarjeta se borró después de enseñarla, el repaso se guarda por su forma.
-        form: card?.form ?? "recall",
+        // Siempre la tarjeta preguntada: si se quitó después de enseñarla, el almacén aún conoce su forma.
+        cardId: target.cardId,
+        ...(card ? { form: card.form } : {}),
         pace: target.bridge ? "deep" : state.p,
         grade: chosen.grade,
         ...(chosen.failureReason ? { failureReason: chosen.failureReason } : {}),
@@ -2462,6 +2491,11 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
           ? { bridge: true }
           : { queue: { pending: [...state.q.pending], failures: failuresRecord(state), answered: state.q.answered } }),
       });
+      if (!outcome.ok && outcome.conflict) {
+        return fail(
+          "This step of the session was already recorded with another grade. Continue with the `session` returned when it was recorded, or start a new review.",
+        );
+      }
       if (!outcome.ok) return outcome.error;
       const v = outcome.value as {
         recorded?: boolean;
@@ -2474,7 +2508,8 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         removedFromQueue?: RemovedQueueIdea[];
         queue?: { pending: string[]; failures?: Record<string, number>; answered: number };
       };
-      let next: ReviewSessionState = { ...state, r: false, k: v.recorded === false ? state.k : state.k + 1 };
+      // `k` avanza también si no se guardó nada: así un id nunca sirve para dos ideas.
+      let next: ReviewSessionState = { ...state, r: false, k: state.k + 1 };
       if (target.bridge) next = { ...next, b: undefined };
       else if (v.queue) next = withQueue(next, { pending: v.queue.pending, failures: v.queue.failures ?? {}, answered: v.queue.answered });
       const loaded = await nextQuestion(next);

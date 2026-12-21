@@ -14,43 +14,84 @@ const MAX_SESSION_IDEAS = 200;
 
 const PendingCard = z.tuple([Id, Id]);
 
-const ReviewSessionState = z.object({
-  v: z.literal(1),
+/** Estado de la sesión en memoria, con ids. */
+export interface ReviewSessionState {
+  v: 1;
   /** Id de la sesión: junto a `k` da el id de cada repaso. */
+  s: string;
+  p: Pace;
+  q: { pending: string[]; failures: [string, number][]; answered: number };
+  /** Tarjeta elegida para cada idea de la sesión: una repetición pregunta con la misma. */
+  c: [string, string][];
+  /** Tarjeta puente del ritmo ligero, al final y fuera de la cola. */
+  b?: [string, string] | undefined;
+  /** Si la respuesta de la pregunta actual ya se enseñó. */
+  r: boolean;
+  /** Pasos de calificación de la sesión: numera el id del siguiente repaso. */
+  k: number;
+}
+
+// En el token, la cola y los fallos apuntan por posición a `c`: cada id va una sola vez y el token
+// mide la mitad, que la IA tiene que copiar entero en cada paso.
+const Index = z.number().int().nonnegative().max(MAX_SESSION_IDEAS - 1);
+const WireState = z.object({
+  v: z.literal(1),
   s: z.string().min(8).max(64),
   p: Pace,
   q: z.object({
-    pending: z.array(Id).max(MAX_SESSION_IDEAS * 4),
-    failures: z.array(z.tuple([Id, z.number().int().nonnegative()])).max(MAX_SESSION_IDEAS),
+    pending: z.array(Index).max(MAX_SESSION_IDEAS * 4),
+    failures: z.array(z.tuple([Index, z.number().int().nonnegative()])).max(MAX_SESSION_IDEAS),
     answered: z.number().int().nonnegative(),
   }),
-  /** Tarjeta elegida para cada idea de la sesión: una repetición pregunta con la misma. */
   c: z.array(PendingCard).max(MAX_SESSION_IDEAS),
-  /** Tarjeta puente del ritmo ligero, al final y fuera de la cola. */
   b: PendingCard.optional(),
-  /** Si la respuesta de la pregunta actual ya se enseñó. */
   r: z.boolean(),
-  /** Repasos intentados en la sesión: numera el id del siguiente. */
   k: z.number().int().nonnegative(),
 });
-export type ReviewSessionState = z.infer<typeof ReviewSessionState>;
 
 const PREFIX = "mr1.";
 
 export function encodeSession(state: ReviewSessionState): string {
-  return PREFIX + Buffer.from(JSON.stringify(state), "utf8").toString("base64url");
+  const index = new Map(state.c.map(([ideaId], i) => [ideaId, i]));
+  const at = (id: string) => {
+    const i = index.get(id);
+    if (i === undefined) throw new Error(`Idea ${id} has no card in the session`);
+    return i;
+  };
+  const wire = {
+    ...state,
+    q: {
+      pending: state.q.pending.map(at),
+      failures: state.q.failures.map(([id, n]) => [at(id), n]),
+      answered: state.q.answered,
+    },
+    ...(state.b ? { b: state.b } : {}),
+  };
+  if (!state.b) delete (wire as { b?: unknown }).b;
+  return PREFIX + Buffer.from(JSON.stringify(wire), "utf8").toString("base64url");
 }
 
 export function decodeSession(token: string): ReviewSessionState | undefined {
   if (!token.startsWith(PREFIX)) return undefined;
   try {
     const raw = JSON.parse(Buffer.from(token.slice(PREFIX.length), "base64url").toString("utf8")) as unknown;
-    const parsed = ReviewSessionState.safeParse(raw);
+    const parsed = WireState.safeParse(raw);
     if (!parsed.success) return undefined;
-    const cards = new Set(parsed.data.c.map(([ideaId]) => ideaId));
+    const { c } = parsed.data;
     // Cada idea pendiente tiene su tarjeta: si no, la sesión no sabría qué preguntar.
-    if (!parsed.data.q.pending.every((id) => cards.has(id))) return undefined;
-    return parsed.data;
+    const idOf = (i: number) => c[i]?.[0];
+    const pending = parsed.data.q.pending.map(idOf);
+    const failures = parsed.data.q.failures.map(([i, n]) => [idOf(i), n] as const);
+    if (pending.some((id) => id === undefined) || failures.some(([id]) => id === undefined)) return undefined;
+    if (new Set(c.map(([id]) => id)).size !== c.length) return undefined;
+    return {
+      ...parsed.data,
+      q: {
+        pending: pending as string[],
+        failures: failures as [string, number][],
+        answered: parsed.data.q.answered,
+      },
+    };
   } catch {
     return undefined;
   }
@@ -72,6 +113,11 @@ export function attemptReviewId(sessionId: string, attempt: number): string {
 
 export function cardFor(state: ReviewSessionState, ideaId: string): string | undefined {
   return state.c.find(([id]) => id === ideaId)?.[1];
+}
+
+/** Fallos de una idea en la sesión, sin leer claves heredadas como `constructor`. */
+export function sessionFailures(state: ReviewSessionState, ideaId: string): number {
+  return state.q.failures.find(([id]) => id === ideaId)?.[1] ?? 0;
 }
 
 export function failuresRecord(state: ReviewSessionState): Record<string, number> {

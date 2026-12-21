@@ -103,7 +103,10 @@ describe("repaso con la respuesta oculta", () => {
     expect(retry.data.session).toBe(graded.data.session);
     expect(await store.listReviews()).toHaveLength(1);
     // Cambiar la calificación al reintentar no pisa la guardada.
-    expect((await tool("submit_grade", { session: revealed.data.session, grade: "easy" })).isError).toBe(true);
+    const changed = await tool("submit_grade", { session: revealed.data.session, grade: "easy" });
+    expect(changed.isError).toBe(true);
+    expect(changed.data).toContain("already recorded");
+    expect(changed.data).not.toContain("reviewId");
 
     const second = await tool("reveal_answer", { session: graded.data.session });
     const last = await tool("submit_grade", { session: second.data.session, grade: "easy" });
@@ -148,10 +151,66 @@ describe("repaso con la respuesta oculta", () => {
     expect((await tool("reveal_answer", { session: "mr1.e30" })).isError).toBe(true);
     expect((await tool("reveal_answer", { session: "x" })).isError).toBe(true);
     const step = (await tool("start_review")).data;
+    const wire = JSON.parse(Buffer.from(step.session.slice(4), "base64url").toString());
+    const forge = (w: unknown) => "mr1." + Buffer.from(JSON.stringify(w)).toString("base64url");
+    // Una cola que apunta fuera de las tarjetas de la sesión no es válida.
+    expect((await tool("reveal_answer", { session: forge({ ...wire, c: [] }) })).isError).toBe(true);
+    expect((await tool("reveal_answer", { session: forge({ ...wire, q: { ...wire.q, pending: [7] } }) })).isError).toBe(true);
+    expect((await tool("reveal_answer", { session: forge({ ...wire, c: [wire.c[0], wire.c[0]] }) })).isError).toBe(true);
+    // La cola va por posición: cada id sale una sola vez en el token.
+    expect(wire.q.pending).toEqual([0, 1]);
+    expect(decodeSession(encodeSession(decodeSession(step.session)!))).toEqual(decodeSession(step.session));
+  });
+
+  it("si se quita la tarjeta antes de revelar, cambia de pregunta sin enseñar la respuesta", async () => {
+    const { tool } = await seeded();
+    const step = (await tool("start_review")).data;
     const state = decodeSession(step.session)!;
-    // Una cola con una idea sin tarjeta asignada no es válida.
-    const broken = encodeSession({ ...state, c: [] });
-    expect((await tool("reveal_answer", { session: broken })).isError).toBe(true);
+    const ideaId = state.q.pending[0]!;
+    const [idea] = (await tool("get_ideas", { ideaIds: [ideaId] })).data.ideas;
+    await tool("add_cards", { ideaId, cards: [{ form: "apply", prompt: "Caso: ¿qué orgánulo falla si no hay ATP?", answer: "La mitocondria" }] });
+    const [withTwo] = (await tool("get_ideas", { ideaIds: [ideaId] })).data.ideas;
+    const other = withTwo.cards.find((c: { id: string }) => c.id !== state.c[0]![1]);
+    const upd = await tool("update_idea", { ideaId, cards: [{ id: other.id }], expectedUpdatedAt: withTwo.updatedAt ?? null, warningsReviewed: true });
+    expect(upd.isError).toBe(false);
+    const revealed = (await tool("reveal_answer", { session: step.session })).data;
+    expect(revealed).toMatchObject({ skipped: true, question: { prompt: other.prompt } });
+    expect(revealed).not.toHaveProperty("answer");
+    expect(idea.cards).toHaveLength(1);
+  });
+
+  it("si se quita la tarjeta después de revelar, guarda el repaso con la tarjeta y la forma preguntadas", async () => {
+    const { tool, store } = await seeded();
+    const step = (await tool("start_review")).data;
+    const state = decodeSession(step.session)!;
+    const [ideaId, askedCard] = state.c[0]!;
+    await tool("add_cards", { ideaId, cards: [{ form: "apply", prompt: "Caso nuevo", answer: "Respuesta" }] });
+    const revealed = (await tool("reveal_answer", { session: step.session })).data;
+    const [idea] = (await tool("get_ideas", { ideaIds: [ideaId] })).data.ideas;
+    const keep = idea.cards.find((c: { id: string }) => c.id !== askedCard);
+    const upd = await tool("update_idea", { ideaId, cards: [{ id: keep.id }], expectedUpdatedAt: idea.updatedAt ?? null, warningsReviewed: true });
+    expect(upd.isError).toBe(false);
+    const graded = await tool("submit_grade", { session: revealed.session, grade: "good" });
+    expect(graded.isError).toBe(false);
+    const [review] = await store.listReviews();
+    expect(review).toMatchObject({ ideaId, cardId: askedCard, form: "recall", grade: "good" });
+    // Reintentar el mismo paso sigue siendo un duplicado.
+    expect((await tool("submit_grade", { session: revealed.session, grade: "good" })).data).toMatchObject({ duplicate: true });
+  });
+
+  it("si la idea se archiva después de revelar, no guarda nada y sigue con la siguiente", async () => {
+    const { tool, store } = await seeded(() => ({ action: "accept", content: { grade: "good" } }));
+    const step = (await tool("start_review")).data;
+    const firstId = decodeSession(step.session)!.q.pending[0]!;
+    const revealed = (await tool("reveal_answer", { session: step.session })).data;
+    await tool("archive_ideas", { ideaIds: [firstId] });
+    // Sin calificación del modelo: en un cliente con formularios no hace falta.
+    const graded = (await tool("submit_grade", { session: revealed.session })).data;
+    expect(graded).toMatchObject({ recorded: false, removedFromQueue: [{ ideaId: firstId }], sessionFinished: false });
+    expect(graded.question.prompt).not.toBe(step.question.prompt);
+    expect(await store.listReviews()).toHaveLength(0);
+    const next = (await tool("reveal_answer", { session: graded.session })).data;
+    expect((await tool("submit_grade", { session: next.session })).data).toMatchObject({ recorded: true, sessionFinished: true });
   });
 
   it("dice por qué no hay nada que repasar", async () => {
