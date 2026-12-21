@@ -7,6 +7,15 @@ export {
   type MnemiaServerOptions,
 } from "./server.js";
 export {
+  APP_ONLY_TOOLS,
+  APP_URIS,
+  MCP_APP_MIME,
+  MCP_APPS_PROTOCOL_VERSION,
+  UI_EXTENSION_ID,
+  type AppName,
+  type MnemiaAppsOptions,
+} from "./apps/index.js";
+export {
   activeRetiredForm,
   admitReview,
   applySettingsPatch,

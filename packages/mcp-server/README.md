@@ -55,6 +55,7 @@ French and German, and stays quiet in others.
 | Study advice and exercises | `get_learning_context` |
 | Settings | `get_settings`, `update_settings` |
 | Media *(when a host attaches `media`)* | `save_diagram`, `create_image_upload_link`, `upload_image` (`io.modelcontextprotocol/files`) |
+| Interactive views *(clients with MCP Apps; only the views call them)* | `app_submit_grade`, `app_accept_ideas`, `app_archive_ideas` |
 
 **Answers stay hidden until you try.** `start_review` returns only the first
 question and an opaque `session`, with no idea titles, answers or later cards.
@@ -89,6 +90,76 @@ chosen by the learner (`forgot`, `confused`, `could_not_apply`,
 leave the field out if they skip it. The reason has no effect on scheduling.
 With a time zone set, `get_stats` includes a seven-day summary and can suggest
 an idea and a specific form to practice. Keep practice out of `submit_grade` and `record_review`.
+
+## Interactive views in the chat (MCP Apps)
+
+In clients that render [MCP Apps](https://modelcontextprotocol.io/extensions/apps)
+(extension `io.modelcontextprotocol/ui`, revision `2026-01-26`), three tools open an
+interactive view in the conversation:
+
+| View | Resource | Opened by |
+| --- | --- | --- |
+| Review | `ui://mnemia/review.html` | `start_review` |
+| Inbox | `ui://mnemia/inbox.html` | `list_inbox`, `add_ideas` |
+| Progress | `ui://mnemia/progress.html` | `get_stats` |
+
+- **Review.** The person reads the question (and its media), writes an answer in the
+  deep pace (it never leaves the view), reveals the answer, title and rubric, and picks
+  one of the four grades. After a repeated miss the view offers an optional reason.
+  The view calls `reveal_answer` itself, so answers never reach the model. When the
+  session ends, the model gets the number of reviews, the grades and the positions of
+  the questions graded *Again*, never their text.
+- **Inbox.** Proposed ideas with their cards, to tick and accept or archive. An idea
+  that changed elsewhere is shown again instead of being accepted.
+- **Progress.** Streak, retention, the week and first attempts by form, with a button
+  that asks the assistant for the suggested practice.
+
+The views grade, accept and archive through `app_submit_grade`, `app_accept_ideas`
+and `app_archive_ideas` (`_meta.ui.visibility: ["app"]`). The person's click in the
+view is the decision, so these tools never open a form. On protocol `2026-07-28`
+they are listed and accepted only for requests that declare the extension, and the
+other tools then drop their `_meta.ui` links. On earlier protocols, a connection says
+what it supports in `initialize`; stateless HTTP (`handleMcpRequest`) cannot tell, so
+it lists them. There they can do no more than `record_review`, `accept_ideas` and
+`archive_ideas` already do.
+
+When the client renders the review view, `start_review` tells the model that the
+review happens there and returns only the pace and progress as text; the question
+and `session` travel in `structuredContent` for the view. Clients without the
+extension get the usual result.
+
+The views follow the host's theme and fonts (falling back to Mnemia's own colors),
+speak the host's language, else the notebook's, else English (English, Spanish,
+Brazilian Portuguese, French and German), and report their size. ChatGPT runs the
+same views: the tools also carry its documented compatibility keys
+(`openai/outputTemplate`, `openai/widgetCSP`, `openai/widgetPrefersBorder`,
+`openai/visibility`, `openai/widgetAccessible`), and the views use only the standard
+bridge, not `window.openai`. ChatGPT's model also reads `structuredContent`, which
+never carries answers.
+
+The views load nothing from outside by default, so an image in a card shows its
+alternative text. To let them load your media, pass its origins (HTTPS only):
+
+```ts
+createMnemiaServer(store, { apps: { mediaOrigins: ["https://media.example.com"] } });
+createMnemiaServer(store, { apps: false }); // no views
+```
+
+### Preview the views
+
+From the repository root, after `pnpm install`:
+
+```bash
+pnpm --filter @mnemia/mcp-server apps:preview             # builds, then serves http://127.0.0.1:4718/
+pnpm --filter @mnemia/mcp-server apps:preview -- --port 4800
+```
+
+The page plays the chat client against an in-memory server with a Spanish demo
+notebook (a few weeks of reviews, ideas due today, one with a public-domain
+micrograph from Wikimedia Commons, and ideas waiting in the inbox). It loads each view
+in a sandboxed iframe with the CSP the resource declares, passes its tool calls to
+the server, and shows what the model receives. Switch the theme, language, width and
+sample host CSS variables at the top; *Reset data* seeds the notebook again.
 
 ## Learning across subjects
 

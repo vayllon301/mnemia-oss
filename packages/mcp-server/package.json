@@ -48,7 +48,8 @@
     "dev": "tsup src/index.ts src/cli.ts --format esm --watch",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "inspect": "npx @modelcontextprotocol/inspector node dist/cli.js"
+    "inspect": "npx @modelcontextprotocol/inspector node dist/cli.js",
+    "apps:preview": "pnpm run build && node scripts/apps-preview.mjs"
   },
   "dependencies": {
     "@hono/node-server": "^2.1.0",
@@ -59,6 +60,7 @@
     "zod": "^4.1.0"
   },
   "devDependencies": {
-    "@modelcontextprotocol/client": "^2.5.0"
+    "@modelcontextprotocol/client": "^2.5.0",
+    "happy-dom": "^21.0.4"
   }
 }

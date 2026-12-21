@@ -68,6 +68,7 @@ import {
   type ReviewSessionState,
 } from "./review-session.js";
 import { goals, guides, learningContext } from "./learning-context.js";
+import { setupApps, type MnemiaAppsOptions } from "./apps/index.js";
 import { duplicateProposalWarnings, repeatedPromptWarnings } from "./health.js";
 import { cardWarnings, FORMS_NEEDING_ANSWER, proposalWarnings } from "./proposal.js";
 import { matchesExpectedUpdatedAt, nextUpdatedAt, type Settings, type Store, type StoredIdea, type StoreReviewInput } from "./store.js";
@@ -232,6 +233,8 @@ export interface MnemiaServerOptions {
   now?: () => Date;
   /** Optional media storage adapter (R2/S3 or cloud API); omitted in offline local stdio mode. */
   media?: MediaHost;
+  /** Interactive UI in the chat (MCP Apps). On by default; `false` turns it off. */
+  apps?: MnemiaAppsOptions | false;
 }
 
 // Mismas reglas que el formato: lo que entra por aquí tiene que poder exportarse después.
@@ -1048,6 +1051,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       ...(extensions.length > 0 ? { extensions } : {}),
     },
   );
+  const apps = setupApps(server, { store, version: SERVER_VERSION, options: opts.apps });
 
   const hasMedia = mediaHost !== undefined;
   const hasUploadLink = Boolean(mediaHost?.createUploadLink);
@@ -1059,11 +1063,13 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
   const toolsListKey = `${Number(hasMedia)}:${Number(hasUploadLink)}:${Number(hasFileUpload)}:${Number(fileUploadVisible)}:${Number(fileUploadPrivate)}:${fileUploadMaxSizeBytes}`;
 
   server.server.use("tools/list", async (request, context, next) => {
-    const cached = toolsListCache.get(toolsListKey);
+    const uiMode = apps.listMode(context);
+    const cacheKey = `${toolsListKey}:${Number(apps.enabled)}:${uiMode}`;
+    const cached = toolsListCache.get(cacheKey);
     if (cached) return cached;
     const result = (await next(request, context)) as { tools?: Record<string, unknown>[] } & Record<string, unknown>;
     if (!Array.isArray(result.tools)) return result;
-    const tools = result.tools.map((tool) => {
+    const tools = apps.filterTools(result.tools, uiMode).map((tool) => {
       if (tool.name === "upload_image" && fileUpload) {
         return { ...tool, inputSchema: uploadImageInputSchema(fileUpload.maxSizeBytes) };
       }
@@ -1080,7 +1086,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       const oldest = toolsListCache.keys().next().value;
       if (oldest !== undefined) toolsListCache.delete(oldest);
     }
-    toolsListCache.set(toolsListKey, slimmed);
+    toolsListCache.set(cacheKey, slimmed);
     return slimmed;
   });
 
@@ -1309,6 +1315,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       description: `Saves proposed ideas, each with its cards, in the inbox of a notebook, for a proposal the person has seen and agreed to. They become active only when accepted, and their first review is from the next day on. It checks the proposal: if it returns warnings, it has saved nothing. ` +
         "An idea is one statement; its cards ask about it in different forms, and each card's question makes sense on its own and has a single correct answer.",
       inputSchema: AddIdeasSchema,
+      _meta: apps.toolMeta("inbox"),
       annotations: {
         title: "Add ideas",
         readOnlyHint: false,
@@ -1408,6 +1415,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       title: "View inbox",
       description: "Lists the proposed ideas waiting in the inbox, in order of arrival, with their rubric, cards and version (`updatedAt`, or `null` if it has not been edited yet). Supports optional text filtering and pagination.",
       inputSchema: ListInboxSchema,
+      _meta: apps.toolMeta("inbox"),
       annotations: {
         title: "View inbox",
         readOnlyHint: true,
@@ -1447,7 +1455,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     },
   );
 
-  server.registerTool(
+  const acceptIdeasTool = server.registerTool(
     "accept_ideas",
     {
       title: "Accept ideas from the inbox",
@@ -1499,7 +1507,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     },
   );
 
-  server.registerTool(
+  const archiveIdeasTool = server.registerTool(
     "archive_ideas",
     {
       title: "Archive ideas",
@@ -2340,6 +2348,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       description:
         'Starts a review session with hidden answers: returns only the first `question` (`prompt` and `media`) and an opaque `session`, without idea titles, answers or later cards. Same planning as the classic review session: `light` pace is short with a mental answer and may end with a bridge card in deep pace; `deep` pace varies forms with a written answer. Optional `minutes` (2, 5 or 10) or `allDue: true` (started due ideas only). When nothing is due, `empty` reports `scheduled`, `nextDue` and `inbox`.',
       inputSchema: GetReviewSessionSchema,
+      _meta: apps.toolMeta("review"),
       annotations: {
         title: "Start review (hidden answers)",
         readOnlyHint: true,
@@ -2348,7 +2357,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         openWorldHint: false,
       },
     },
-    async ({ notebookId, limit, pace, minutes, allDue }) => {
+    async ({ notebookId, limit, pace, minutes, allDue }, ctx) => {
       const plan = await planReview({ notebookId, limit, pace, minutes, allDue });
       if ("error" in plan) return plan.error;
       const { ideas, planned, failuresByIdea } = plan;
@@ -2358,7 +2367,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
           : {};
       const first = planned.items[0];
       if (!first) {
-        return json({ pace, session: null, sessionFinished: true, question: null, ...totals, empty: whyEmpty(ideas, allDue) });
+        return apps.reviewResult(ctx, { pace, session: null, sessionFinished: true, question: null, ...totals, empty: whyEmpty(ideas, allDue) });
       }
       const state: ReviewSessionState = {
         v: 1,
@@ -2371,13 +2380,17 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         k: 0,
       };
       const lapses = failuresByIdea.get(first.entry.idea.id) ?? 0;
-      return json({
-        pace,
-        session: encodeSession(state),
-        question: questionOf(state, first.card, lapses, first.entry.state.phase === "new", false),
-        progress: progressOf(state),
-        ...totals,
-      });
+      return apps.reviewResult(
+        ctx,
+        {
+          pace,
+          session: encodeSession(state),
+          question: questionOf(state, first.card, lapses, first.entry.state.phase === "new", false),
+          progress: progressOf(state),
+          ...totals,
+        },
+        first.entry.idea.notebookId,
+      );
     },
   );
 
@@ -2433,7 +2446,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     },
   );
 
-  server.registerTool(
+  const submitGradeTool = server.registerTool(
     "submit_grade",
     {
       title: "Submit grade",
@@ -2535,6 +2548,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     {
       title: "Stats",
       description: "Summary of progress, weekly review highlights, streak (if there is a time zone in the settings), retention and calibration. Progress counts the first review per active idea, form and local day over 30 days. Weekly covers the last 7 local days with difficulty and spaced success examples. Optional practice suggestions exclude ideas due today or overdue.",
+      _meta: apps.toolMeta("progress"),
       annotations: {
         title: "Stats",
         readOnlyHint: true,
@@ -2638,6 +2652,8 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       );
     }
   }
+
+  apps.registerAppTools({ submitGrade: submitGradeTool, acceptIdeas: acceptIdeasTool, archiveIdeas: archiveIdeasTool });
 
   return server;
 }
