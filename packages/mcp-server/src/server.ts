@@ -1,5 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { McpServer, ProtocolError, ProtocolErrorCode, type ServerExtension } from "@modelcontextprotocol/server";
+import {
+  McpServer,
+  ProtocolError,
+  ProtocolErrorCode,
+  type InputRequiredResult,
+  type ServerContext,
+  type ServerExtension,
+} from "@modelcontextprotocol/server";
 import { z } from "zod";
 import {
   ArchivedFrom,
@@ -48,6 +55,17 @@ import {
   type MediaUploadFileMeta,
 } from "./media.js";
 import { teachingContext } from "./teaching.js";
+import { acceptAnswer, askAccept, askGrade, canAskPerson, gradeAnswer, type GradeAnswer } from "./person.js";
+import {
+  attemptReviewId,
+  cardFor,
+  decodeSession,
+  encodeSession,
+  failuresPairs,
+  failuresRecord,
+  newSessionId,
+  type ReviewSessionState,
+} from "./review-session.js";
 import { goals, guides, learningContext } from "./learning-context.js";
 import { duplicateProposalWarnings, repeatedPromptWarnings } from "./health.js";
 import { cardWarnings, FORMS_NEEDING_ANSWER, proposalWarnings } from "./proposal.js";
@@ -76,7 +94,8 @@ export const SERVER_INFO = {
 };
 
 const json = (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value) }] });
-const fail = (message: string) => ({ content: [{ type: "text" as const, text: message }], isError: true });
+const failResult = (message: string) => ({ content: [{ type: "text" as const, text: message }], isError: true });
+const fail = failResult;
 
 const defaultScheduler = createScheduler();
 
@@ -197,14 +216,15 @@ export const SERVER_INSTRUCTIONS = `Mnemia uses spaced repetition. The person ch
   transfer (\`apply\`) exercises. Titles can reveal answers: never use during reviews or grade exercises.
 - If the person opts into practice from get_stats, fetch practiceIdeaId with get_ideas. Ask a card matching
   practiceForm (falling back to any saved card if none has that form), hiding title and answer until they try, then
-  show the answer. Never use record_review for practice.
-- Review: get_review_session (optional \`minutes\`: 2/5/10 or \`allDue: true\` for started due only) and record_review.
-  Show only the question (and \`card.media\`); wait before showing the answer (and \`card.answerMedia\`). Never use
-  get_ideas during review. The person grades; pass \`queue\` and follow \`feedback\`. On a repeated miss (prior
-  lapses or queue failures), offer once to include a reason before recording: forgot, confused, couldn't apply,
-  didn't understand or unclear question. Allow skipping without explanation. Pass \`failureReason\` only for
-  \`again\` when voluntarily stated; never infer it or persist chat text. Light: mental answer, few minutes. Deep:
-  vary forms, written answer. If nothing is due, say why.`;
+  show the answer. Never record practice as a review.
+- Review: prefer start_review (optional \`minutes\`: 2/5/10 or \`allDue: true\`): answers stay hidden. Show only
+  \`question\` (and its \`media\`), wait for the attempt, then reveal_answer and show the answer. The person grades:
+  pass their grade and the latest \`session\` to submit_grade, then ask the next \`question\`. If a form opens, they
+  grade there. Without these tools, use get_review_session and record_review (pass \`queue\`), showing only the
+  question first. Never use get_ideas during review. On a repeated miss (prior lapses or session failures), offer
+  once to give a reason: forgot, confused, couldn't apply, didn't understand or unclear question. Allow skipping.
+  Pass \`failureReason\` only for \`again\` when voluntarily stated; never infer it or persist chat text. Light:
+  mental answer, few minutes. Deep: written answer. If nothing is due, say why.`;
 
 export interface MnemiaServerOptions {
   /** Reloj inyectable para pruebas. */
@@ -732,6 +752,19 @@ const RecordReviewSchema = memoizeToolSchema(z.object({
     .boolean()
     .optional()
     .describe("Marks this review as the answer to the bridge card of a light session (a single review; it ends the session, also with again)"),
+}));
+
+const SessionInput = z.string().min(1).max(64_000).describe("Opaque `session` returned by the previous step of this review");
+
+const RevealAnswerSchema = memoizeToolSchema(z.object({ session: SessionInput }));
+
+const SubmitGradeSchema = memoizeToolSchema(z.object({
+  session: SessionInput,
+  grade: Grade.optional().describe(
+    "The person's own grade (again: did not know it; hard: with effort; good: well; easy: without thinking). Not needed in clients with forms: the person picks it there",
+  ),
+  failureReason: FailureReason.optional().describe('Optional voluntary reason for an "again" grade'),
+  confidence: z.number().min(0).max(1).optional().describe("Confidence stated before seeing the answer, from 0 to 1"),
 }));
 
 const SaveDiagramSchema = memoizeToolSchema(z.object({
@@ -1417,7 +1450,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     "accept_ideas",
     {
       title: "Accept ideas from the inbox",
-      description: "Accepts inbox ideas the person approved, so that they become active and enter future review sessions. With `expectedUpdatedAt` (a map from each id in `ideaIds` to the `updatedAt` listed in the inbox, or `null`), an idea that changed in another session since then is not accepted and comes back in `stale`.",
+      description: "Accepts inbox ideas the person approved, so that they become active and enter future review sessions. With `expectedUpdatedAt` (a map from each id in `ideaIds` to the `updatedAt` listed in the inbox, or `null`), an idea that changed in another session since then is not accepted and comes back in `stale`. In clients that support forms the person ticks which ideas to accept; the rest stay in the inbox and come back in `notChosen`.",
       inputSchema: AcceptIdeasSchema,
       annotations: {
         title: "Accept ideas from the inbox",
@@ -1427,17 +1460,36 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         openWorldHint: false,
       },
     },
-    async ({ ideaIds, expectedUpdatedAt }) => {
+    async ({ ideaIds, expectedUpdatedAt }, ctx) => {
       const missing = missingExpectedVersions(ideaIds, expectedUpdatedAt);
       if (missing.length > 0) {
         return fail(`expectedUpdatedAt is missing for these ideas: ${missing.join(", ")}.`);
       }
-      const { changed, stale } = await store.setIdeaStatusChecked(ideaIds, "active", {
+      // Con formularios, la persona marca en uno qué ideas acepta: la lista de la IA solo sale preseleccionada.
+      let chosen = ideaIds;
+      if (canAskPerson(ctx)) {
+        const offered = [...new Set(ideaIds)];
+        const answer = acceptAnswer(ctx, offered);
+        if (answer.kind === "declined") return json({ accepted: [], stale: [], notChosen: offered });
+        if (answer.kind === "ask") {
+          const found = store.getIdeas ? await store.getIdeas(offered) : await Promise.all(offered.map((id) => store.getIdea(id)));
+          const inbox = found.filter((i): i is StoredIdea => i !== undefined && i.status === "inbox");
+          if (inbox.length > 0) {
+            const notebook = await store.getNotebook(inbox[0]!.idea.notebookId);
+            return askAccept(notebook?.language, inbox.map((i) => ({ id: i.idea.id, title: i.idea.title })));
+          }
+        } else {
+          chosen = answer.value;
+        }
+      }
+      const notChosen = [...new Set(ideaIds)].filter((id) => !chosen.includes(id));
+      if (chosen.length === 0) return json({ accepted: [], stale: [], notChosen });
+      const { changed, stale } = await store.setIdeaStatusChecked(chosen, "active", {
         onlyFrom: "inbox",
         at: now().toISOString(),
         ...(expectedUpdatedAt !== undefined ? { expectedUpdatedAt } : {}),
       });
-      return json({ accepted: changed, stale });
+      return json({ accepted: changed, stale, ...(notChosen.length > 0 ? { notChosen } : {}) });
     },
   );
 
@@ -1819,6 +1871,136 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     },
   );
 
+  /** Fallos («Otra vez») que lleva una idea en total. */
+  async function ideaFailures(ideaId: string): Promise<number> {
+    if (store.countIdeaFailures) return (await store.countIdeaFailures([ideaId])).get(ideaId) ?? 0;
+    const reviews = store.listReviewsForIdeas
+      ? await store.listReviewsForIdeas([ideaId])
+      : (await store.listReviews()).filter((r) => r.ideaId === ideaId);
+    return reviews.filter((r) => r.ideaId === ideaId && r.grade === "again").length;
+  }
+
+  type PersonGrade =
+    | { kind: "model" }
+    | { kind: "ask"; request: InputRequiredResult }
+    | { kind: "declined" }
+    | { kind: "answered"; value: GradeAnswer };
+  /**
+   * Con un cliente que admite formularios, la calificación la elige la persona en uno y la que mande el modelo
+   * no cuenta. El motivo de fallo solo se ofrece si la idea ya había fallado, como en las instrucciones.
+   */
+  async function personGrade(ideaId: string, sessionFailures: number, ctx: ServerContext | undefined): Promise<PersonGrade> {
+    if (!canAskPerson(ctx)) return { kind: "model" };
+    const answer = gradeAnswer(ctx);
+    if (answer.kind !== "ask") return answer;
+    const item = await store.getIdea(ideaId);
+    if (!item) return { kind: "model" };
+    const [notebook, failures] = await Promise.all([store.getNotebook(item.idea.notebookId), ideaFailures(ideaId)]);
+    return { kind: "ask", request: askGrade(notebook?.language, failures + sessionFailures > 0) };
+  }
+
+  function withPersonGrade<T extends { grade?: Grade | undefined; failureReason?: FailureReason | undefined }>(args: T, value: GradeAnswer): T {
+    const { failureReason: _ignored, ...rest } = args;
+    return { ...rest, grade: value.grade, ...(value.failureReason ? { failureReason: value.failureReason } : {}) } as T;
+  }
+
+  type PlanArgs = { notebookId?: string | undefined; limit?: number | undefined; pace: Pace; minutes?: 2 | 5 | 10 | undefined; allDue?: boolean | undefined };
+  /** Planifica una sesión de repaso: la comparten `get_review_session` y `start_review`. */
+  async function planReview({ notebookId, limit, pace, minutes, allDue }: PlanArgs): Promise<
+    | { error: ReturnType<typeof fail> }
+    | { ideas: StoredIdea[]; planned: ReturnType<typeof planSession>; failuresByIdea: Map<string, number> }
+  > {
+    if (minutes !== undefined && allDue === true) {
+      return { error: fail("minutes and allDue cannot be combined.") };
+    }
+    const hasExplicitBudget = minutes !== undefined || allDue === true;
+    if (hasExplicitBudget && limit !== undefined) {
+      return { error: fail("minutes and allDue cannot be combined with limit.") };
+    }
+    if (notebookId && !(await store.getNotebook(notebookId))) return { error: unknownNotebook(notebookId) };
+    const at = now();
+    const atIso = at.toISOString();
+    const canFastLight = Boolean(store.getLastReviewAt && store.listRecalledIdeaIds && (store.countIdeaFailures || store.listReviewsForIdeas));
+    const canFastDeep = Boolean(store.countIdeaFailures || store.listReviewsForIdeas);
+    const useFastPath = pace === "deep" ? canFastDeep : canFastLight;
+
+    let ideas: StoredIdea[];
+    let settings: Settings;
+    let recalledIds: Set<string> | undefined;
+    let lastReview: Date | null | undefined;
+    let failuresByIdea = new Map<string, number>();
+    let recentReviews: Awaited<ReturnType<Store["listReviews"]>> | undefined;
+
+    if (useFastPath) {
+      const recentPromise = hasExplicitBudget
+        ? store.listRecentReviews
+          ? store.listRecentReviews(atIso, RECENT_DURATION_SAMPLE_LIMIT)
+          : store.listReviews()
+        : Promise.resolve(undefined);
+      if (pace === "light" && !hasExplicitBudget) {
+        [ideas, settings, recalledIds, lastReview, recentReviews] = await Promise.all([
+          store.listIdeas(notebookId),
+          store.getSettings(),
+          store.listRecalledIdeaIds!(atIso),
+          store.getLastReviewAt!(atIso),
+          recentPromise,
+        ]);
+      } else {
+        [ideas, settings, recentReviews] = await Promise.all([store.listIdeas(notebookId), store.getSettings(), recentPromise]);
+      }
+    } else {
+      const [loadedIdeas, reviews, loadedSettings] = await Promise.all([
+        store.listIdeas(notebookId),
+        store.listReviews(),
+        store.getSettings(),
+      ]);
+      ideas = loadedIdeas;
+      settings = loadedSettings;
+      if (hasExplicitBudget) recentReviews = reviews;
+      const atMs = at.getTime();
+      recalledIds = new Set<string>();
+      let latestMs = -Infinity;
+      for (const r of reviews) {
+        if (r.grade === "again") {
+          failuresByIdea.set(r.ideaId, (failuresByIdea.get(r.ideaId) ?? 0) + 1);
+        }
+        const ms = Date.parse(r.reviewedAt);
+        if (ms <= atMs) {
+          if (ms > latestMs) latestMs = ms;
+          if (r.form === "recall" && r.grade !== "again") recalledIds.add(r.ideaId);
+        }
+      }
+      lastReview = Number.isFinite(latestMs) ? new Date(latestMs) : null;
+    }
+
+    const planned = planSession(ideas, at, {
+      pace,
+      sessionSize: settings.sessionSize,
+      ...(limit !== undefined ? { limit } : {}),
+      ...(minutes !== undefined ? { minutes } : {}),
+      ...(allDue === true ? { allDue: true } : {}),
+      ...(recentReviews !== undefined ? { recentReviews } : {}),
+      retrievability: defaultScheduler.retrievability,
+      ...(recalledIds ? { recalledIds } : {}),
+      ...(lastReview !== undefined ? { lastReviewedAt: lastReview } : {}),
+    });
+
+    if (useFastPath) {
+      const selectedIds = planned.items.map((s) => s.entry.idea.id);
+      if (planned.bridge) selectedIds.push(planned.bridge.entry.idea.id);
+      if (selectedIds.length > 0) {
+        if (store.countIdeaFailures) {
+          failuresByIdea = await store.countIdeaFailures(selectedIds);
+        } else if (store.listReviewsForIdeas) {
+          for (const r of await store.listReviewsForIdeas(selectedIds)) {
+            if (r.grade === "again") failuresByIdea.set(r.ideaId, (failuresByIdea.get(r.ideaId) ?? 0) + 1);
+          }
+        }
+      }
+    }
+    return { ideas, planned, failuresByIdea };
+  }
+
   server.registerTool(
     "get_review_session",
     {
@@ -1834,94 +2016,9 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       },
     },
     async ({ notebookId, limit, pace, minutes, allDue }) => {
-      if (minutes !== undefined && allDue === true) {
-        return fail("minutes and allDue cannot be combined.");
-      }
-      const hasExplicitBudget = minutes !== undefined || allDue === true;
-      if (hasExplicitBudget && limit !== undefined) {
-        return fail("minutes and allDue cannot be combined with limit.");
-      }
-      if (notebookId && !(await store.getNotebook(notebookId))) return unknownNotebook(notebookId);
-      const at = now();
-      const atIso = at.toISOString();
-      const canFastLight = Boolean(store.getLastReviewAt && store.listRecalledIdeaIds && (store.countIdeaFailures || store.listReviewsForIdeas));
-      const canFastDeep = Boolean(store.countIdeaFailures || store.listReviewsForIdeas);
-      const useFastPath = pace === "deep" ? canFastDeep : canFastLight;
-
-      let ideas: StoredIdea[];
-      let settings: Settings;
-      let recalledIds: Set<string> | undefined;
-      let lastReview: Date | null | undefined;
-      let failuresByIdea = new Map<string, number>();
-      let recentReviews: Awaited<ReturnType<Store["listReviews"]>> | undefined;
-
-      if (useFastPath) {
-        const recentPromise = hasExplicitBudget
-          ? store.listRecentReviews
-            ? store.listRecentReviews(atIso, RECENT_DURATION_SAMPLE_LIMIT)
-            : store.listReviews()
-          : Promise.resolve(undefined);
-        if (pace === "light" && !hasExplicitBudget) {
-          [ideas, settings, recalledIds, lastReview, recentReviews] = await Promise.all([
-            store.listIdeas(notebookId),
-            store.getSettings(),
-            store.listRecalledIdeaIds!(atIso),
-            store.getLastReviewAt!(atIso),
-            recentPromise,
-          ]);
-        } else {
-          [ideas, settings, recentReviews] = await Promise.all([store.listIdeas(notebookId), store.getSettings(), recentPromise]);
-        }
-      } else {
-        const [loadedIdeas, reviews, loadedSettings] = await Promise.all([
-          store.listIdeas(notebookId),
-          store.listReviews(),
-          store.getSettings(),
-        ]);
-        ideas = loadedIdeas;
-        settings = loadedSettings;
-        if (hasExplicitBudget) recentReviews = reviews;
-        const atMs = at.getTime();
-        recalledIds = new Set<string>();
-        let latestMs = -Infinity;
-        for (const r of reviews) {
-          if (r.grade === "again") {
-            failuresByIdea.set(r.ideaId, (failuresByIdea.get(r.ideaId) ?? 0) + 1);
-          }
-          const ms = Date.parse(r.reviewedAt);
-          if (ms <= atMs) {
-            if (ms > latestMs) latestMs = ms;
-            if (r.form === "recall" && r.grade !== "again") recalledIds.add(r.ideaId);
-          }
-        }
-        lastReview = Number.isFinite(latestMs) ? new Date(latestMs) : null;
-      }
-
-      const planned = planSession(ideas, at, {
-        pace,
-        sessionSize: settings.sessionSize,
-        ...(limit !== undefined ? { limit } : {}),
-        ...(minutes !== undefined ? { minutes } : {}),
-        ...(allDue === true ? { allDue: true } : {}),
-        ...(recentReviews !== undefined ? { recentReviews } : {}),
-        retrievability: defaultScheduler.retrievability,
-        ...(recalledIds ? { recalledIds } : {}),
-        ...(lastReview !== undefined ? { lastReviewedAt: lastReview } : {}),
-      });
-
-      if (useFastPath) {
-        const selectedIds = planned.items.map((s) => s.entry.idea.id);
-        if (planned.bridge) selectedIds.push(planned.bridge.entry.idea.id);
-        if (selectedIds.length > 0) {
-          if (store.countIdeaFailures) {
-            failuresByIdea = await store.countIdeaFailures(selectedIds);
-          } else if (store.listReviewsForIdeas) {
-            for (const r of await store.listReviewsForIdeas(selectedIds)) {
-              if (r.grade === "again") failuresByIdea.set(r.ideaId, (failuresByIdea.get(r.ideaId) ?? 0) + 1);
-            }
-          }
-        }
-      }
+      const plan = await planReview({ notebookId, limit, pace, minutes, allDue });
+      if ("error" in plan) return plan.error;
+      const { ideas, planned, failuresByIdea } = plan;
       const items = planned.items.map(({ entry, card }) =>
         formatSessionItem(entry as StoredIdea, card, pace, failuresByIdea.get(entry.idea.id) ?? 0, false),
       );
@@ -1951,6 +2048,179 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     },
   );
 
+  type RecordArgs = z.output<typeof RecordReviewSchema>;
+  type RecordOutcome = { ok: true; value: Record<string, unknown> } | { ok: false; error: ReturnType<typeof fail> };
+  /** Guarda una calificación con su cola: la comparten `record_review` y `submit_grade`. */
+  async function recordReview({ reviewId, ideaId, cardId, form, pace, grade, failureReason, confidence, queue, bridge }: RecordArgs): Promise<RecordOutcome> {
+    const done = (value: Record<string, unknown>): RecordOutcome => ({ ok: true, value });
+    const fail = (message: string): RecordOutcome => ({ ok: false, error: failResult(message) });
+    if (failureReason !== undefined && grade !== "again") {
+      return fail('failureReason is only allowed when grade is "again".');
+    }
+    const isBridge = bridge === true;
+    const normalizedQueue: ReviewQueue | undefined = queue ? { ...queue, completed: [] } : undefined;
+    if (isBridge && pace === "light") {
+      return fail(
+        'The bridge card always uses the deep pace: pass `pace: "deep"` or leave `pace` out (not `pace: "light"`).',
+      );
+    }
+    if (isBridge && normalizedQueue !== undefined && !isFinished(normalizedQueue)) {
+      return fail(
+        "The bridge card goes at the end of the session and outside the queue: leave `queue` out or finish the pending ideas first.",
+      );
+    }
+
+    let activeQueue: ReviewQueue | undefined = isBridge ? undefined : normalizedQueue;
+    let removedFromQueue: RemovedQueueIdea[] = [];
+    let statusById: Map<string, IdeaStatus | "deleted"> | undefined;
+    let isRetryOfRemoved = false;
+
+    if (activeQueue !== undefined) {
+      const uniquePending = [...new Set(activeQueue.pending)];
+      if (store.getIdeaStatuses) {
+        const statuses = await store.getIdeaStatuses(uniquePending);
+        statusById = new Map(
+          uniquePending.map((id): [string, IdeaStatus | "deleted"] => [id, statuses.get(id) ?? "deleted"]),
+        );
+      } else {
+        const allIdeas = await store.listIdeas();
+        const ideasById = new Map(allIdeas.map((item) => [item.idea.id, item]));
+        statusById = new Map(
+          uniquePending.map((id): [string, IdeaStatus | "deleted"] => [id, ideasById.get(id)?.status ?? "deleted"]),
+        );
+      }
+      const reconciled = reconcileQueue(activeQueue, (id) => statusById!.get(id) ?? "deleted");
+      activeQueue = reconciled.queue;
+      removedFromQueue = reconciled.removed;
+
+      const targetWasRemoved = removedFromQueue.some((r) => r.ideaId === ideaId);
+      if (targetWasRemoved) {
+        if (reviewId !== undefined) {
+          isRetryOfRemoved = store.hasReview
+            ? await store.hasReview(reviewId)
+            : (await store.listReviews()).some((r) => r.id === reviewId);
+        }
+        if (!isRetryOfRemoved) {
+          return done({
+            ideaId,
+            recorded: false,
+            removedFromQueue,
+            queue: wireQueue(activeQueue),
+            nextIdeaId: currentIdeaId(activeQueue) ?? null,
+            sessionFinished: isFinished(activeQueue),
+          });
+        }
+      } else if (currentIdeaId(activeQueue) !== ideaId) {
+        const expected = currentIdeaId(activeQueue);
+        const removedNote =
+          removedFromQueue.length > 0
+            ? ` (these left the queue because they are not active: ${removedFromQueue.map((r) => `${r.ideaId} [${r.reason}]`).join(", ")})`
+            : "";
+        return fail(
+          expected === undefined
+            ? `The session queue is already finished and does not correspond to idea ${ideaId}${removedNote}.`
+            : `Idea ${ideaId} is not the current one in the session queue (${expected} is next)${removedNote}.`,
+        );
+      }
+    }
+
+    const effectivePace = pace ?? (isBridge ? "deep" : undefined);
+    const review: StoreReviewInput = {
+      id: reviewId ?? randomUUID(),
+      ideaId,
+      ...(cardId !== undefined ? { cardId } : {}),
+      ...(form !== undefined ? { form } : {}),
+      ...(effectivePace ? { pace: effectivePace } : {}),
+      grade,
+      ...(failureReason !== undefined ? { failureReason } : {}),
+      reviewedAt: now().toISOString(),
+      ...(confidence !== undefined ? { confidence } : {}),
+    };
+    const outcome = await store.review(review);
+    if (!outcome.ok) {
+      if (
+        activeQueue !== undefined &&
+        (outcome.reason === "not_found" || outcome.reason === "not_active") &&
+        currentIdeaId(activeQueue) === ideaId
+      ) {
+        const latest = await store.getIdea(ideaId);
+        if (!latest || latest.status !== "active") {
+          const reason = !latest ? "deleted" : latest.status;
+          const lateReconcile = reconcileQueue(activeQueue, (id) => (id === ideaId ? reason : "active"));
+          return done({
+            ideaId,
+            recorded: false,
+            removedFromQueue: [...removedFromQueue, ...lateReconcile.removed],
+            queue: wireQueue(lateReconcile.queue),
+            nextIdeaId: currentIdeaId(lateReconcile.queue) ?? null,
+            sessionFinished: isFinished(lateReconcile.queue),
+          });
+        }
+      }
+      if (outcome.reason === "not_found") return fail(`Idea ${ideaId} does not exist.`);
+      if (outcome.reason === "before_idea") {
+        return fail(`The date of the review is earlier than the creation of idea ${ideaId}.`);
+      }
+      if (outcome.reason === "not_active") {
+        return fail(
+          outcome.status === "inbox"
+            ? `Idea ${ideaId} is in the inbox: it has to be accepted before it can be reviewed.`
+            : `Idea ${ideaId} is archived: it has to be restored before it can be reviewed.`,
+        );
+      }
+      if (outcome.reason === "too_early") {
+        return fail(
+          `Idea ${ideaId} comes from a conversation and its first review is from ${outcome.firstReviewFrom} on: it is not time to review it yet.`,
+        );
+      }
+      if (outcome.reason === "card_mismatch") return fail(`${outcome.message}.`);
+      return fail(
+        `The reviewId ${review.id} was already used for another review (idea ${outcome.existingIdeaId}, ${outcome.existingReviewedAt}): use a new, unique reviewId (for example a UUID).`,
+      );
+    }
+    const effectiveGrade = outcome.review.grade;
+    let nextQueue: ReviewQueue | undefined;
+    let feedback = lightFeedback(effectiveGrade, outcome.failures);
+    if (isBridge) {
+      feedback = { ...feedback, repeatInSession: false };
+    } else if (activeQueue !== undefined) {
+      if (isRetryOfRemoved && normalizedQueue !== undefined && currentIdeaId(normalizedQueue) === ideaId) {
+        const answered = answerCurrent(normalizedQueue, ideaId, effectiveGrade, { gap: REPEAT_GAP }, outcome.failures);
+        nextQueue = reconcileQueue(answered.queue, (id) => statusById?.get(id) ?? "active").queue;
+        feedback = answered.feedback;
+      } else {
+        const answered = answerCurrent(activeQueue, ideaId, effectiveGrade, { gap: REPEAT_GAP }, outcome.failures);
+        nextQueue = answered.queue;
+        feedback = answered.feedback;
+      }
+    }
+    // Reintento de un repaso cuya idea ya se borró: no queda nada que repetir en la sesión.
+    if (outcome.state === undefined) feedback = { ...feedback, repeatInSession: false };
+    return done({
+      ideaId,
+      reviewId: outcome.review.id,
+      reviewedAt: outcome.review.reviewedAt,
+      ...(outcome.duplicate ? { duplicate: true } : {}),
+      ...(outcome.state ? { nextDue: outcome.state.due, phase: outcome.state.phase } : {}),
+      feedback,
+      ...(feedback.repeatInSession ? { repeatGap: REPEAT_GAP } : {}),
+      ...(removedFromQueue.length > 0 ? { removedFromQueue } : {}),
+      ...(isBridge
+        ? {
+            ...(normalizedQueue ? { queue: wireQueue(normalizedQueue) } : {}),
+            nextIdeaId: null,
+            sessionFinished: true,
+          }
+        : nextQueue
+          ? {
+              queue: wireQueue(nextQueue),
+              nextIdeaId: currentIdeaId(nextQueue) ?? null,
+              sessionFinished: isFinished(nextQueue),
+            }
+          : {}),
+    });
+  }
+
   server.registerTool(
     "record_review",
     {
@@ -1965,171 +2235,262 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         openWorldHint: false,
       },
     },
-    async ({ reviewId, ideaId, cardId, form, pace, grade, failureReason, confidence, queue, bridge }) => {
-      if (failureReason !== undefined && grade !== "again") {
-        return fail('failureReason is only allowed when grade is "again".');
-      }
-      const isBridge = bridge === true;
-      const normalizedQueue: ReviewQueue | undefined = queue ? { ...queue, completed: [] } : undefined;
-      if (isBridge && pace === "light") {
-        return fail(
-          'The bridge card always uses the deep pace: pass `pace: "deep"` or leave `pace` out (not `pace: "light"`).',
-        );
-      }
-      if (isBridge && normalizedQueue !== undefined && !isFinished(normalizedQueue)) {
-        return fail(
-          "The bridge card goes at the end of the session and outside the queue: leave `queue` out or finish the pending ideas first.",
-        );
-      }
+    async (args, ctx) => {
+      const asked = await personGrade(args.ideaId, args.queue?.failures?.[args.ideaId] ?? 0, ctx);
+      if (asked.kind === "ask") return asked.request;
+      if (asked.kind === "declined") return json({ ideaId: args.ideaId, recorded: false, reason: "person_did_not_grade" });
+      const outcome = await recordReview(asked.kind === "answered" ? withPersonGrade(args, asked.value) : args);
+      return outcome.ok ? json(outcome.value) : outcome.error;
+    },
+  );
 
-      let activeQueue: ReviewQueue | undefined = isBridge ? undefined : normalizedQueue;
-      let removedFromQueue: RemovedQueueIdea[] = [];
-      let statusById: Map<string, IdeaStatus | "deleted"> | undefined;
-      let isRetryOfRemoved = false;
+  // ---- Repaso con la respuesta oculta ----
+  // La IA solo ve la pregunta hasta que la persona lo intenta; la respuesta llega después y la calificación al final.
+  // El estado viaja en `session` (review-session.ts) y el id de cada repaso lo pone el servidor.
 
-      if (activeQueue !== undefined) {
-        const uniquePending = [...new Set(activeQueue.pending)];
-        if (store.getIdeaStatuses) {
-          const statuses = await store.getIdeaStatuses(uniquePending);
-          statusById = new Map(
-            uniquePending.map((id): [string, IdeaStatus | "deleted"] => [id, statuses.get(id) ?? "deleted"]),
-          );
+  const invalidSession = () =>
+    fail("This review session is not valid or comes from another version: start a new review session.");
+
+  function sessionQueue(state: ReviewSessionState): ReviewQueue {
+    return { pending: [...state.q.pending], failures: failuresRecord(state), answered: state.q.answered, completed: [] };
+  }
+
+  function withQueue(state: ReviewSessionState, queue: Pick<ReviewQueue, "pending" | "failures" | "answered">): ReviewSessionState {
+    return { ...state, q: { pending: [...queue.pending], failures: failuresPairs(queue.failures), answered: queue.answered } };
+  }
+
+  /** La idea que toca: la cabeza de la cola o, acabada la cola, la tarjeta puente. */
+  function currentTarget(state: ReviewSessionState): { ideaId: string; cardId: string; bridge: boolean } | undefined {
+    const head = currentIdeaId(sessionQueue(state));
+    if (head !== undefined) return { ideaId: head, cardId: cardFor(state, head)!, bridge: false };
+    if (state.b) return { ideaId: state.b[0], cardId: state.b[1], bridge: true };
+    return undefined;
+  }
+
+  function questionOf(state: ReviewSessionState, card: Card, lapses: number, isNew: boolean, bridge: boolean) {
+    return {
+      form: card.form,
+      prompt: card.prompt,
+      ...(card.media.length > 0 ? { media: card.media } : {}),
+      pace: bridge ? ("deep" as const) : state.p,
+      ...(bridge ? { bridge: true } : {}),
+      isNew,
+      lapses,
+      failuresInSession: bridge ? 0 : (failuresRecord(state)[state.b && bridge ? state.b[0] : currentIdeaId(sessionQueue(state)) ?? ""] ?? 0),
+    };
+  }
+
+  function progressOf(state: ReviewSessionState) {
+    return { answered: state.q.answered, remaining: state.q.pending.length + (state.b ? 1 : 0) };
+  }
+
+  /**
+   * Carga la pregunta que toca. Si su idea ya no está activa (se archivó o borró en otra parte), la saca de la
+   * sesión y pasa a la siguiente; si su tarjeta desapareció antes de preguntarla, usa otra de la misma idea.
+   */
+  async function nextQuestion(initial: ReviewSessionState) {
+    let state = initial;
+    const removed: RemovedQueueIdea[] = [];
+    for (;;) {
+      const target = currentTarget(state);
+      if (!target) return { state, question: null, removed };
+      const item = await store.getIdea(target.ideaId);
+      if (!item || item.status !== "active") {
+        const reason = !item ? "deleted" : item.status;
+        if (target.bridge) {
+          state = { ...state, b: undefined };
         } else {
-          const allIdeas = await store.listIdeas();
-          const ideasById = new Map(allIdeas.map((item) => [item.idea.id, item]));
-          statusById = new Map(
-            uniquePending.map((id): [string, IdeaStatus | "deleted"] => [id, ideasById.get(id)?.status ?? "deleted"]),
-          );
+          const reconciled = reconcileQueue(sessionQueue(state), (id) => (id === target.ideaId ? reason : "active"));
+          removed.push(...reconciled.removed);
+          state = withQueue(state, reconciled.queue);
         }
-        const reconciled = reconcileQueue(activeQueue, (id) => statusById!.get(id) ?? "deleted");
-        activeQueue = reconciled.queue;
-        removedFromQueue = reconciled.removed;
-
-        const targetWasRemoved = removedFromQueue.some((r) => r.ideaId === ideaId);
-        if (targetWasRemoved) {
-          if (reviewId !== undefined) {
-            isRetryOfRemoved = store.hasReview
-              ? await store.hasReview(reviewId)
-              : (await store.listReviews()).some((r) => r.id === reviewId);
-          }
-          if (!isRetryOfRemoved) {
-            return json({
-              ideaId,
-              recorded: false,
-              removedFromQueue,
-              queue: wireQueue(activeQueue),
-              nextIdeaId: currentIdeaId(activeQueue) ?? null,
-              sessionFinished: isFinished(activeQueue),
-            });
-          }
-        } else if (currentIdeaId(activeQueue) !== ideaId) {
-          const expected = currentIdeaId(activeQueue);
-          const removedNote =
-            removedFromQueue.length > 0
-              ? ` (these left the queue because they are not active: ${removedFromQueue.map((r) => `${r.ideaId} [${r.reason}]`).join(", ")})`
-              : "";
-          return fail(
-            expected === undefined
-              ? `The session queue is already finished and does not correspond to idea ${ideaId}${removedNote}.`
-              : `Idea ${ideaId} is not the current one in the session queue (${expected} is next)${removedNote}.`,
-          );
-        }
+        continue;
       }
+      let card = item.idea.cards.find((c) => c.id === target.cardId);
+      if (!card) {
+        card = item.idea.cards[0]!;
+        state = target.bridge
+          ? { ...state, b: [target.ideaId, card.id] }
+          : { ...state, c: state.c.map(([id, c]) => [id, id === target.ideaId ? card!.id : c] as [string, string]) };
+      }
+      const lapses = await ideaFailures(target.ideaId);
+      return { state, question: questionOf(state, card, lapses, item.state.phase === "new", target.bridge), removed };
+    }
+  }
 
-      const effectivePace = pace ?? (isBridge ? "deep" : undefined);
-      const review: StoreReviewInput = {
-        id: reviewId ?? randomUUID(),
-        ideaId,
-        ...(cardId !== undefined ? { cardId } : {}),
-        ...(form !== undefined ? { form } : {}),
-        ...(effectivePace ? { pace: effectivePace } : {}),
-        grade,
-        ...(failureReason !== undefined ? { failureReason } : {}),
-        reviewedAt: now().toISOString(),
-        ...(confidence !== undefined ? { confidence } : {}),
+  server.registerTool(
+    "start_review",
+    {
+      title: "Start review (hidden answers)",
+      description:
+        'Starts a review session with hidden answers: returns only the first `question` (`prompt` and `media`) and an opaque `session`, without idea titles, answers or later cards. Same planning as the classic review session: `light` pace is short with a mental answer and may end with a bridge card in deep pace; `deep` pace varies forms with a written answer. Optional `minutes` (2, 5 or 10) or `allDue: true` (started due ideas only). When nothing is due, `empty` reports `scheduled`, `nextDue` and `inbox`.',
+      inputSchema: GetReviewSessionSchema,
+      annotations: {
+        title: "Start review (hidden answers)",
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    async ({ notebookId, limit, pace, minutes, allDue }) => {
+      const plan = await planReview({ notebookId, limit, pace, minutes, allDue });
+      if ("error" in plan) return plan.error;
+      const { ideas, planned, failuresByIdea } = plan;
+      const totals =
+        planned.totalDue !== undefined
+          ? { totalDue: planned.totalDue, hasMoreDue: planned.hasMoreDue, estimatedMinutes: planned.estimatedMinutes }
+          : {};
+      const first = planned.items[0];
+      if (!first) {
+        return json({ pace, session: null, sessionFinished: true, question: null, ...totals, empty: whyEmpty(ideas, allDue) });
+      }
+      const state: ReviewSessionState = {
+        v: 1,
+        s: newSessionId(),
+        p: pace,
+        q: { pending: planned.items.map((i) => i.entry.idea.id), failures: [], answered: 0 },
+        c: planned.items.map((i) => [i.entry.idea.id, i.card.id] as [string, string]),
+        ...(planned.bridge ? { b: [planned.bridge.entry.idea.id, planned.bridge.card.id] as [string, string] } : {}),
+        r: false,
+        k: 0,
       };
-      const outcome = await store.review(review);
-      if (!outcome.ok) {
-        if (
-          activeQueue !== undefined &&
-          (outcome.reason === "not_found" || outcome.reason === "not_active") &&
-          currentIdeaId(activeQueue) === ideaId
-        ) {
-          const latest = await store.getIdea(ideaId);
-          if (!latest || latest.status !== "active") {
-            const reason = !latest ? "deleted" : latest.status;
-            const lateReconcile = reconcileQueue(activeQueue, (id) => (id === ideaId ? reason : "active"));
-            return json({
-              ideaId,
-              recorded: false,
-              removedFromQueue: [...removedFromQueue, ...lateReconcile.removed],
-              queue: wireQueue(lateReconcile.queue),
-              nextIdeaId: currentIdeaId(lateReconcile.queue) ?? null,
-              sessionFinished: isFinished(lateReconcile.queue),
-            });
-          }
-        }
-        if (outcome.reason === "not_found") return fail(`Idea ${ideaId} does not exist.`);
-        if (outcome.reason === "before_idea") {
-          return fail(`The date of the review is earlier than the creation of idea ${ideaId}.`);
-        }
-        if (outcome.reason === "not_active") {
-          return fail(
-            outcome.status === "inbox"
-              ? `Idea ${ideaId} is in the inbox: it has to be accepted before it can be reviewed.`
-              : `Idea ${ideaId} is archived: it has to be restored before it can be reviewed.`,
-          );
-        }
-        if (outcome.reason === "too_early") {
-          return fail(
-            `Idea ${ideaId} comes from a conversation and its first review is from ${outcome.firstReviewFrom} on: it is not time to review it yet.`,
-          );
-        }
-        if (outcome.reason === "card_mismatch") return fail(`${outcome.message}.`);
-        return fail(
-          `The reviewId ${review.id} was already used for another review (idea ${outcome.existingIdeaId}, ${outcome.existingReviewedAt}): use a new, unique reviewId (for example a UUID).`,
-        );
-      }
-      const effectiveGrade = outcome.review.grade;
-      let nextQueue: ReviewQueue | undefined;
-      let feedback = lightFeedback(effectiveGrade, outcome.failures);
-      if (isBridge) {
-        feedback = { ...feedback, repeatInSession: false };
-      } else if (activeQueue !== undefined) {
-        if (isRetryOfRemoved && normalizedQueue !== undefined && currentIdeaId(normalizedQueue) === ideaId) {
-          const answered = answerCurrent(normalizedQueue, ideaId, effectiveGrade, { gap: REPEAT_GAP }, outcome.failures);
-          nextQueue = reconcileQueue(answered.queue, (id) => statusById?.get(id) ?? "active").queue;
-          feedback = answered.feedback;
-        } else {
-          const answered = answerCurrent(activeQueue, ideaId, effectiveGrade, { gap: REPEAT_GAP }, outcome.failures);
-          nextQueue = answered.queue;
-          feedback = answered.feedback;
-        }
-      }
-      // Reintento de un repaso cuya idea ya se borró: no queda nada que repetir en la sesión.
-      if (outcome.state === undefined) feedback = { ...feedback, repeatInSession: false };
+      const lapses = failuresByIdea.get(first.entry.idea.id) ?? 0;
       return json({
-        ideaId,
-        reviewId: outcome.review.id,
-        reviewedAt: outcome.review.reviewedAt,
-        ...(outcome.duplicate ? { duplicate: true } : {}),
-        ...(outcome.state ? { nextDue: outcome.state.due, phase: outcome.state.phase } : {}),
-        feedback,
-        ...(feedback.repeatInSession ? { repeatGap: REPEAT_GAP } : {}),
-        ...(removedFromQueue.length > 0 ? { removedFromQueue } : {}),
-        ...(isBridge
-          ? {
-              ...(normalizedQueue ? { queue: wireQueue(normalizedQueue) } : {}),
-              nextIdeaId: null,
-              sessionFinished: true,
-            }
-          : nextQueue
-            ? {
-                queue: wireQueue(nextQueue),
-                nextIdeaId: currentIdeaId(nextQueue) ?? null,
-                sessionFinished: isFinished(nextQueue),
-              }
-            : {}),
+        pace,
+        session: encodeSession(state),
+        question: questionOf(state, first.card, lapses, first.entry.state.phase === "new", false),
+        progress: progressOf(state),
+        ...totals,
+      });
+    },
+  );
+
+  server.registerTool(
+    "reveal_answer",
+    {
+      title: "Reveal answer",
+      description:
+        "Reveals the answer to the current question of a hidden-answer review session, for after the person has tried to answer: returns `answer` and `answerMedia`, the idea `title`, its `rubric` in deep pace or when the card has no answer of its own, and the updated `session` needed to record the grade. Records nothing.",
+      inputSchema: RevealAnswerSchema,
+      annotations: {
+        title: "Reveal answer",
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async ({ session }) => {
+      const decoded = decodeSession(session);
+      if (!decoded) return invalidSession();
+      // Si la idea de la pregunta dejó de estar activa, la sesión pasa a la siguiente sin revelar nada.
+      const loaded = await nextQuestion(decoded);
+      const changed = loaded.removed.length > 0 || loaded.state.b?.[0] !== decoded.b?.[0];
+      if (!loaded.question) {
+        return json({ session: null, sessionFinished: true, question: null, ...(loaded.removed.length ? { removedFromQueue: loaded.removed } : {}) });
+      }
+      if (changed) {
+        return json({
+          skipped: true,
+          removedFromQueue: loaded.removed,
+          session: encodeSession({ ...loaded.state, r: false }),
+          question: loaded.question,
+          progress: progressOf(loaded.state),
+        });
+      }
+      const target = currentTarget(loaded.state)!;
+      const item = (await store.getIdea(target.ideaId))!;
+      const card = item.idea.cards.find((c) => c.id === target.cardId)!;
+      const pace = target.bridge ? "deep" : loaded.state.p;
+      const includeRubric = target.bridge || pace === "deep" || card.answer === undefined;
+      return json({
+        session: encodeSession({ ...loaded.state, r: true }),
+        form: card.form,
+        prompt: card.prompt,
+        ...(card.answer !== undefined ? { answer: card.answer } : {}),
+        ...(card.answerMedia?.length ? { answerMedia: card.answerMedia } : {}),
+        title: item.idea.title,
+        ...(includeRubric ? { rubric: item.idea.rubric } : {}),
+      });
+    },
+  );
+
+  server.registerTool(
+    "submit_grade",
+    {
+      title: "Submit grade",
+      description:
+        "Records the person's own grade for the current question of a hidden-answer review session once its answer has been revealed, reschedules the idea with FSRS and returns `feedback`, the next `question` and the updated `session` (`null` with `sessionFinished: true` at the end). The review id comes from the session, so a retry of the same step never records twice. In clients that support forms the person picks the grade in a form and `grade` is not used.",
+      inputSchema: SubmitGradeSchema,
+      annotations: {
+        title: "Submit grade",
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async ({ session, grade, failureReason, confidence }, ctx) => {
+      const state = decodeSession(session);
+      if (!state) return invalidSession();
+      if (!state.r) {
+        return fail("The answer to this question has not been revealed yet: reveal it before recording the person's grade.");
+      }
+      const target = currentTarget(state);
+      if (!target) return fail("This review session is already finished.");
+      const asked = await personGrade(target.ideaId, target.bridge ? 0 : failuresRecord(state)[target.ideaId] ?? 0, ctx);
+      if (asked.kind === "ask") return asked.request;
+      if (asked.kind === "declined") {
+        return json({ recorded: false, reason: "person_did_not_grade", session, progress: progressOf(state) });
+      }
+      const chosen = asked.kind === "answered" ? asked.value : grade ? { grade, ...(failureReason ? { failureReason } : {}) } : undefined;
+      if (!chosen) return fail("grade is required: it is the person's own grade after seeing the answer.");
+      const item = await store.getIdea(target.ideaId);
+      const card = item?.idea.cards.find((c) => c.id === target.cardId);
+      const outcome = await recordReview({
+        reviewId: attemptReviewId(state.s, state.k),
+        ideaId: target.ideaId,
+        ...(card ? { cardId: card.id } : {}),
+        // Si la tarjeta se borró después de enseñarla, el repaso se guarda por su forma.
+        form: card?.form ?? "recall",
+        pace: target.bridge ? "deep" : state.p,
+        grade: chosen.grade,
+        ...(chosen.failureReason ? { failureReason: chosen.failureReason } : {}),
+        ...(confidence !== undefined ? { confidence } : {}),
+        ...(target.bridge
+          ? { bridge: true }
+          : { queue: { pending: [...state.q.pending], failures: failuresRecord(state), answered: state.q.answered } }),
+      });
+      if (!outcome.ok) return outcome.error;
+      const v = outcome.value as {
+        recorded?: boolean;
+        reviewId?: string;
+        duplicate?: boolean;
+        nextDue?: string;
+        phase?: string;
+        feedback?: unknown;
+        repeatGap?: number;
+        removedFromQueue?: RemovedQueueIdea[];
+        queue?: { pending: string[]; failures?: Record<string, number>; answered: number };
+      };
+      let next: ReviewSessionState = { ...state, r: false, k: v.recorded === false ? state.k : state.k + 1 };
+      if (target.bridge) next = { ...next, b: undefined };
+      else if (v.queue) next = withQueue(next, { pending: v.queue.pending, failures: v.queue.failures ?? {}, answered: v.queue.answered });
+      const loaded = await nextQuestion(next);
+      const removed = [...(v.removedFromQueue ?? []), ...loaded.removed];
+      return json({
+        recorded: v.recorded !== false,
+        ...(v.reviewId ? { reviewId: v.reviewId } : {}),
+        ...(v.duplicate ? { duplicate: true } : {}),
+        ...(v.nextDue ? { nextDue: v.nextDue, phase: v.phase } : {}),
+        ...(v.feedback ? { feedback: v.feedback } : {}),
+        ...(v.repeatGap ? { repeatGap: v.repeatGap } : {}),
+        ...(removed.length > 0 ? { removedFromQueue: removed } : {}),
+        session: loaded.question ? encodeSession(loaded.state) : null,
+        sessionFinished: loaded.question === null,
+        question: loaded.question,
+        progress: progressOf(loaded.state),
       });
     },
   );

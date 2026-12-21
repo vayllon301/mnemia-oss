@@ -51,29 +51,44 @@ French and German, and stays quiet in others.
 | Notebooks | `create_notebook`, `list_notebooks` |
 | Proposals | `add_ideas`, `list_inbox`, `accept_ideas`, `archive_ideas`, `restore_ideas` |
 | Ideas | `list_ideas`, `get_ideas`, `update_idea`, `add_cards`, `link_ideas`, `unlink_ideas` |
-| Reviews | `get_review_session`, `record_review`, `get_stats` |
+| Reviews | `start_review`, `reveal_answer`, `submit_grade`; classic `get_review_session`, `record_review`; `get_stats` |
 | Study advice and exercises | `get_learning_context` |
 | Settings | `get_settings`, `update_settings` |
 | Media *(when a host attaches `media`)* | `save_diagram`, `create_image_upload_link`, `upload_image` (`io.modelcontextprotocol/files`) |
 
+**Answers stay hidden until you try.** `start_review` returns only the first
+question and an opaque `session`, with no idea titles, answers or later cards.
+`reveal_answer` returns the answer once you have tried, and `submit_grade`
+records your grade and returns the next question. The server derives each review
+id from the session, so a retried `submit_grade` never records a review twice.
+The classic `get_review_session` returns every card with its answer up front and
+stays for clients that already use it.
+
+**You decide, in a form when the app has them.** In clients that support MCP
+forms (elicitation on protocol `2026-07-28`), `submit_grade` and `record_review`
+ask you for the grade in a form and ignore the grade sent by the model, and
+`accept_ideas` lets you tick which ideas to accept. Forms use the notebook's
+language (English, Spanish, Brazilian Portuguese, French or German). Other
+clients keep the chat confirmation.
+
 **New ideas wait a day.** An idea saved from a conversation can be reviewed from the
 day after it was created (in your time zone, if you set it with `update_settings`;
 otherwise 24 hours later), once you have accepted it. When nothing is due,
-`get_review_session` returns no `items`, and `empty` says why: `scheduled` is how many
+`start_review` returns no `question` (and `get_review_session` no `items`), and `empty` says why: `scheduled` is how many
 active ideas are waiting, `nextDue` is when the first of them is due (`null` if there
 are none) and `inbox` is how many ideas you have not accepted yet.
 
-For a short review, call `get_review_session` with `minutes` set to 2, 5 or 10.
+For a short review, call `start_review` with `minutes` set to 2, 5 or 10.
 For a backlog, use `allDue: true` to review up to 100 previously started ideas
 at a time. Choose one option and omit `limit`. Record the answers before
 requesting another batch.
 
-With an `again` grade, `record_review` accepts an optional `failureReason`
+With an `again` grade, `submit_grade` and `record_review` accept an optional `failureReason`
 chosen by the learner (`forgot`, `confused`, `could_not_apply`,
 `did_not_understand` or `unclear_card`). Ask before recording the review and
 leave the field out if they skip it. The reason has no effect on scheduling.
 With a time zone set, `get_stats` includes a seven-day summary and can suggest
-an idea and a specific form to practice. Keep practice out of `record_review`.
+an idea and a specific form to practice. Keep practice out of `submit_grade` and `record_review`.
 
 ## Learning across subjects
 

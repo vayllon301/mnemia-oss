@@ -18,6 +18,8 @@ async function listToolsFor(opts: Parameters<typeof createMnemiaServer>[1] = {})
   return tools;
 }
 
+const byNameOf = (tools: Awaited<ReturnType<typeof listToolsFor>>) => new Map(tools.map((t) => [t.name, t.annotations]));
+
 describe("anotaciones de herramientas MCP", () => {
   it("da un tipo a cada parámetro: el directorio de Claude rechaza los que no lo tienen", async () => {
     const untyped: string[] = [];
@@ -49,7 +51,9 @@ describe("anotaciones de herramientas MCP", () => {
 
   it("expone anotaciones completas y coherentes en cada herramienta", async () => {
     const tools = await listToolsFor();
-    expect(tools).toHaveLength(19);
+    expect(tools).toHaveLength(22);
+    expect(byNameOf(tools).get("reveal_answer")).toMatchObject({ readOnlyHint: true, destructiveHint: false, idempotentHint: true });
+    expect(byNameOf(tools).get("submit_grade")).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: true });
     const byName = new Map(tools.map((t) => [t.name, t.annotations]));
 
     for (const tool of tools) {
@@ -120,7 +124,7 @@ describe("anotaciones de herramientas MCP", () => {
         },
       },
     });
-    expect(tools).toHaveLength(22);
+    expect(tools).toHaveLength(25);
     const byName = new Map(tools.map((t) => [t.name, t.annotations]));
     expect(byName.get("save_diagram")).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
     expect(byName.get("create_image_upload_link")).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });

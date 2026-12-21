@@ -214,7 +214,8 @@ describe("add_ideas revisa la propuesta", () => {
   it("da instrucciones al conectarse y caben bajo el corte de 4096 caracteres de Claude", async () => {
     const { client } = await connect();
     expect(client.getInstructions()).toBe(SERVER_INSTRUCTIONS);
-    expect(client.getInstructions()).toContain("Never use record_review for practice");
+    expect(client.getInstructions()).toContain("Never record practice as a review");
+    expect(client.getInstructions()).toContain("start_review");
     expect(SERVER_INSTRUCTIONS.length).toBeLessThanOrEqual(4096);
   });
 
