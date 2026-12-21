@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { FailureReason, Grade } from "@mnemia/format";
 import { memoryStore } from "../store.js";
-import { APP_ONLY_TOOLS, APP_URIS, MCP_APP_MIME } from "./index.js";
+import { APP_ONLY_TOOLS, APP_URIS, MCP_APP_MIME, VIEW_META_KEY } from "./index.js";
 import { APP_LANGUAGES, APP_TEXTS } from "./i18n.js";
 import { INBOX_SCRIPT } from "./inbox.js";
 import { PROGRESS_SCRIPT } from "./progress.js";
@@ -110,10 +110,14 @@ describe("start_review con la vista", () => {
     for (const secret of SECRETS) expect(forModel).not.toContain(secret);
     expect(JSON.parse((r.content as { text: string }[])[1]!.text)).toMatchObject({ pace: "light", progress: { answered: 0, remaining: 2 } });
     expect(r.structuredContent).toMatchObject({ pace: "light", language: "es", progress: { answered: 0, remaining: 2 } });
-    expect(String(r.structuredContent!.session)).toMatch(/^m[rs]1\./);
-    expect((r.structuredContent!.question as { prompt: string }).prompt).toMatch(/\?$/);
+    // La sesión y la pregunta van solo a la vista ("_meta"): hay clientes que pasan "structuredContent" al modelo.
+    expect(r.structuredContent).not.toHaveProperty("session");
+    expect(r.structuredContent).not.toHaveProperty("question");
+    const forView = (r as { _meta?: Record<string, { session: string; question: { prompt: string } }> })._meta![VIEW_META_KEY]!;
+    expect(forView.session).toMatch(/^m[rs]1\./);
+    expect(forView.question.prompt).toMatch(/\?$/);
     // La vista tampoco recibe respuestas: las pide al revelar.
-    for (const secret of SECRETS) expect(JSON.stringify(r.structuredContent)).not.toContain(secret);
+    for (const secret of SECRETS) expect(JSON.stringify([r.structuredContent, forView])).not.toContain(secret);
     await close();
   });
 
@@ -156,8 +160,8 @@ describe("herramientas de la app: la pulsación de la persona es la decisión", 
       form: () => ({ action: "accept", content: { grade: "again" } }),
       server: { now: () => clock.now },
     });
-    const started = (await call("start_review")) as { structuredContent: { session: string } };
-    const revealed = (await tool("reveal_answer", { session: started.structuredContent.session })).data;
+    const started = (await call("start_review")) as { _meta: Record<string, { session: string }> };
+    const revealed = (await tool("reveal_answer", { session: started._meta[VIEW_META_KEY]!.session })).data;
     const graded = await tool("app_submit_grade", { session: revealed.session, grade: "good" });
     expect(graded.isError).toBe(false);
     expect(graded.data).toMatchObject({ recorded: true, progress: { answered: 1, remaining: 1 } });

@@ -157,9 +157,11 @@ it lists them. There they can do no more than `record_review`, `accept_ideas` an
 `archive_ideas` already do.
 
 When the client renders the review view, `start_review` tells the model that the
-review happens there and returns only the pace and progress as text; the question
-and `session` travel in `structuredContent` for the view. Clients without the
-extension get the usual result.
+review happens there and returns only the pace and progress (as text and in
+`structuredContent`); the question and `session` travel in
+`_meta["app.mnemia/view"]`, which reaches the view and not the model. Clients without
+the extension get the usual result. `resume_review` hides the answer again even if
+another conversation had revealed it, so whoever resumes reveals it before grading.
 
 The views follow the host's theme and fonts (falling back to Mnemia's own colors),
 speak the host's language, else the notebook's, else English (English, Spanish,
@@ -168,7 +170,7 @@ same views: the tools also carry its documented compatibility keys
 (`openai/outputTemplate`, `openai/widgetCSP`, `openai/widgetPrefersBorder`,
 `openai/visibility`, `openai/widgetAccessible`), and the views use only the standard
 bridge, not `window.openai`. ChatGPT's model also reads `structuredContent`, which
-never carries answers.
+never carries answers, questions or the session token.
 
 The views load nothing from outside by default, so an image in a card shows its
 alternative text. To let them load your media, pass its origins (HTTPS only):

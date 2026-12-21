@@ -57,6 +57,12 @@ describe("retomar un repaso desde otro asistente", () => {
     expect(resumed.startedAt).toBe("2026-12-08T09:00:00.000Z");
     for (const leak of ["\"answer\"", "\"title\"", "\"rubric\"", "ATP", "El cloroplasto", "En el ribosoma"]) expect(resumed.raw ?? JSON.stringify(resumed)).not.toContain(leak);
 
+    // Quien retoma no vio la respuesta que se reveló en el otro chat: no puede calificar sin revelarla.
+    const blind = await claude("submit_grade", { session: resumed.session, grade: "good" });
+    expect(blind.isError).toBe(true);
+    expect(await store.listReviews()).toHaveLength(0);
+    expect((await stateOf(store, resumed.session)).r).toBe(false);
+
     const revealed = (await claude("reveal_answer", { session: resumed.session })).data;
     expect(revealed.answer).toBeDefined();
     const graded = (await claude("submit_grade", { session: revealed.session, grade: "good" })).data;

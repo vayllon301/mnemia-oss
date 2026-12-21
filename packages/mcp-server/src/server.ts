@@ -2631,10 +2631,13 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
           const movedHead = changed && targetChanged(open.state, loaded.state);
           // Si cambió la pregunta actual (p. ej. se archivó o repasó fuera), sube `k` y limpia `r` para que un token
           // viejo de otra conversación no revele ni califique la pregunta nueva por error.
+          // Quien reanuda no ha visto la respuesta aunque otra conversación ya la revelara: tiene que revelarla antes
+          // de calificar (y la otra conversación, si sigue, la vuelve a revelar).
           const next: ReviewSessionState = changed
-            ? { ...loaded.state, r: movedHead ? false : loaded.state.r, k: movedHead ? loaded.state.k + 1 : loaded.state.k }
-            : open.state;
-          const token = changed ? await sessions.save(next, open.handle) : sessions.tokenFor(open.state, open.handle);
+            ? { ...loaded.state, r: false, k: movedHead ? loaded.state.k + 1 : loaded.state.k }
+            : { ...open.state, r: false };
+          const token =
+            changed || open.state.r ? await sessions.save(next, open.handle) : sessions.tokenFor(open.state, open.handle);
           if (token === null) continue;
           const removed = [...reconciled.removed, ...loaded.removed];
           const removedField = removed.length > 0 ? { removedFromQueue: removed } : {};

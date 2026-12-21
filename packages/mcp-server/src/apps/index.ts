@@ -28,6 +28,8 @@ export { APP_LANGUAGES, APP_TEXTS } from "./i18n.js";
 
 /** Identificador de la extensión MCP Apps en las capacidades del cliente. */
 export const UI_EXTENSION_ID = "io.modelcontextprotocol/ui";
+/** Clave de "_meta" con lo que un resultado lleva solo para la vista (lo une a sus datos `M.data` en runtime.ts). */
+export const VIEW_META_KEY = "app.mnemia/view";
 
 export type AppName = "review" | "inbox" | "progress";
 
@@ -256,9 +258,15 @@ export function setupApps(
       const structuredContent = { ...payload, ...(language ? { language } : {}) };
       if (payload.session === null || payload.session === undefined) return { ...json(payload), structuredContent };
       if (mode === "unknown") return { content: [text(JSON.stringify(payload)), text(REVIEW_MAYBE_SHOWN)], structuredContent };
-      // El cliente enseña la vista: el modelo no recibe la pregunta ni la sesión, solo cómo va.
-      const { session: _session, question: _question, ...rest } = payload;
-      return { content: [text(REVIEW_SHOWN), text(JSON.stringify(rest))], structuredContent };
+      // El cliente enseña la vista: el modelo no recibe la pregunta ni la sesión, solo cómo va. Algunos clientes
+      // (ChatGPT) le pasan también "structuredContent", así que la sesión y la pregunta van solo en "_meta", que
+      // recibe la vista y no el modelo.
+      const { session, question, ...rest } = payload;
+      return {
+        content: [text(REVIEW_SHOWN), text(JSON.stringify(rest))],
+        structuredContent: { ...rest, ...(language ? { language } : {}) },
+        _meta: { [VIEW_META_KEY]: { session, question } },
+      };
     },
     registerAppTools({ submitGrade, acceptIdeas, archiveIdeas }) {
       server.registerTool(

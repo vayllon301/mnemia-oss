@@ -274,10 +274,14 @@ const RUNTIME = String.raw`
   M.notify = function (method, params) { post({ jsonrpc: "2.0", method: method, params: params || {} }); };
   M.on = function (method, fn) { handlers[method] = fn; };
 
-  /** Datos de un resultado de herramienta: "structuredContent" o, si no hay, el JSON del texto. */
+  /** Datos de un resultado de herramienta: "structuredContent" (más lo que trae solo para la vista en "_meta") o, si
+   * no hay, el JSON del texto. */
   M.data = function (result) {
     if (!result || typeof result !== "object") return null;
-    if (result.structuredContent && typeof result.structuredContent === "object") return result.structuredContent;
+    var view = result._meta && typeof result._meta === "object" ? result._meta["app.mnemia/view"] : null;
+    if (result.structuredContent && typeof result.structuredContent === "object") {
+      return view && typeof view === "object" ? Object.assign({}, result.structuredContent, view) : result.structuredContent;
+    }
     var content = Array.isArray(result.content) ? result.content : [];
     for (var i = 0; i < content.length; i++) {
       if (content[i] && content[i].type === "text") {

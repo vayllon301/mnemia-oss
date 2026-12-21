@@ -162,7 +162,8 @@ const OUTPUT_SCHEMAS: Record<string, { schema: Schema; wrap?: string }> = {
   start_review: {
     schema: object(
       { pace, ...sessionStep, totalDue: count, hasMoreDue: bool, estimatedMinutes: { type: "number", minimum: 0 }, empty: anyObject },
-      ["pace", "session", "question"],
+      // Con la vista de MCP Apps, "session" y "question" van solo en "_meta" (para la vista, no para el modelo).
+      ["pace"],
     ),
   },
   reveal_answer: {
@@ -204,7 +205,7 @@ const OUTPUT_SCHEMAS: Record<string, { schema: Schema; wrap?: string }> = {
   resume_review: {
     schema: object(
       { resumed: bool, pace, startedAt: strOrNull, ...sessionStep, empty: object({ reason: str }, ["reason"]) },
-      ["session", "question"],
+      [],
     ),
   },
 };
