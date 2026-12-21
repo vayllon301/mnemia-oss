@@ -62,7 +62,8 @@ describe("skills pedagógicas por MCP", () => {
     await expect(skills.get(`${SKILLS_BASE_URI}/nope/SKILL.md`)).rejects.toThrow();
     // También se pueden adjuntar como recurso en los clientes sin la extensión.
     const { resources } = await client.listResources();
-    expect(resources.map((r) => r.uri).sort()).toEqual(NAMES.map((n) => `${SKILLS_BASE_URI}/${n}/SKILL.md`).sort());
+    // Además de las skills están las vistas interactivas (ui://), que no son de este módulo.
+    expect(resources.map((r) => r.uri).filter((u) => !u.startsWith("ui://")).sort()).toEqual(NAMES.map((n) => `${SKILLS_BASE_URI}/${n}/SKILL.md`).sort());
     const read = await client.readResource({ uri: `${SKILLS_BASE_URI}/review-session/SKILL.md` });
     expect((read.contents[0] as { text: string }).text).toBe(skillMarkdown(SKILLS.find((s) => s.name === "review-session")!));
     await client.close();

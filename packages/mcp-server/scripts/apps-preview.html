@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mnemia MCP Apps preview</title>
+<style>
+  :root { color-scheme: dark; --bg: #0e1420; --panel: #161e2d; --text: #e8edf5; --muted: #95a1b5; --line: #2a3447; --accent: #f2a774; }
+  [data-theme="light"] { color-scheme: light; --bg: #f4f1ec; --panel: #ffffff; --text: #1b2230; --muted: #5d6676; --line: #ddd6cb; --accent: #c4692e; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 15px; margin: 0 8px 0 0; }
+  .group { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  button, select { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; cursor: pointer; }
+  button[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+  label { color: var(--muted); display: flex; gap: 6px; align-items: center; }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 420px); gap: 16px; padding: 16px; align-items: start; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  .chat { display: flex; flex-direction: column; gap: 10px; align-items: center; }
+  .bubble { width: 100%; max-width: var(--frame-width, 720px); color: var(--muted); font-size: 13px; }
+  .frame { width: 100%; max-width: var(--frame-width, 720px); }
+  iframe { display: block; width: 100%; height: 160px; border: 0; background: transparent; }
+  .bordered iframe { border: 1px solid var(--line); border-radius: 16px; }
+  aside { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px; max-height: calc(100vh - 110px); overflow: auto; }
+  aside h2 { font-size: 13px; margin: 0 0 8px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+  .entry { border-top: 1px solid var(--line); padding: 8px 0; }
+  .entry b { display: block; font-size: 12px; color: var(--accent); }
+  .entry.app b { color: var(--muted); }
+  pre { margin: 4px 0 0; white-space: pre-wrap; word-break: break-word; font: 12px/1.4 ui-monospace, "SF Mono", Menlo, monospace; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Mnemia · MCP Apps preview</h1>
+  <div class="group" id="presets" role="group" aria-label="View"></div>
+  <div class="group">
+    <button id="theme" type="button">Theme: dark</button>
+    <label>Locale <select id="locale">
+      <option value="es-ES">es-ES</option>
+      <option value="en-US">en-US</option>
+      <option value="pt-BR">pt-BR</option>
+      <option value="fr-FR">fr-FR</option>
+      <option value="de-DE">de-DE</option>
+      <option value="">(none: notebook language)</option>
+    </select></label>
+    <label>Width <select id="width">
+      <option value="720px">720 px</option>
+      <option value="375px">375 px</option>
+    </select></label>
+    <label><input id="vars" type="checkbox"> Host CSS variables</label>
+    <button id="reset" type="button">Reset data</button>
+  </div>
+</header>
+<main>
+  <section class="chat">
+    <div class="bubble" id="call"></div>
+    <div class="frame" id="frame"></div>
+  </section>
+  <aside aria-live="polite">
+    <h2>What the model receives</h2>
+    <div id="log"></div>
+  </aside>
+</main>
+<script>
+"use strict";
+const state = { preset: null, theme: "dark", iframe: null, opened: null };
+const $ = (id) => document.getElementById(id);
+
+const SAMPLE_VARS = {
+  dark: { "--color-background-primary": "#1f1e1d", "--color-background-secondary": "#2b2a28", "--color-text-primary": "#f5f4ef", "--color-text-secondary": "#b7b5a9", "--font-sans": "Georgia, serif" },
+  light: { "--color-background-primary": "#ffffff", "--color-background-secondary": "#f5f4ef", "--color-text-primary": "#1f1e1d", "--color-text-secondary": "#6b6a64", "--font-sans": "Georgia, serif" },
+};
+
+function hostContext() {
+  const ctx = {
+    theme: state.theme,
+    displayMode: "inline",
+    availableDisplayModes: ["inline"],
+    platform: "web",
+    containerDimensions: { maxWidth: parseInt($("width").value, 10) },
+  };
+  if ($("locale").value) ctx.locale = $("locale").value;
+  if ($("vars").checked) ctx.styles = { variables: SAMPLE_VARS[state.theme] };
+  if (state.opened) ctx.toolInfo = { tool: { name: state.opened.tool } };
+  return ctx;
+}
+
+function log(title, value, kind) {
+  const div = document.createElement("div");
+  div.className = "entry" + (kind ? " " + kind : "");
+  const b = document.createElement("b");
+  b.textContent = title;
+  const pre = document.createElement("pre");
+  pre.textContent = typeof value === "string" ? value : JSON.stringify(value, null, 2);
+  div.append(b, pre);
+  $("log").append(div);
+}
+
+function logToolResult(name, result) {
+  const texts = (result.content || []).filter((c) => c.type === "text").map((c) => c.text);
+  log("tool result · " + name + (result.isError ? " (error)" : "") + " · text content", texts.join("\n\n"));
+  if (result.structuredContent) log("tool result · structuredContent (models in some clients, such as ChatGPT, see it)", result.structuredContent);
+}
+
+async function api(path, body) {
+  const res = await fetch(path, body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+
+function send(message) {
+  if (state.iframe && state.iframe.contentWindow) state.iframe.contentWindow.postMessage({ jsonrpc: "2.0", ...message }, "*");
+}
+
+window.addEventListener("message", async (ev) => {
+  if (!state.iframe || ev.source !== state.iframe.contentWindow) return;
+  const msg = ev.data || {};
+  const reply = (result) => send({ id: msg.id, result });
+  switch (msg.method) {
+    case "ui/initialize":
+      reply({
+        protocolVersion: "2026-01-26",
+        hostInfo: { name: "mnemia-apps-preview", version: "0.0.0" },
+        hostCapabilities: { serverTools: {}, updateModelContext: { text: {} }, message: { text: {} } },
+        hostContext: hostContext(),
+      });
+      return;
+    case "ui/notifications/initialized":
+      send({ method: "ui/notifications/tool-input", params: { arguments: state.opened.arguments } });
+      send({ method: "ui/notifications/tool-result", params: state.opened.result });
+      return;
+    case "tools/call":
+      log("view → server: " + msg.params.name + " (the result goes to the view, not to the model)", msg.params.arguments || {}, "app");
+      try {
+        reply(await api("/api/call", msg.params));
+      } catch (err) {
+        send({ id: msg.id, error: { code: -32603, message: String(err.message || err) } });
+      }
+      return;
+    case "ui/update-model-context":
+      log("ui/update-model-context", msg.params);
+      reply({});
+      return;
+    case "ui/message":
+      log("ui/message (sent as the person's message)", msg.params);
+      reply({});
+      return;
+    case "ui/notifications/size-changed":
+      if (msg.params && msg.params.height > 0) state.iframe.style.height = Math.ceil(msg.params.height) + "px";
+      return;
+    case "ping":
+      reply({});
+      return;
+    default:
+      if (msg.id !== undefined && msg.method) send({ id: msg.id, error: { code: -32601, message: "Method not found: " + msg.method } });
+  }
+});
+
+async function open(presetId) {
+  state.preset = presetId;
+  for (const b of $("presets").querySelectorAll("button")) b.setAttribute("aria-pressed", String(b.dataset.preset === presetId));
+  $("log").textContent = "";
+  $("frame").textContent = "";
+  try {
+    state.opened = await api("/api/open", { preset: presetId });
+  } catch (err) {
+    $("call").textContent = "Error: " + err.message;
+    return;
+  }
+  $("call").textContent = "AI called " + state.opened.tool + " " + JSON.stringify(state.opened.arguments).slice(0, 160) + " · " + state.opened.uri + " · CSP: " + state.opened.csp;
+  logToolResult(state.opened.tool, state.opened.result);
+  const iframe = document.createElement("iframe");
+  iframe.setAttribute("sandbox", "allow-scripts");
+  iframe.title = state.opened.uri;
+  iframe.srcdoc = state.opened.html;
+  state.iframe = iframe;
+  $("frame").className = "frame bordered";
+  $("frame").append(iframe);
+}
+
+function applyTheme() {
+  document.documentElement.dataset.theme = state.theme;
+  $("theme").textContent = "Theme: " + state.theme;
+}
+
+$("theme").addEventListener("click", () => {
+  state.theme = state.theme === "dark" ? "light" : "dark";
+  applyTheme();
+  const ctx = { theme: state.theme };
+  if ($("vars").checked) ctx.styles = { variables: SAMPLE_VARS[state.theme] };
+  send({ method: "ui/notifications/host-context-changed", params: ctx });
+});
+$("width").addEventListener("change", () => {
+  document.documentElement.style.setProperty("--frame-width", $("width").value);
+});
+$("locale").addEventListener("change", () => state.preset && open(state.preset));
+$("vars").addEventListener("change", () => state.preset && open(state.preset));
+$("reset").addEventListener("click", async () => {
+  await api("/api/reset", {});
+  if (state.preset) open(state.preset);
+});
+
+const params = new URLSearchParams(location.search);
+if (params.get("theme") === "light") state.theme = "light";
+if (params.has("locale")) $("locale").value = params.get("locale");
+if (params.has("width")) $("width").value = params.get("width");
+document.documentElement.style.setProperty("--frame-width", $("width").value);
+applyTheme();
+
+api("/api/presets").then((list) => {
+  for (const p of list) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = p.label;
+    b.dataset.preset = p.id;
+    b.addEventListener("click", () => open(p.id));
+    $("presets").append(b);
+  }
+  open(params.get("app") || list[0].id);
+});
+</script>
+</body>
+</html>

@@ -4,13 +4,16 @@ import { createMcpHandler } from "@modelcontextprotocol/server";
 import { createMnemiaServer } from "./server.js";
 import { memoryStore } from "./store.js";
 
-async function listToolsFor(opts: Parameters<typeof createMnemiaServer>[1] = {}) {
+/** Un cliente que declara MCP Apps (`io.modelcontextprotocol/ui`): ve también las herramientas solo para la app. */
+const WITH_APPS = { extensions: { "io.modelcontextprotocol/ui": { mimeTypes: ["text/html;profile=mcp-app"] } } };
+
+async function listToolsFor(opts: Parameters<typeof createMnemiaServer>[1] = {}, capabilities: Record<string, unknown> = {}) {
   const store = memoryStore();
   const handler = createMcpHandler(() => createMnemiaServer(store, opts), { responseMode: "auto" });
   const transport = new StreamableHTTPClientTransport(new URL("http://test.local/mcp"), {
     fetch: (url, init) => handler.fetch(new Request(url, init)),
   });
-  const client = new Client({ name: "test", version: "0.0.0" }, { versionNegotiation: { mode: "auto" } });
+  const client = new Client({ name: "test", version: "0.0.0" }, { capabilities, versionNegotiation: { mode: "auto" } });
   await client.connect(transport);
   const { tools } = await client.listTools();
   await client.close();
@@ -35,14 +38,14 @@ describe("anotaciones de herramientas MCP", () => {
       if (s.additionalProperties) walk(s.additionalProperties, `${path}{}`);
       for (const k of ["anyOf", "oneOf", "allOf"]) for (const sub of (s[k] ?? []) as unknown[]) walk(sub, path);
     };
-    for (const tool of await listToolsFor()) walk(tool.inputSchema, tool.name);
+    for (const tool of await listToolsFor({}, WITH_APPS)) walk(tool.inputSchema, tool.name);
     expect(untyped).toEqual([]);
   });
 
   it("describe qué hace cada herramienta sin decirle a la IA cómo comportarse: eso va en las instrucciones", async () => {
     // El directorio de Claude rechaza descripciones con instrucciones de comportamiento o sobre otras herramientas.
     const imperative = /\b(you|your|call (it|this)|show|tell|talk|ask the person|follow|read it|never show|always|do not|don't)\b/i;
-    const tools = await listToolsFor();
+    const tools = await listToolsFor({}, WITH_APPS);
     const offending = tools.filter((t) => imperative.test(t.description ?? "")).map((t) => `${t.name}: ${t.description?.match(imperative)?.[0]}`);
     expect(offending).toEqual([]);
     const mentions = tools.flatMap((t) => tools.filter((o) => o.name !== t.name && (t.description ?? "").includes(o.name)).map((o) => `${t.name} → ${o.name}`));
@@ -52,6 +55,13 @@ describe("anotaciones de herramientas MCP", () => {
   it("expone anotaciones completas y coherentes en cada herramienta", async () => {
     const tools = await listToolsFor();
     expect(tools).toHaveLength(23);
+    // Con MCP Apps, además, las tres herramientas que solo llama la vista.
+    const withApps = await listToolsFor({}, WITH_APPS);
+    expect(withApps).toHaveLength(26);
+    const appTools = byNameOf(withApps);
+    expect(appTools.get("app_submit_grade")).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false });
+    expect(appTools.get("app_accept_ideas")).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false });
+    expect(appTools.get("app_archive_ideas")).toMatchObject({ readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false });
     expect(byNameOf(tools).get("reveal_answer")).toMatchObject({ readOnlyHint: true, destructiveHint: false, idempotentHint: true });
     expect(byNameOf(tools).get("submit_grade")).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: true });
     const byName = new Map(tools.map((t) => [t.name, t.annotations]));
