@@ -1,5 +1,5 @@
 import type { FailureReason, Review } from "@mnemia/format";
-import { guides } from "./learning-context.js";
+import { DISABLED_GUIDE, guides } from "./pedagogy.js";
 import type { Store, StoredIdea } from "./store.js";
 
 // Match whole words/phrases. The agent supplies domain vocabulary (including
@@ -18,7 +18,7 @@ const disabled = {
   goal: "teach",
   enabled: false,
   ideas: [],
-  guide: "Explain normally. Do not use Mnemia history or other tools for automatic personalization.",
+  guide: DISABLED_GUIDE,
 };
 
 interface NormalizedIdea {
@@ -52,28 +52,31 @@ function fieldMatchScore(entry: NormalizedIdea, needle: string, padded: string):
   return 0;
 }
 
-export async function teachingContext(
-  store: Store,
-  now: Date,
+export interface IdeaMatch {
+  item: StoredIdea;
+  score: number;
+  index: number;
+}
+
+/**
+ * Busca ideas por `topic` y `terms` como `teach`: primero las que coinciden con el tema (etiqueta exacta >
+ * título > tema o rúbrica), después las que solo coinciden con algún término. Coincidencias de frase entera,
+ * sin semántica: la IA comprueba después si de verdad tienen que ver.
+ */
+export function matchIdeas(
+  active: StoredIdea[],
   topic: string,
   terms: string[],
-  limit: number,
-  notebookId?: string,
-) {
-  if ((await store.getSettings()).personalizedExplanations === false) return disabled;
-  const maxItems = Math.max(0, Math.min(limit, MAX_TEACH_IDEAS));
-  const active = (await store.listIdeas(notebookId)).filter((i) => i.status === "active");
-  const byId = new Map(active.map((i) => [i.idea.id, i]));
-
+): { topicMatches: IdeaMatch[]; termMatches: IdeaMatch[] } {
   const topicWord = words(topic);
   const termWords = [...new Set(terms.map(words).filter((w) => w && w !== topicWord))];
   const topicPadded = topicWord ? ` ${topicWord} ` : "";
   const termNeedles = termWords.map((w) => ({ word: w, padded: ` ${w} ` }));
 
-  const topicMatches: { item: StoredIdea; score: number; index: number }[] = [];
-  const termMatches: { item: StoredIdea; score: number; index: number }[] = [];
+  const topicMatches: IdeaMatch[] = [];
+  const termMatches: IdeaMatch[] = [];
 
-  if (maxItems > 0 && (topicWord || termNeedles.length > 0)) {
+  if (topicWord || termNeedles.length > 0) {
     for (let index = 0; index < active.length; index += 1) {
       const entry = normalizeIdea(active[index]!, index);
       const topicField = topicWord ? fieldMatchScore(entry, topicWord, topicPadded) : 0;
@@ -110,6 +113,35 @@ export async function teachingContext(
 
   topicMatches.sort((a, b) => b.score - a.score || a.index - b.index);
   termMatches.sort((a, b) => b.score - a.score || a.index - b.index);
+  return { topicMatches, termMatches };
+}
+
+/** Términos de `terms` (tal como llegaron) que aparecen enteros en el título, los temas o la rúbrica de la idea. */
+export function matchedTermsOf(item: StoredIdea, terms: string[]): string[] {
+  const entry = normalizeIdea(item, 0);
+  const out: string[] = [];
+  for (const term of terms) {
+    const w = words(term);
+    if (w && fieldMatchScore(entry, w, ` ${w} `) > 0 && !out.includes(term)) out.push(term);
+  }
+  return out;
+}
+
+export async function teachingContext(
+  store: Store,
+  now: Date,
+  topic: string,
+  terms: string[],
+  limit: number,
+  notebookId?: string,
+) {
+  if ((await store.getSettings()).personalizedExplanations === false) return disabled;
+  const maxItems = Math.max(0, Math.min(limit, MAX_TEACH_IDEAS));
+  const active = (await store.listIdeas(notebookId)).filter((i) => i.status === "active");
+  const byId = new Map(active.map((i) => [i.idea.id, i]));
+
+  const { topicMatches, termMatches } =
+    maxItems > 0 ? matchIdeas(active, topic, terms) : { topicMatches: [], termMatches: [] };
 
   // Ranking order: exact topic matches > term matches > direct prerequisite/contrast neighbors.
   // Never pad with unrelated ideas and never exceed 5 items.

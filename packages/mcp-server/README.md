@@ -95,7 +95,8 @@ an idea and a specific form to practice. Keep practice out of `submit_grade` and
 Try “Find two ideas I know from different subjects. Let me work out the
 connection, its limits and a prediction in a new case.” Clients with MCP
 prompts also offer `learning_connect`, `learning_analogy`, `learning_tension`,
-`learning_study`, `learning_health`, `learning_apply` and `learning_teach`.
+`learning_study`, `learning_health`, `learning_apply` and `learning_teach`, plus
+`socratic_teaching`, `review_session` and `knowledge_repair`.
 
 `get_learning_context` is read-only. It returns active ideas for the signed-in
 person, optionally scoped by `notebookId`. Each group defaults to 8 entries
@@ -110,6 +111,10 @@ person, optionally scoped by `notebookId`. Each group defaults to 8 entries
 | `analogy` | A familiar example for learning a concept in the conversation or an unfamiliar saved idea |
 | `tension` | Settled ideas to examine for competing objectives, exceptions and changes of assumptions |
 | `health` | Candidates with repeated titles, repeated misses, unmastered prerequisites, wording warnings or only recall cards |
+| `prerequisites` | Linked prerequisites of the ideas matching `topic`, weakest first, then ideas matching the foundation `terms` |
+| `gaps` | Ideas around `topic` (or the whole scope) with misses in 30 days, low recall probability, `did_not_understand` or `could_not_apply` reasons, or unmastered prerequisites |
+| `confusions` | Ideas the learner marked as `confused` in 30 days, with the ideas they are contrast-linked to |
+| `explain` | A compact plan for an explanation: `takeAsKnown`, `recallFirst`, `avoidAssuming`, `distinguishFrom` and `analogySources` (up to three each) |
 
 For example, before explaining Adam, a client can call
 `get_learning_context({goal: "teach", topic: "Adam", terms: ["gradient descent", "momentum"]})`.
@@ -126,10 +131,45 @@ relationship and can decline to suggest a pair. It asks one question at a
 time, gives feedback and leaves the schedule and streak alone. Keep this
 separate from a scheduled review because titles and rubrics can reveal answers.
 
+`prerequisites`, `gaps`, `confusions` and `explain` keep evidence apart. Each
+idea has a `status` (`new`, `learning`, `fragile` or `settled`), `signals` tagged
+with their evidence kind, `demonstrated` (the learner's own graded reviews: how
+many succeeded, the date, form and grade of the last success, misses and the
+reasons they chose in the last 30 days) and `estimated` (the FSRS phase and the
+current recall probability). Nothing comes from the assistant, and the server
+stores no assistant hypotheses, topics or terms. They never return cards or
+answers, but titles can reveal answers, so keep them out of reviews. Like
+`teach`, they answer `enabled: false` without reading anything when
+`personalizedExplanations` is off. A recall probability under 0.8 and the order
+of gaps are untested heuristics.
+
 Health signals are prompts for inspection. Check the actual cards and ask
 for approval before making any change. Nothing is automatically merged or saved.
 If a proposal overlaps with a saved idea, compare the answers. When one answer
 works for both, offer to add a card with `add_cards` and keep the learner’s progress.
+
+## Skills
+
+The server publishes its teaching workflows as skills with the MCP skills
+extension (`io.modelcontextprotocol/skills`), at
+`skill://mnemia/<name>/SKILL.md`:
+
+| Skill | What it guides |
+| --- | --- |
+| `capture-learning` | Turning a conversation into ideas, rubrics and cards the learner approves |
+| `socratic-teaching` | Questions before explanations, adapted to prerequisites, gaps and confusions |
+| `review-session` | Retrieval first, hidden answers, the answer always shown and the learner's own grade |
+| `transfer-practice` | Applying settled ideas to fresh cases, never recorded as a review |
+| `knowledge-repair` | Investigating misses and confusions and proposing card or rubric fixes for approval |
+| `cross-domain-learning` | Connecting ideas across notebooks, analogies and tensions |
+| `notebook-curation` | Duplicates, weak cards and rubrics, and links, changed only after approval |
+
+Hosts list them with `skills/list` and read them with `resources/read`; they
+also appear in `resources/list`. They are written in English and tell the
+assistant to talk to the learner in their language. Skills and prompts come
+from one source (`src/pedagogy.ts`), so `extract_ideas` and `learning_*` keep
+returning the same guidance to clients without the extension, and the server
+instructions keep the essential rules.
 
 ## Use your own storage
 
