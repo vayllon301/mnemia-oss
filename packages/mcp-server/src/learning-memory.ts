@@ -294,6 +294,7 @@ export async function learningMemory(store: Store, now: Date, goal: MemoryGoal, 
     let candidates: StoredIdea[];
     let requiredBy = new Map<string, string[]>();
     let aggs: Map<string, Aggregate>;
+    let fetchedFullIds: Set<string> | undefined;
     if (topic) {
       const matched = [...topicIdeas, ...termIdeas];
       if (goal === "gaps") requiredBy = prerequisitesOf(matched);
@@ -301,7 +302,8 @@ export async function learningMemory(store: Store, now: Date, goal: MemoryGoal, 
       const seen = new Map<string, StoredIdea>();
       for (const i of [...matched, ...extra]) seen.set(i.idea.id, i);
       candidates = [...seen.values()];
-      aggs = aggregate(await reviewsFor(store, candidates.map((i) => i.idea.id)), now);
+      fetchedFullIds = new Set(seen.keys());
+      aggs = aggregate(await reviewsFor(store, [...fetchedFullIds]), now);
     } else {
       candidates = active;
       const sinceIso = new Date(now.getTime() - WINDOW_DAYS * 86_400_000).toISOString();
@@ -354,20 +356,22 @@ export async function learningMemory(store: Store, now: Date, goal: MemoryGoal, 
     }
 
     const page = ranked.slice(offset, offset + limit);
-    // Los aciertos de siempre se leen solo para la página (y para los contrastes de cada idea confundida).
+    // Los aciertos de siempre se leen solo para lo que aún no tiene historial entero (p. ej. sin `topic` o contrastes fuera).
     const contrastFor = new Map<string, StoredIdea[]>();
     if (goal === "confusions") for (const { a } of page) contrastFor.set(a.item.idea.id, contrastsOf(a.item).slice(0, MAX_CONTRASTS));
     const pageIds = [...new Set([...page.map(({ a }) => a.item.idea.id), ...[...contrastFor.values()].flat().map((i) => i.idea.id)])];
-    const full = aggregate(await reviewsFor(store, pageIds), now);
+    const missingFull = fetchedFullIds ? pageIds.filter((id) => !fetchedFullIds!.has(id)) : pageIds;
+    const full = missingFull.length > 0 ? aggregate(await reviewsFor(store, missingFull), now) : new Map<string, Aggregate>();
+    const fullAgg = (id: string) => (fetchedFullIds?.has(id) ? aggs.get(id) : full.get(id));
     if (await recheck()) return disabledResult(goal);
     const items = page.map(({ a, extra }) => {
       const id = a.item.idea.id;
-      const fresh = assess(a.item, full.get(id) ?? a.agg, now);
+      const fresh = assess(a.item, fullAgg(id) ?? a.agg, now);
       if (goal === "gaps") return present(fresh, titles, extra);
       const agg = fresh.agg!;
       return present(fresh, titles, {
         confusion: { count: agg.reasons.get("confused") ?? 0, last: agg.lastConfused?.at, evidence: "demonstrated" },
-        contrastsWith: contrastFor.get(id)!.map((c) => present(assess(c, full.get(c.idea.id), now), titles)),
+        contrastsWith: contrastFor.get(id)!.map((c) => present(assess(c, fullAgg(c.idea.id), now), titles)),
       });
     });
     return {

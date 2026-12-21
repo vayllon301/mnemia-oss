@@ -14,8 +14,8 @@ export const INBOX_SCRIPT = String.raw`
     phase: "loading",
     input: {},
     ideas: [],
-    picked: {},
-    notebooks: {},
+    picked: Object.create(null),
+    notebooks: Object.create(null),
     more: 0,
     busy: false,
     status: null,
@@ -64,7 +64,7 @@ export const INBOX_SCRIPT = String.raw`
   function refresh(ids) {
     if (!ids.length) return Promise.resolve();
     return M.callTool("get_ideas", { ideaIds: ids }).then(function (r) {
-      var found = {};
+      var found = Object.create(null);
       ((r && r.ideas) || []).forEach(function (i) { found[i.id] = i; });
       S.ideas = S.ideas.map(function (idea) {
         if (ids.indexOf(idea.id) < 0) return idea;
@@ -84,22 +84,23 @@ export const INBOX_SCRIPT = String.raw`
     S.interacted = true;
     S.busy = true;
     S.status = null;
+    S.error = null;
     draw();
     var tool = kind === "accept" ? "app_accept_ideas" : "app_archive_ideas";
     M.callTool(tool, { ideas: versions(ids) }).then(function (r) {
       var done = (r && (kind === "accept" ? r.accepted : r.archived)) || [];
-      var stale = (r && r.stale) || [];
+      var untouched = ids.filter(function (id) { return done.indexOf(id) < 0; });
       if (kind === "accept") S.accepted = S.accepted.concat(done); else S.archived = S.archived.concat(done);
       S.ideas = S.ideas.filter(function (i) { return done.indexOf(i.id) < 0; });
       done.forEach(function (id) { delete S.picked[id]; });
-      return refresh(stale).then(function () {
+      return refresh(untouched).then(function () {
         S.busy = false;
         var parts = [];
         if (S.accepted.length) parts.push(t("{n} aceptada|{n} aceptadas", { n: S.accepted.length }));
         if (S.archived.length) parts.push(t("{n} archivada|{n} archivadas", { n: S.archived.length }));
         S.status = parts.join(" · ");
         draw();
-        tell(stale.length);
+        tell(untouched.length);
       });
     }, function () {
       S.busy = false;
@@ -219,6 +220,7 @@ export const INBOX_SCRIPT = String.raw`
       if (Array.isArray(data.ids)) {
         // Ideas recién propuestas: se leen enteras para enseñar sus tarjetas.
         var extra = { conversationTitle: S.input.conversationTitle, firstReviewFrom: data.firstReviewFrom };
+        S.more = Math.max(0, data.ids.length - 50);
         Promise.all([M.callTool("get_ideas", { ideaIds: data.ids.slice(0, 50) }), loadNotebooks()]).then(function (r) {
           S.ideas = ((r[0] && r[0].ideas) || []).filter(function (i) { return i.status === "inbox"; }).map(function (i) { return fromFull(i, extra); });
           settle();

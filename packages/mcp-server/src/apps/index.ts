@@ -83,7 +83,11 @@ function declaresUi(capabilities: unknown): boolean {
   return !Array.isArray(types) || types.includes(MCP_APP_MIME);
 }
 
-export function uiSupport(server: McpServer, ctx: ServerContext | undefined): UiSupport {
+export function uiSupport(
+  server: McpServer,
+  ctx: ServerContext | undefined,
+  fallbackProtocolVersion?: string,
+): UiSupport {
   const envelope = (ctx?.mcpReq.envelope ?? {}) as Record<string, unknown>;
   const version = envelope["io.modelcontextprotocol/protocolVersion"];
   if (typeof version === "string" && version >= "2026-07-28") {
@@ -92,6 +96,8 @@ export function uiSupport(server: McpServer, ctx: ServerContext | undefined): Ui
   // Protocolo anterior: las capacidades del `initialize`, si esta conexión lo vio (stdio o HTTP con sesión).
   const legacy = server.server.getClientCapabilities();
   if (legacy) return declaresUi(legacy) ? "yes" : "no";
+  const fallback = fallbackProtocolVersion ?? server.server.getNegotiatedProtocolVersion();
+  if (typeof fallback === "string" && fallback < "2025-06-18") return "no";
   return "unknown";
 }
 
@@ -164,15 +170,26 @@ export interface AppsSetup {
   registerAppTools(tools: { submitGrade: RegisteredTool; acceptIdeas: RegisteredTool; archiveIdeas: RegisteredTool }): void;
 }
 
+const PAGE_CACHE = new Map<string, string>();
+const cachedPage = (app: AppName, version: string): string => {
+  const key = `${app}:${version}`;
+  let html = PAGE_CACHE.get(key);
+  if (!html) {
+    html = appDocument({ name: app, title: APP_INFO[app].title, version, script: APP_INFO[app].script });
+    PAGE_CACHE.set(key, html);
+  }
+  return html;
+};
+
 /**
  * Prepara las apps de un servidor: registra sus recursos y devuelve lo que necesitan las herramientas. Con
  * `options === false` no hay apps y todo queda como sin ellas.
  */
 export function setupApps(
   server: McpServer,
-  deps: { store: Store; version: string; options?: MnemiaAppsOptions | false | undefined },
+  deps: { store: Store; version: string; options?: MnemiaAppsOptions | false | undefined; protocolVersion?: string | undefined },
 ): AppsSetup {
-  const { store, version } = deps;
+  const { store, version, protocolVersion } = deps;
   const json = (value: unknown): CallToolResult => ({ content: [text(JSON.stringify(value))] });
   if (deps.options === false) {
     return {
@@ -185,15 +202,8 @@ export function setupApps(
     };
   }
   const origins = validOrigins(deps.options?.mediaOrigins);
-  const pages = new Map<AppName, string>();
-  const page = (app: AppName) => {
-    let html = pages.get(app);
-    if (!html) {
-      html = appDocument({ name: app, title: APP_INFO[app].title, version, script: APP_INFO[app].script });
-      pages.set(app, html);
-    }
-    return html;
-  };
+  const page = (app: AppName) => cachedPage(app, version);
+  const supportOf = (ctx: ServerContext | undefined) => uiSupport(server, ctx, protocolVersion);
   const resourceMeta = {
     ui: { prefersBorder: true, ...(origins.length > 0 ? { csp: { resourceDomains: origins } } : {}) },
     ...(origins.length > 0 ? { "openai/widgetCSP": { resource_domains: origins, connect_domains: [] } } : {}),
@@ -224,7 +234,7 @@ export function setupApps(
       const uri = APP_URIS[app];
       return { ui: { resourceUri: uri }, "ui/resourceUri": uri, "openai/outputTemplate": uri };
     },
-    listMode: (ctx) => uiSupport(server, ctx),
+    listMode: (ctx) => supportOf(ctx),
     filterTools(tools, mode) {
       if (mode !== "no") return tools;
       return tools
@@ -240,7 +250,7 @@ export function setupApps(
         });
     },
     async reviewResult(ctx, payload, notebookId) {
-      const mode = uiSupport(server, ctx);
+      const mode = supportOf(ctx);
       if (mode === "no") return json(payload);
       const language = notebookId ? (await store.getNotebook(notebookId))?.language : undefined;
       const structuredContent = { ...payload, ...(language ? { language } : {}) };
@@ -262,7 +272,7 @@ export function setupApps(
           _meta: appToolMeta,
         },
         async (args, ctx) => {
-          if (uiSupport(server, ctx) === "no") return notFound("app_submit_grade");
+          if (supportOf(ctx) === "no") return notFound("app_submit_grade");
           return (await submitGrade.handler(args as never, withoutForms(ctx))) as CallToolResult;
         },
       );
@@ -277,7 +287,7 @@ export function setupApps(
           _meta: appToolMeta,
         },
         async ({ ideas }, ctx) => {
-          if (uiSupport(server, ctx) === "no") return notFound("app_accept_ideas");
+          if (supportOf(ctx) === "no") return notFound("app_accept_ideas");
           return (await acceptIdeas.handler(versionMap(ideas) as never, withoutForms(ctx))) as CallToolResult;
         },
       );
@@ -292,7 +302,7 @@ export function setupApps(
           _meta: appToolMeta,
         },
         async ({ ideas }, ctx) => {
-          if (uiSupport(server, ctx) === "no") return notFound("app_archive_ideas");
+          if (supportOf(ctx) === "no") return notFound("app_archive_ideas");
           const args = { ...versionMap(ideas), expectedStatus: "inbox" as const };
           return (await archiveIdeas.handler(args as never, ctx)) as CallToolResult;
         },

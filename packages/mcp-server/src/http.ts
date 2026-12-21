@@ -131,8 +131,9 @@ export async function handleMcpRequest(
     }
   }
   // Las peticiones 2025 sin sesión solo dicen su versión en esta cabecera (2026-07-28 la lleva en el mensaje).
-  const protocolVersion = request.headers.get("mcp-protocol-version")?.trim();
-  const serverOptions = protocolVersion ? { ...options, protocolVersion } : options;
+  // Sin cabecera, la especificación Streamable HTTP manda suponer 2025-03-26.
+  const protocolVersion = request.headers.get("mcp-protocol-version")?.trim() || "2025-03-26";
+  const serverOptions = { ...options, protocolVersion };
   return mcpRequestCtx.run({ store, options: serverOptions }, async () => {
     if (!hasParsedBody) {
       const checked = new Request(request.url, { method: "POST", headers: request.headers, body: text });

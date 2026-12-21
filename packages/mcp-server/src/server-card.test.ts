@@ -66,6 +66,7 @@ describe("tarjeta del servidor (MCP Server Card)", () => {
     expect(etag).toMatch(/^"[\w-]+"$/);
     expect((await get({ "if-none-match": etag })).status).toBe(304);
     expect((await get({ "if-none-match": `W/${etag}` })).status).toBe(304);
+    expect((await get({ "if-none-match": "*" })).status).toBe(304);
     expect((await get({ "if-none-match": '"otro"' })).status).toBe(200);
     expect((await get({}, "OPTIONS")).status).toBe(204);
     expect(await (await get({}, "HEAD")).text()).toBe("");

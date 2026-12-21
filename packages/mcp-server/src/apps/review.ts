@@ -334,7 +334,7 @@ export const REVIEW_SCRIPT = String.raw`
     onToolResult: function (result) {
       var data = M.data(result);
       // El mismo resultado puede llegar dos veces (p. ej. al volver a pintar el chat): la sesión en curso sigue.
-      if (S.phase !== "loading" && S.phase !== "error") return;
+      if (S.phase !== "loading" && !(S.phase === "error" && !S.data)) return;
       if (!result || result.isError || !data) {
         S.error = { text: t("No se ha podido empezar el repaso.") };
         S.phase = "error";

@@ -185,9 +185,14 @@ describe("salida estructurada", () => {
     const listed = (await raw("tools/list", {})).result.tools as Record<string, unknown>[];
     expect(listed.length).toBeGreaterThan(20);
     expect(listed.some((t) => "outputSchema" in t)).toBe(false);
+    expect(listed.some((t) => String(t.name).startsWith("app_"))).toBe(false);
+    expect(listed.find((t) => t.name === "start_review")?._meta).toBeUndefined();
     const called = (await raw("tools/call", { name: "list_notebooks", arguments: {} })).result;
     expect(called).not.toHaveProperty("structuredContent");
     expect(JSON.parse((called.content as { text: string }[])[0]!.text)).toMatchObject([{ title: "Historia" }]);
+    const startedLegacy = (await raw("tools/call", { name: "start_review", arguments: {} })).result;
+    expect(startedLegacy).not.toHaveProperty("structuredContent");
+    expect(startedLegacy.content as unknown[]).toHaveLength(1);
     // Y las respuestas de 2025 no llevan los campos de caché de 2026.
     expect(await raw("tools/list", {})).not.toHaveProperty("result.ttlMs");
   });

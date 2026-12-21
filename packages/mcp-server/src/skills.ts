@@ -16,11 +16,22 @@ const MIME = "text/markdown";
 /** `SKILL.md` de cada skill por su URI. */
 const files = new Map(SKILLS.map((s) => [`${SKILLS_BASE_URI}/${s.name}/SKILL.md`, skillMarkdown(s)]));
 
-// Las entradas (con sus resúmenes SHA-256) se calculan una vez, la primera vez que alguien las pide.
+// Las entradas (con sus resúmenes SHA-256) y la lista de recursos se calculan una vez.
 let entries: Promise<readonly Skill[]> | undefined;
 const skillEntries = () =>
   (entries ??= Promise.all(
     SKILLS.map((s) => skillEntry(`mnemia/${s.name}`, { "SKILL.md": files.get(`${SKILLS_BASE_URI}/${s.name}/SKILL.md`)! })),
+  ));
+let cachedResources: Promise<readonly { uri: string; name: string; description: string; mimeType: string; size: number }[]> | undefined;
+const skillResources = () =>
+  (cachedResources ??= skillEntries().then((list) =>
+    list.map((s) => ({
+      uri: s.uri,
+      name: s.frontmatter.name,
+      description: s.frontmatter.description,
+      mimeType: MIME,
+      size: Buffer.byteLength(files.get(s.uri)!, "utf8"),
+    })),
   ));
 
 const source: SkillSource = {
@@ -36,13 +47,7 @@ const source: SkillSource = {
   },
   // También en `resources/list`, para los clientes que dejan adjuntar recursos pero no conocen las skills.
   async listResources() {
-    return (await skillEntries()).map((s) => ({
-      uri: s.uri,
-      name: s.frontmatter.name,
-      description: s.frontmatter.description,
-      mimeType: MIME,
-      size: new TextEncoder().encode(files.get(s.uri)!).byteLength,
-    }));
+    return [...(await skillResources())];
   },
 };
 

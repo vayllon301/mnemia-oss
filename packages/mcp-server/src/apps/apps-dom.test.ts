@@ -189,6 +189,24 @@ describe("app de la bandeja", () => {
     await bad.close();
     await close();
   });
+
+  it("si una idea marcada ya salió de la bandeja en otra sesión, la refresca y la marca como ya no disponible", async () => {
+    const { store, clock, inboxIds } = await seededStore({ inbox: true });
+    const { client, tool, close } = await connectClient(store, { ui: true, server: { now: () => clock.now } });
+    const app = await openApp({ client, uri: APP_URIS.inbox, tool: { name: "list_inbox" } });
+    await app.waitFor(() => app.doc.querySelectorAll("input[type=checkbox]").length === 4, "inbox loaded");
+
+    // Otra sesión acepta la primera idea antes de que la persona pulse en la vista.
+    await tool("accept_ideas", { ideaIds: [inboxIds[0]] });
+    (app.doc.getElementById("pick-0") as unknown as { click(): void }).click();
+    await app.click("Aceptar seleccionadas");
+    await app.waitFor(() => app.text().includes("Ya no está en la bandeja."), "gone notice");
+    const box = app.doc.getElementById("pick-0") as unknown as { checked: boolean; disabled: boolean };
+    expect(box.checked).toBe(false);
+    expect(box.disabled).toBe(true);
+    await app.close();
+    await close();
+  });
 });
 
 describe("app de progreso", () => {

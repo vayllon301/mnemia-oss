@@ -995,7 +995,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     wantsStructuredOutput(ctx, opts.protocolVersion ?? server.server.getNegotiatedProtocolVersion());
   const sessionsPersist = Boolean(store.saveReviewSession && store.getReviewSession && store.latestOpenReviewSession);
   if (opts.toolScopeChallenge) guardToolScopes(server, opts.toolScopeChallenge);
-  const apps = setupApps(server, { store, version: SERVER_VERSION, options: opts.apps });
+  const apps = setupApps(server, { store, version: SERVER_VERSION, options: opts.apps, protocolVersion: opts.protocolVersion });
 
   const hasMedia = mediaHost !== undefined;
   const hasUploadLink = Boolean(mediaHost?.createUploadLink);
@@ -2242,6 +2242,12 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     return undefined;
   }
 
+  function targetChanged(a: ReviewSessionState, b: ReviewSessionState): boolean {
+    const ta = currentTarget(a);
+    const tb = currentTarget(b);
+    return ta?.ideaId !== tb?.ideaId || ta?.cardId !== tb?.cardId || ta?.bridge !== tb?.bridge;
+  }
+
   function questionOf(state: ReviewSessionState, card: Card, lapses: number, isNew: boolean, bridge: boolean) {
     return {
       form: card.form,
@@ -2295,20 +2301,49 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
 
   /**
    * La pregunta que toca ahora en una sesión guardada, sin su respuesta, para cuando el paso del token ya se
-   * dio (un reintento, u otra conversación que se adelantó). Si al cargarla salta ideas, lo guarda: la próxima
+   * dio (un reintento, u otra conversación que se adelantó). Si al cargarla salta ideas, lo guarda (subiendo
+   * `k` si cambia la pregunta actual, para que un token viejo no la revele ni la califique): la próxima
    * llamada tiene que ver la misma pregunta.
    */
   async function currentStep(state: ReviewSessionState, handle: SessionHandle, extra: Record<string, unknown>) {
-    const loaded = await nextQuestion(state);
-    if (!sameSessionState(state, loaded.state)) await sessions.save({ ...loaded.state, r: false }, handle);
-    return json({
-      ...extra,
-      ...(loaded.removed.length > 0 ? { removedFromQueue: loaded.removed } : {}),
-      session: loaded.question ? encodeSessionRef(loaded.state.s, loaded.state.k) : null,
-      sessionFinished: loaded.question === null,
-      question: loaded.question,
-      progress: progressOf(loaded.state),
-    });
+    let current = state;
+    let currentHandle = handle;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const loaded = await nextQuestion(current);
+      if (sameSessionState(current, loaded.state)) {
+        return json({
+          ...extra,
+          ...(loaded.removed.length > 0 ? { removedFromQueue: loaded.removed } : {}),
+          session: loaded.question ? sessions.tokenFor(loaded.state, currentHandle) : null,
+          sessionFinished: loaded.question === null,
+          question: loaded.question,
+          progress: progressOf(loaded.state),
+        });
+      }
+      const movedHead = targetChanged(current, loaded.state);
+      const next: ReviewSessionState = {
+        ...loaded.state,
+        r: movedHead ? false : loaded.state.r,
+        k: movedHead ? loaded.state.k + 1 : loaded.state.k,
+      };
+      const token = await sessions.save(next, currentHandle);
+      if (token !== null) {
+        return json({
+          ...extra,
+          ...(loaded.removed.length > 0 ? { removedFromQueue: loaded.removed } : {}),
+          session: loaded.question ? token : null,
+          sessionFinished: loaded.question === null,
+          question: loaded.question,
+          progress: progressOf(next),
+        });
+      }
+      const reopened = await sessions.open(sessions.tokenFor(current, currentHandle));
+      if (reopened.kind === "invalid") return invalidSession();
+      if (reopened.kind === "expired") return expiredSession();
+      current = reopened.state;
+      currentHandle = reopened.handle;
+    }
+    return fail("The review session kept changing in another conversation: try again.");
   }
 
   /** Tras perder una carrera al guardar: vuelve a leer la sesión y contesta con su paso actual. */
@@ -2417,26 +2452,27 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       const moved = { skipped: true, reason: "step_already_done" };
       // Si la idea de la pregunta dejó de estar activa, la sesión pasa a la siguiente sin revelar nada.
       const loaded = await nextQuestion(decoded);
-      const before = currentTarget(decoded);
-      const after = currentTarget(loaded.state);
       // También si la tarjeta preguntada ya no existe: la persona contestó a otra pregunta.
-      const changed = before?.ideaId !== after?.ideaId || before?.cardId !== after?.cardId || before?.bridge !== after?.bridge;
+      const changed = targetChanged(decoded, loaded.state);
       if (!loaded.question || !loaded.item || !loaded.card) {
-        if ((await sessions.save(loaded.state, opened.handle)) === null) return afterConflict(session, moved);
+        const next: ReviewSessionState = { ...loaded.state, r: false, k: loaded.state.k + 1 };
+        if ((await sessions.save(next, opened.handle)) === null) return afterConflict(session, moved);
         return json({ session: null, sessionFinished: true, question: null, ...(loaded.removed.length ? { removedFromQueue: loaded.removed } : {}) });
       }
       if (changed) {
-        const token = await sessions.save({ ...loaded.state, r: false }, opened.handle);
+        // Sube `k`: un token de otro chat que estaba viendo la pregunta anterior no debe revelar ni calificar la nueva.
+        const next: ReviewSessionState = { ...loaded.state, r: false, k: loaded.state.k + 1 };
+        const token = await sessions.save(next, opened.handle);
         if (token === null) return afterConflict(session, moved);
         return json({
           skipped: true,
           removedFromQueue: loaded.removed,
           session: token,
           question: loaded.question,
-          progress: progressOf(loaded.state),
+          progress: progressOf(next),
         });
       }
-      const target = after!;
+      const target = currentTarget(loaded.state)!;
       const { item, card } = loaded;
       const pace = target.bridge ? "deep" : loaded.state.p;
       const includeRubric = target.bridge || pace === "deep" || card.answer === undefined;
@@ -2591,9 +2627,14 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
           if (!open) return json({ session: null, sessionFinished: true, question: null, empty: { reason: "no_open_session" } });
           const reconciled = await reconcileForResume(store, open.state, open.handle.mode === "stored" ? open.handle.createdAt : now().toISOString());
           const loaded = await nextQuestion(reconciled.state);
-          const token = sameSessionState(open.state, loaded.state)
-            ? sessions.tokenFor(open.state, open.handle)
-            : await sessions.save(loaded.state, open.handle);
+          const changed = !sameSessionState(open.state, loaded.state);
+          const movedHead = changed && targetChanged(open.state, loaded.state);
+          // Si cambió la pregunta actual (p. ej. se archivó o repasó fuera), sube `k` y limpia `r` para que un token
+          // viejo de otra conversación no revele ni califique la pregunta nueva por error.
+          const next: ReviewSessionState = changed
+            ? { ...loaded.state, r: movedHead ? false : loaded.state.r, k: movedHead ? loaded.state.k + 1 : loaded.state.k }
+            : open.state;
+          const token = changed ? await sessions.save(next, open.handle) : sessions.tokenFor(open.state, open.handle);
           if (token === null) continue;
           const removed = [...reconciled.removed, ...loaded.removed];
           const removedField = removed.length > 0 ? { removedFromQueue: removed } : {};
@@ -2604,11 +2645,11 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
             ctx,
             {
               resumed: true,
-              pace: loaded.state.p,
+              pace: next.p,
               startedAt: open.handle.mode === "stored" ? open.handle.createdAt : null,
               session: token,
               question: loaded.question,
-              progress: progressOf(loaded.state),
+              progress: progressOf(next),
               ...removedField,
             },
             loaded.item?.idea.notebookId,

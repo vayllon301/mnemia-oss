@@ -85,6 +85,7 @@ export const PROGRESS_SCRIPT = String.raw`
   }
 
   function askPractice() {
+    S.error = null;
     M.sendMessage(t("Quiero practicar la idea que me sugiere Mnemia.")).then(function () {
       S.sent = true;
       draw();

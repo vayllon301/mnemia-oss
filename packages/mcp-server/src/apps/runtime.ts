@@ -135,9 +135,9 @@ const RUNTIME = String.raw`
   var TEXTS = JSON.parse(document.getElementById("mnemia-texts").textContent);
   var M = (window.Mnemia = {});
   var lang = "en";
-  var pending = {};
+  var pending = Object.create(null);
   var nextId = 1;
-  var handlers = {};
+  var handlers = Object.create(null);
   var ctx = {};
 
   function supported(code) {
@@ -231,10 +231,11 @@ const RUNTIME = String.raw`
 
   // ---- Puente JSON-RPC con el anfitrión ----
   function post(msg) {
+    if (!window.parent || window.parent === window) return;
     try { window.parent.postMessage(msg, "*"); } catch (e) { /* sin anfitrión */ }
   }
   window.addEventListener("message", function (ev) {
-    if (ev.source !== window.parent) return;
+    if (!window.parent || window.parent === window || ev.source !== window.parent) return;
     var m = ev.data;
     if (!m || typeof m !== "object" || m.jsonrpc !== "2.0") return;
     if (typeof m.method === "string") {
@@ -387,19 +388,21 @@ const RUNTIME = String.raw`
 
 // Marca para que las pruebas encuentren el código compartido sin depender de su texto.
 const RUNTIME_MARK = "/* mnemia-app-runtime */";
+// Los textos van como JSON en un <script type="application/json">: `<` escapado para que nada cierre la etiqueta.
+const TEXTS_JSON = JSON.stringify(textsByLanguage()).replace(/</g, "\\u003c");
+const escapeTitle = (value: string) => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 
 /** Página completa de una app: estilos, textos, puente y el código de la app. */
 export function appDocument(input: { name: string; title: string; version: string; script: string }): string {
-  // Los textos van como JSON en un <script type="application/json">: `<` escapado para que nada cierre la etiqueta.
-  const texts = JSON.stringify(textsByLanguage()).replace(/</g, "\\u003c");
-  const runtime = RUNTIME.replace('"__MNEMIA_APP_VERSION__"', JSON.stringify(input.version));
+  const safeVersion = JSON.stringify(input.version).replace(/</g, "\\u003c");
+  const runtime = RUNTIME.replace('"__MNEMIA_APP_VERSION__"', safeVersion);
   return (
     `<!doctype html><html lang="en" data-theme="dark"><head><meta charset="utf-8">` +
     `<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark light">` +
-    `<title>${input.title}</title><style>${CSS}</style></head><body>` +
+    `<title>${escapeTitle(input.title)}</title><style>${CSS}</style></head><body>` +
     `<main id="app" class="app" aria-busy="true"></main><div id="live" class="sr-only" aria-live="polite"></div>` +
     `<template id="mnemia-mark">${MARK}</template>` +
-    `<script type="application/json" id="mnemia-texts">${texts}</script>` +
+    `<script type="application/json" id="mnemia-texts">${TEXTS_JSON}</script>` +
     `<script>${RUNTIME_MARK}${runtime}</script><script>${input.script}</script></body></html>`
   );
 }

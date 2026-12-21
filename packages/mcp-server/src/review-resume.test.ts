@@ -189,6 +189,52 @@ describe("retomar un repaso desde otro asistente", () => {
     expect(graded).toMatchObject({ recorded: true });
     expect(graded.session).toMatch(/^mr1\./);
   });
+
+  it("si la pregunta actual cambia al retomar o al saltar una idea archivada, un token viejo no revela ni califica la siguiente", async () => {
+    const { store } = await seeded();
+    const chatgpt = await assistant(store);
+    const claude = await assistant(store);
+
+    const started = (await chatgpt("start_review")).data;
+    const order = (await stateOf(store, started.session)).q.pending;
+    await chatgpt("archive_ideas", { ideaIds: [order[0]] });
+
+    // Claude retoma la sesión: la primera idea sale y pasa a la segunda, subiendo el paso del token.
+    const resumed = (await claude("resume_review")).data;
+    expect(resumed.session).not.toBe(started.session);
+    expect(resumed.question.prompt).not.toBe(started.question.prompt);
+
+    // ChatGPT todavía tenía el token de la primera pregunta: revelar no enseña la respuesta de la segunda.
+    const lateReveal = (await chatgpt("reveal_answer", { session: started.session })).data;
+    expect(lateReveal).toMatchObject({
+      skipped: true,
+      reason: "step_already_done",
+      session: resumed.session,
+      question: resumed.question,
+    });
+    expect(lateReveal).not.toHaveProperty("answer");
+    expect(lateReveal).not.toHaveProperty("title");
+
+    // Incluso después de que Claude revele la segunda, ChatGPT con el token viejo no puede calificarla.
+    await claude("reveal_answer", { session: resumed.session });
+    const lateGrade = (await chatgpt("submit_grade", { session: started.session, grade: "again" })).data;
+    expect(lateGrade).toMatchObject({
+      recorded: false,
+      reason: "step_already_done",
+      session: resumed.session,
+      question: resumed.question,
+    });
+    expect(await store.listReviews()).toHaveLength(0);
+
+    // Lo mismo si la idea se archiva y un asistente llama a reveal_answer (salta a la siguiente): sube el paso.
+    await chatgpt("archive_ideas", { ideaIds: [order[1]] });
+    const skipped = (await claude("reveal_answer", { session: resumed.session })).data;
+    expect(skipped).toMatchObject({ skipped: true });
+    expect(skipped.session).not.toBe(resumed.session);
+    const staleAfterSkip = (await chatgpt("reveal_answer", { session: resumed.session })).data;
+    expect(staleAfterSkip).toMatchObject({ skipped: true, reason: "step_already_done", session: skipped.session });
+    expect(staleAfterSkip).not.toHaveProperty("answer");
+  });
 });
 
 describe("sesiones guardadas en el archivo JSON", () => {

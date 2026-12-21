@@ -101,7 +101,13 @@ export function discoveryResponse(request: Request, document: unknown, mediaType
   const etag = `"${createHash("sha256").update(body).digest("base64url").slice(0, 27)}"`;
   const headers = { ...cors, etag, "cache-control": "public, max-age=3600" };
   const seen = request.headers.get("if-none-match");
-  if (seen && seen.split(",").some((tag) => tag.trim().replace(/^W\//, "") === etag)) {
+  if (
+    seen &&
+    seen.split(",").some((raw) => {
+      const tag = raw.trim();
+      return tag === "*" || tag.replace(/^W\//, "") === etag;
+    })
+  ) {
     return new Response(null, { status: 304, headers });
   }
   return new Response(request.method === "HEAD" ? null : body, {
