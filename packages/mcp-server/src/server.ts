@@ -59,8 +59,7 @@ import { acceptAnswer, askAccept, askGrade, canAskPerson, gradeAnswer, type Grad
 import {
   attemptReviewId,
   cardFor,
-  decodeSession,
-  encodeSession,
+  encodeSessionRef,
   failuresPairs,
   failuresRecord,
   sessionFailures,
@@ -70,6 +69,8 @@ import {
 import { goals, learningContext } from "./learning-context.js";
 import { isMemoryGoal, learningMemory } from "./learning-memory.js";
 import { attachPedagogy } from "./skills.js";
+import { createReviewSessions, isSessionFinished, reconcileForResume, sameSessionState, type SessionHandle } from "./review-store.js";
+import { RESULT_CACHE_HINTS, wantsStructuredOutput, withOutputSchema, withStructuredContent } from "./structured-output.js";
 import { duplicateProposalWarnings, repeatedPromptWarnings } from "./health.js";
 import { cardWarnings, FORMS_NEEDING_ANSWER, proposalWarnings } from "./proposal.js";
 import { matchesExpectedUpdatedAt, nextUpdatedAt, type Settings, type Store, type StoredIdea, type StoreReviewInput } from "./store.js";
@@ -146,18 +147,24 @@ export const SERVER_INSTRUCTIONS = `Mnemia uses spaced repetition. The person ch
   show the answer. Never record practice as a review.
 - Review: prefer start_review (optional \`minutes\`: 2/5/10 or \`allDue: true\`): answers stay hidden. Show only
   \`question\` (and its \`media\`), wait for the attempt, then reveal_answer and show the answer. The person grades:
-  pass their grade and the latest \`session\` to submit_grade, then ask the next \`question\`. If a form opens, they
-  grade there. Without these tools, use get_review_session and record_review (pass \`queue\`), showing only the
-  question first. Never use get_ideas during review. On a repeated miss (prior lapses or session failures), offer
-  once to give a reason: forgot, confused, couldn't apply, didn't understand or unclear question. Allow skipping.
-  Pass \`failureReason\` only for \`again\` when voluntarily stated; never infer it or persist chat text. Light:
-  mental answer, few minutes. Deep: written answer. If nothing is due, say why.`;
+  pass their grade and the latest \`session\` to submit_grade, then ask the next \`question\`. resume_review continues
+  an unfinished session. If a form opens, they grade there. Without these tools, use get_review_session and
+  record_review (pass \`queue\`), showing only the question first. Never use get_ideas during review. On a repeated
+  miss (prior lapses or session failures), offer once to give a reason: forgot, confused, couldn't apply, didn't
+  understand or unclear question. Allow skipping. Pass \`failureReason\` only for \`again\` when voluntarily stated;
+  never infer it or persist chat text. Light: mental answer, few minutes. Deep: written answer. If nothing is due,
+  say why.`;
 
 export interface MnemiaServerOptions {
   /** Reloj inyectable para pruebas. */
   now?: () => Date;
   /** Optional media storage adapter (R2/S3 or cloud API); omitted in offline local stdio mode. */
   media?: MediaHost;
+  /**
+   * Versión del protocolo de la petición HTTP (cabecera `MCP-Protocol-Version`). Las peticiones 2025 sin
+   * sesión no la llevan en el mensaje, y decide si reciben salida estructurada.
+   */
+  protocolVersion?: string;
 }
 
 // Mismas reglas que el formato: lo que entra por aquí tiene que poder exportarse después.
@@ -685,6 +692,8 @@ const SessionInput = z.string().min(1).max(64_000).describe("Opaque `session` re
 
 const RevealAnswerSchema = memoizeToolSchema(z.object({ session: SessionInput }));
 
+const ResumeReviewSchema = memoizeToolSchema(z.object({}));
+
 const SubmitGradeSchema = memoizeToolSchema(z.object({
   session: SessionInput,
   grade: Grade.optional().describe(
@@ -971,9 +980,14 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     SERVER_INFO,
     {
       instructions: SERVER_INSTRUCTIONS,
+      cacheHints: RESULT_CACHE_HINTS,
       ...(extensions.length > 0 ? { extensions } : {}),
     },
   );
+  // En HTTP la versión viene en la cabecera; por stdio, la negociada al conectar.
+  const structuredFor = (ctx: ServerContext) =>
+    wantsStructuredOutput(ctx, opts.protocolVersion ?? server.server.getNegotiatedProtocolVersion());
+  const sessionsPersist = Boolean(store.saveReviewSession && store.getReviewSession && store.latestOpenReviewSession);
 
   const hasMedia = mediaHost !== undefined;
   const hasUploadLink = Boolean(mediaHost?.createUploadLink);
@@ -985,7 +999,10 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
   const toolsListKey = `${Number(hasMedia)}:${Number(hasUploadLink)}:${Number(hasFileUpload)}:${Number(fileUploadVisible)}:${Number(fileUploadPrivate)}:${fileUploadMaxSizeBytes}`;
 
   server.server.use("tools/list", async (request, context, next) => {
-    const cached = toolsListCache.get(toolsListKey);
+    const structured = structuredFor(context);
+    // La lista cambia con la versión (esquemas de salida) y con el almacén (retomar repasos).
+    const listKey = `${toolsListKey}:${Number(structured)}:${Number(sessionsPersist)}`;
+    const cached = toolsListCache.get(listKey);
     if (cached) return cached;
     const result = (await next(request, context)) as { tools?: Record<string, unknown>[] } & Record<string, unknown>;
     if (!Array.isArray(result.tools)) return result;
@@ -993,9 +1010,10 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       if (tool.name === "upload_image" && fileUpload) {
         return { ...tool, inputSchema: uploadImageInputSchema(fileUpload.maxSizeBytes) };
       }
-      if (!tool.inputSchema || typeof tool.inputSchema !== "object") return tool;
-      const stripped = stripSchemaUri(tool.inputSchema) as Record<string, unknown>;
-      return { ...tool, inputSchema: factorMediaDef(stripped) };
+      const described = structured ? withOutputSchema(tool) : tool;
+      if (!described.inputSchema || typeof described.inputSchema !== "object") return described;
+      const stripped = stripSchemaUri(described.inputSchema) as Record<string, unknown>;
+      return { ...described, inputSchema: factorMediaDef(stripped) };
     });
     const slimmed: Record<string, unknown> = {
       ...result,
@@ -1006,8 +1024,15 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       const oldest = toolsListCache.keys().next().value;
       if (oldest !== undefined) toolsListCache.delete(oldest);
     }
-    toolsListCache.set(toolsListKey, slimmed);
+    toolsListCache.set(listKey, slimmed);
     return slimmed;
+  });
+
+  server.server.use("tools/call", async (request, context, next) => {
+    const result = await next(request, context);
+    if (!structuredFor(context)) return result;
+    const name = (request.params as { name?: unknown } | undefined)?.name;
+    return (typeof name === "string" ? withStructuredContent(name, result) : result) as typeof result;
   });
 
   // Prompts y skills salen de la misma fuente (pedagogy.ts).
@@ -2179,10 +2204,15 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
 
   // ---- Repaso con la respuesta oculta ----
   // La IA solo ve la pregunta hasta que la persona lo intenta; la respuesta llega después y la calificación al final.
-  // El estado viaja en `session` (review-session.ts) y el id de cada repaso lo pone el servidor.
+  // El estado viaja en `session` o, si el almacén sabe guardarlo, vive allí y `session` solo lo nombra
+  // (review-session.ts, review-store.ts). El id de cada repaso lo pone el servidor.
+
+  const sessions = createReviewSessions(store, now);
 
   const invalidSession = () =>
     fail("This review session is not valid or comes from another version: start a new review session.");
+  const expiredSession = () =>
+    fail("This review session no longer exists (sessions expire after a day without activity): start a new review session.");
 
   function sessionQueue(state: ReviewSessionState): ReviewQueue {
     return { pending: [...state.q.pending], failures: failuresRecord(state), answered: state.q.answered, completed: [] };
@@ -2251,6 +2281,52 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     }
   }
 
+  /**
+   * La pregunta que toca ahora en una sesión guardada, sin su respuesta, para cuando el paso del token ya se
+   * dio (un reintento, u otra conversación que se adelantó). Si al cargarla salta ideas, lo guarda: la próxima
+   * llamada tiene que ver la misma pregunta.
+   */
+  async function currentStep(state: ReviewSessionState, handle: SessionHandle, extra: Record<string, unknown>) {
+    const loaded = await nextQuestion(state);
+    if (!sameSessionState(state, loaded.state)) await sessions.save({ ...loaded.state, r: false }, handle);
+    return json({
+      ...extra,
+      ...(loaded.removed.length > 0 ? { removedFromQueue: loaded.removed } : {}),
+      session: loaded.question ? encodeSessionRef(loaded.state.s, loaded.state.k) : null,
+      sessionFinished: loaded.question === null,
+      question: loaded.question,
+      progress: progressOf(loaded.state),
+    });
+  }
+
+  /** Tras perder una carrera al guardar: vuelve a leer la sesión y contesta con su paso actual. */
+  async function afterConflict(token: string, extra: Record<string, unknown>) {
+    const reopened = await sessions.open(token);
+    if (reopened.kind === "invalid") return invalidSession();
+    if (reopened.kind === "expired") return expiredSession();
+    return currentStep(reopened.state, reopened.handle, extra);
+  }
+
+  /**
+   * `submit_grade` sobre un paso que ya se calificó, aquí (un reintento) o en otra conversación. No guarda nada:
+   * con la misma calificación es un duplicado, y con otra no pisa la guardada.
+   */
+  async function stepAlreadyGraded(state: ReviewSessionState, handle: SessionHandle, tokenStep: number, grade: Grade | undefined) {
+    const reviewId = attemptReviewId(state.s, tokenStep);
+    const since = handle.mode === "stored" ? handle.createdAt : undefined;
+    const reviews = since && store.listReviewsSince ? await store.listReviewsSince(since) : await store.listReviews();
+    const recorded = reviews.find((r) => r.id === reviewId);
+    if (recorded && grade !== undefined && recorded.grade !== grade) {
+      return fail(
+        "This step of the session was already recorded with another grade, in this or another conversation, and it was not changed. " +
+          (isSessionFinished(state)
+            ? "The review session is finished."
+            : `The review continues with session ${encodeSessionRef(state.s, state.k)}.`),
+      );
+    }
+    return currentStep(state, handle, recorded ? { recorded: true, duplicate: true, reviewId } : { recorded: false, reason: "step_already_done" });
+  }
+
   server.registerTool(
     "start_review",
     {
@@ -2291,7 +2367,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       const lapses = failuresByIdea.get(first.entry.idea.id) ?? 0;
       return json({
         pace,
-        session: encodeSession(state),
+        session: await sessions.begin(state),
         question: questionOf(state, first.card, lapses, first.entry.state.phase === "new", false),
         progress: progressOf(state),
         ...totals,
@@ -2315,8 +2391,13 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       },
     },
     async ({ session }) => {
-      const decoded = decodeSession(session);
-      if (!decoded) return invalidSession();
+      const opened = await sessions.open(session);
+      if (opened.kind === "invalid") return invalidSession();
+      if (opened.kind === "expired") return expiredSession();
+      // Ese paso ya se calificó (quizá en otra conversación): no se enseña la respuesta de la pregunta siguiente.
+      if (opened.kind === "moved") return currentStep(opened.state, opened.handle, { skipped: true, reason: "step_already_done" });
+      const decoded = opened.state;
+      const moved = { skipped: true, reason: "step_already_done" };
       // Si la idea de la pregunta dejó de estar activa, la sesión pasa a la siguiente sin revelar nada.
       const loaded = await nextQuestion(decoded);
       const before = currentTarget(decoded);
@@ -2324,13 +2405,16 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       // También si la tarjeta preguntada ya no existe: la persona contestó a otra pregunta.
       const changed = before?.ideaId !== after?.ideaId || before?.cardId !== after?.cardId || before?.bridge !== after?.bridge;
       if (!loaded.question || !loaded.item || !loaded.card) {
+        if ((await sessions.save(loaded.state, opened.handle)) === null) return afterConflict(session, moved);
         return json({ session: null, sessionFinished: true, question: null, ...(loaded.removed.length ? { removedFromQueue: loaded.removed } : {}) });
       }
       if (changed) {
+        const token = await sessions.save({ ...loaded.state, r: false }, opened.handle);
+        if (token === null) return afterConflict(session, moved);
         return json({
           skipped: true,
           removedFromQueue: loaded.removed,
-          session: encodeSession({ ...loaded.state, r: false }),
+          session: token,
           question: loaded.question,
           progress: progressOf(loaded.state),
         });
@@ -2339,8 +2423,10 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       const { item, card } = loaded;
       const pace = target.bridge ? "deep" : loaded.state.p;
       const includeRubric = target.bridge || pace === "deep" || card.answer === undefined;
+      const token = await sessions.save({ ...loaded.state, r: true }, opened.handle);
+      if (token === null) return afterConflict(session, moved);
       return json({
-        session: encodeSession({ ...loaded.state, r: true }),
+        session: token,
         form: card.form,
         prompt: card.prompt,
         ...(card.answer !== undefined ? { answer: card.answer } : {}),
@@ -2367,8 +2453,18 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       },
     },
     async ({ session, grade, failureReason, confidence }, ctx) => {
-      const state = decodeSession(session);
-      if (!state) return invalidSession();
+      const opened = await sessions.open(session);
+      if (opened.kind === "invalid") return invalidSession();
+      if (opened.kind === "expired") return expiredSession();
+      if (opened.kind === "moved") return stepAlreadyGraded(opened.state, opened.handle, opened.tokenStep, grade);
+      const { state, handle } = opened;
+      /** Otra petición calificó este paso mientras tanto: se contesta como a un paso ya calificado. */
+      const lostRace = async (chosenGrade: Grade | undefined) => {
+        const reopened = await sessions.open(session);
+        if (reopened.kind === "invalid") return invalidSession();
+        if (reopened.kind === "expired") return expiredSession();
+        return stepAlreadyGraded(reopened.state, reopened.handle, state.k, chosenGrade);
+      };
       if (!state.r) {
         return fail("The answer to this question has not been revealed yet: reveal it before recording the person's grade.");
       }
@@ -2378,10 +2474,12 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       if (!item || item.status !== "active") {
         // La idea se archivó o borró después de enseñar la respuesta: no se guarda nada y la sesión sigue.
         const loaded = await nextQuestion({ ...state, r: false, k: state.k + 1 });
+        const token = await sessions.save(loaded.state, handle);
+        if (token === null) return lostRace(undefined);
         return json({
           recorded: false,
           ...(loaded.removed.length > 0 ? { removedFromQueue: loaded.removed } : {}),
-          session: loaded.question ? encodeSession(loaded.state) : null,
+          session: loaded.question ? token : null,
           sessionFinished: loaded.question === null,
           question: loaded.question,
           progress: progressOf(loaded.state),
@@ -2410,6 +2508,8 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
           : { queue: { pending: [...state.q.pending], failures: failuresRecord(state), answered: state.q.answered } }),
       });
       if (!outcome.ok && outcome.conflict) {
+        // En una sesión guardada se sabe por dónde va: se dice con qué `session` sigue.
+        if (handle.mode === "stored") return lostRace(chosen.grade);
         return fail(
           "This step of the session was already recorded with another grade. Continue with the `session` returned when it was recorded, or start a new review.",
         );
@@ -2431,6 +2531,8 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       if (target.bridge) next = { ...next, b: undefined };
       else if (v.queue) next = withQueue(next, { pending: v.queue.pending, failures: v.queue.failures ?? {}, answered: v.queue.answered });
       const loaded = await nextQuestion(next);
+      const token = await sessions.save(loaded.state, handle);
+      if (token === null) return lostRace(chosen.grade);
       const removed = [...(v.removedFromQueue ?? []), ...loaded.removed];
       return json({
         recorded: v.recorded !== false,
@@ -2440,13 +2542,60 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         ...(v.feedback ? { feedback: v.feedback } : {}),
         ...(v.repeatGap ? { repeatGap: v.repeatGap } : {}),
         ...(removed.length > 0 ? { removedFromQueue: removed } : {}),
-        session: loaded.question ? encodeSession(loaded.state) : null,
+        session: loaded.question ? token : null,
         sessionFinished: loaded.question === null,
         question: loaded.question,
         progress: progressOf(loaded.state),
       });
     },
   );
+
+  if (sessions.persistent) {
+    server.registerTool(
+      "resume_review",
+      {
+        title: "Resume review",
+        description:
+          "Resumes the most recent unfinished review session with hidden answers, including one started in another conversation or assistant. Returns its current `question` (`prompt` and `media`), an opaque `session`, `progress` and `startedAt`, without idea titles or answers. Ideas archived since then, or reviewed elsewhere after the session started, leave it (`removedFromQueue`). Sessions expire after a day without activity; with none open, `empty` says so.",
+        inputSchema: ResumeReviewSchema,
+        annotations: {
+          title: "Resume review",
+          readOnlyHint: true,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
+      },
+      async () => {
+        // Si otra conversación avanza la sesión mientras se pone al día, se vuelve a leer.
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          const open = await sessions.latestOpen();
+          if (!open) return json({ session: null, sessionFinished: true, question: null, empty: { reason: "no_open_session" } });
+          const reconciled = await reconcileForResume(store, open.state, open.handle.mode === "stored" ? open.handle.createdAt : now().toISOString());
+          const loaded = await nextQuestion(reconciled.state);
+          const token = sameSessionState(open.state, loaded.state)
+            ? sessions.tokenFor(open.state, open.handle)
+            : await sessions.save(loaded.state, open.handle);
+          if (token === null) continue;
+          const removed = [...reconciled.removed, ...loaded.removed];
+          const removedField = removed.length > 0 ? { removedFromQueue: removed } : {};
+          if (!loaded.question) {
+            return json({ session: null, sessionFinished: true, question: null, ...removedField, empty: { reason: "nothing_left" } });
+          }
+          return json({
+            resumed: true,
+            pace: loaded.state.p,
+            startedAt: open.handle.mode === "stored" ? open.handle.createdAt : null,
+            session: token,
+            question: loaded.question,
+            progress: progressOf(loaded.state),
+            ...removedField,
+          });
+        }
+        return fail("The review session kept changing in another conversation: try again.");
+      },
+    );
+  }
 
   server.registerTool(
     "get_stats",

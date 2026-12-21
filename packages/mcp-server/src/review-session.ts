@@ -3,12 +3,15 @@ import { z } from "zod";
 import { Id, Pace } from "@mnemia/format";
 
 /**
- * Estado de un repaso con la respuesta oculta. Va y viene con la IA como `session`, así el servidor sigue
- * sin estado y la sesión sobrevive a reinicios y despliegues. Solo lleva ids, nunca texto de tarjetas: la IA
- * no ve la respuesta ni la siguiente pregunta hasta que toca.
+ * Estado de un repaso con la respuesta oculta. Solo lleva ids, nunca texto de tarjetas: la IA no ve la
+ * respuesta ni la siguiente pregunta hasta que toca.
  *
- * No va firmado: todo lo que apunta se vuelve a comprobar contra el almacén de la cuenta, y alterarlo solo
- * puede afectar a las ideas propias, igual que llamar a `record_review` a mano.
+ * Si el almacén guarda sesiones (`saveReviewSession`), el estado vive allí y la IA solo lleva un token corto
+ * (`ms1.`) que lo nombra: así otra conversación u otro asistente puede retomarla. Si no, el estado entero va y
+ * viene con la IA como `session` (`mr1.`), y el servidor sigue sin estado. Los dos tokens se aceptan siempre.
+ *
+ * El token `mr1.` no va firmado: todo lo que apunta se vuelve a comprobar contra el almacén de la cuenta, y
+ * alterarlo solo puede afectar a las ideas propias, igual que llamar a `record_review` a mano.
  */
 const MAX_SESSION_IDEAS = 200;
 
@@ -51,50 +54,80 @@ const WireState = z.object({
 
 const PREFIX = "mr1.";
 
-export function encodeSession(state: ReviewSessionState): string {
+/** Estado en la forma compacta del token y de la fila guardada: la cola apunta por posición a `c`. */
+export function sessionToWire(state: ReviewSessionState): Record<string, unknown> {
   const index = new Map(state.c.map(([ideaId], i) => [ideaId, i]));
   const at = (id: string) => {
     const i = index.get(id);
     if (i === undefined) throw new Error(`Idea ${id} has no card in the session`);
     return i;
   };
-  const wire = {
-    ...state,
+  return {
+    v: state.v,
+    s: state.s,
+    p: state.p,
     q: {
       pending: state.q.pending.map(at),
       failures: state.q.failures.map(([id, n]) => [at(id), n]),
       answered: state.q.answered,
     },
+    c: state.c,
     ...(state.b ? { b: state.b } : {}),
+    r: state.r,
+    k: state.k,
   };
-  if (!state.b) delete (wire as { b?: unknown }).b;
-  return PREFIX + Buffer.from(JSON.stringify(wire), "utf8").toString("base64url");
+}
+
+/** Lee la forma compacta; `undefined` si no es válida (manipulada o de otra versión). */
+export function sessionFromWire(raw: unknown): ReviewSessionState | undefined {
+  const parsed = WireState.safeParse(raw);
+  if (!parsed.success) return undefined;
+  const { c } = parsed.data;
+  // Cada idea pendiente tiene su tarjeta: si no, la sesión no sabría qué preguntar.
+  const idOf = (i: number) => c[i]?.[0];
+  const pending = parsed.data.q.pending.map(idOf);
+  const failures = parsed.data.q.failures.map(([i, n]) => [idOf(i), n] as const);
+  if (pending.some((id) => id === undefined) || failures.some(([id]) => id === undefined)) return undefined;
+  if (new Set(c.map(([id]) => id)).size !== c.length) return undefined;
+  return {
+    ...parsed.data,
+    q: {
+      pending: pending as string[],
+      failures: failures as [string, number][],
+      answered: parsed.data.q.answered,
+    },
+  };
+}
+
+export function encodeSession(state: ReviewSessionState): string {
+  return PREFIX + Buffer.from(JSON.stringify(sessionToWire(state)), "utf8").toString("base64url");
 }
 
 export function decodeSession(token: string): ReviewSessionState | undefined {
   if (!token.startsWith(PREFIX)) return undefined;
   try {
-    const raw = JSON.parse(Buffer.from(token.slice(PREFIX.length), "base64url").toString("utf8")) as unknown;
-    const parsed = WireState.safeParse(raw);
-    if (!parsed.success) return undefined;
-    const { c } = parsed.data;
-    // Cada idea pendiente tiene su tarjeta: si no, la sesión no sabría qué preguntar.
-    const idOf = (i: number) => c[i]?.[0];
-    const pending = parsed.data.q.pending.map(idOf);
-    const failures = parsed.data.q.failures.map(([i, n]) => [idOf(i), n] as const);
-    if (pending.some((id) => id === undefined) || failures.some(([id]) => id === undefined)) return undefined;
-    if (new Set(c.map(([id]) => id)).size !== c.length) return undefined;
-    return {
-      ...parsed.data,
-      q: {
-        pending: pending as string[],
-        failures: failures as [string, number][],
-        answered: parsed.data.q.answered,
-      },
-    };
+    return sessionFromWire(JSON.parse(Buffer.from(token.slice(PREFIX.length), "base64url").toString("utf8")) as unknown);
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Token corto de una sesión guardada en el almacén: `ms1.<id>.<paso>`. Solo la nombra; el estado se lee del
+ * almacén de la cuenta que llama, así que el token de otra cuenta no encuentra nada. El paso es la versión que
+ * vio quien lo tiene: si la sesión ya avanzó (en otra conversación u otro asistente), se nota y no se califica
+ * dos veces ni se salta un paso.
+ */
+const REF_PREFIX = "ms1.";
+const REF = /^ms1\.([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.(0|[1-9]\d{0,8})$/;
+
+export function encodeSessionRef(id: string, step: number): string {
+  return `${REF_PREFIX}${id}.${step}`;
+}
+
+export function decodeSessionRef(token: string): { id: string; step: number } | undefined {
+  const match = REF.exec(token);
+  return match ? { id: match[1]!, step: Number(match[2]) } : undefined;
 }
 
 export function newSessionId(): string {

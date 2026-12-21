@@ -36,9 +36,24 @@ export {
   type StoreClockOptions,
   type StoreData,
   type StoredIdea,
+  type StoredReviewSession,
   type StoreReviewFailure,
   type StoreReviewInput,
+  MAX_REVIEW_SESSIONS,
+  REVIEW_SESSION_TTL_MS,
 } from "./store.js";
+export {
+  AI_CATALOG_MEDIA_TYPE,
+  aiCatalog,
+  discoveryResponse,
+  SERVER_CARD_MEDIA_TYPE,
+  SERVER_CARD_NAME,
+  SERVER_CARD_SCHEMA,
+  SERVER_PROTOCOL_VERSIONS,
+  serverCard,
+  type ServerCardRemote,
+} from "./server-card.js";
+export { outputSchemaFor, RESULT_CACHE_HINTS, STRUCTURED_TOOLS } from "./structured-output.js";
 export {
   ALLOWED_IMAGE_MIMES,
   checkImageDimensions,

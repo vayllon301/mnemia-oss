@@ -51,7 +51,7 @@ describe("anotaciones de herramientas MCP", () => {
 
   it("expone anotaciones completas y coherentes en cada herramienta", async () => {
     const tools = await listToolsFor();
-    expect(tools).toHaveLength(22);
+    expect(tools).toHaveLength(23);
     expect(byNameOf(tools).get("reveal_answer")).toMatchObject({ readOnlyHint: true, destructiveHint: false, idempotentHint: true });
     expect(byNameOf(tools).get("submit_grade")).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: true });
     const byName = new Map(tools.map((t) => [t.name, t.annotations]));
@@ -66,7 +66,7 @@ describe("anotaciones de herramientas MCP", () => {
       expect(tool.annotations?.openWorldHint).toBe(false);
     }
 
-    for (const readOnly of ["list_notebooks", "list_ideas", "get_ideas", "get_learning_context", "list_inbox", "get_settings", "get_review_session", "get_stats"]) {
+    for (const readOnly of ["list_notebooks", "list_ideas", "get_ideas", "get_learning_context", "list_inbox", "get_settings", "get_review_session", "get_stats", "resume_review"]) {
       expect(byName.get(readOnly), readOnly).toMatchObject({
         readOnlyHint: true,
         destructiveHint: false,
@@ -124,7 +124,7 @@ describe("anotaciones de herramientas MCP", () => {
         },
       },
     });
-    expect(tools).toHaveLength(25);
+    expect(tools).toHaveLength(26);
     const byName = new Map(tools.map((t) => [t.name, t.annotations]));
     expect(byName.get("save_diagram")).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
     expect(byName.get("create_image_upload_link")).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });

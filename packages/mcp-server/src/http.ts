@@ -3,6 +3,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { isIPv4 } from "node:net";
 import { createMcpHandler } from "@modelcontextprotocol/server";
 import { createMnemiaServer, type MnemiaServerOptions } from "./server.js";
+import { discoveryResponse, SERVER_CARD_MEDIA_TYPE, serverCard } from "./server-card.js";
 import type { Store } from "./store.js";
 
 const jsonRpcError = (status: number, message: string, headers: Record<string, string> = {}) =>
@@ -119,7 +120,10 @@ export async function handleMcpRequest(
       // Defer malformed JSON handling to the SDK so error codes and formatting stay identical.
     }
   }
-  return mcpRequestCtx.run({ store, options }, async () => {
+  // Las peticiones 2025 sin sesión solo dicen su versión en esta cabecera (2026-07-28 la lleva en el mensaje).
+  const protocolVersion = request.headers.get("mcp-protocol-version")?.trim();
+  const requestOptions = protocolVersion ? { ...options, protocolVersion } : options;
+  return mcpRequestCtx.run({ store, options: requestOptions }, async () => {
     if (!hasParsedBody) {
       const checked = new Request(request.url, { method: "POST", headers: request.headers, body: text });
       return sharedHandler.fetch(checked);
@@ -170,9 +174,15 @@ export function createMcpFetchHandler(options: McpHttpOptions): (request: Reques
   const { store, token, allowedHosts, allowedOrigins = [], ...serverOptions } = options;
   return async (request) => {
     const url = new URL(request.url);
-    if (url.pathname !== path) return jsonRpcError(404, "Not found");
+    const isCard = url.pathname === `${path}/server-card`;
+    if (url.pathname !== path && !isCard) return jsonRpcError(404, "Not found");
     if (allowedHosts && !allowedHosts.includes((request.headers.get("host") ?? "").toLowerCase())) {
       return jsonRpcError(403, "Host not allowed");
+    }
+    // La tarjeta del servidor es pública y sin datos de nadie: cualquier origen la puede leer, sin token.
+    if (isCard) {
+      const card = serverCard([{ url: `${url.origin}${path}`, ...(token !== undefined ? { bearerToken: true } : {}) }]);
+      return discoveryResponse(request, card, SERVER_CARD_MEDIA_TYPE);
     }
     const origin = request.headers.get("origin");
     if (origin && !allowedOrigins.includes(origin)) return jsonRpcError(403, "Origin not allowed");

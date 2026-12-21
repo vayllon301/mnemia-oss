@@ -357,6 +357,7 @@ describe("servidor MCP", () => {
       "list_notebooks",
       "record_review",
       "restore_ideas",
+      "resume_review",
       "reveal_answer",
       "start_review",
       "submit_grade",
