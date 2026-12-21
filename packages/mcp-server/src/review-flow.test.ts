@@ -3,7 +3,14 @@ import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/cli
 import { createMcpHandler } from "@modelcontextprotocol/server";
 import { createMnemiaServer } from "./server.js";
 import { memoryStore, type Store } from "./store.js";
-import { attemptReviewId, decodeSession, encodeSession } from "./review-session.js";
+import {
+  attemptReviewId,
+  decodeSession,
+  decodeSessionRef,
+  encodeSession,
+  sessionFromWire,
+  type ReviewSessionState,
+} from "./review-session.js";
 
 let clock = new Date("2026-12-07T09:00:00.000Z");
 
@@ -49,9 +56,23 @@ const cloroplasto = {
   cards: [{ prompt: "¿Qué orgánulo hace la fotosíntesis?", answer: "El cloroplasto" }],
 };
 
-async function seeded(form?: Parameters<typeof connect>[1]) {
+/** Estado de la sesión de un token, vaya entero en él (`mr1.`) o guardado en el almacén (`ms1.`). */
+async function stateOf(store: Store, token: string): Promise<ReviewSessionState> {
+  const inline = decodeSession(token);
+  if (inline) return inline;
+  const ref = decodeSessionRef(token)!;
+  return sessionFromWire((await store.getReviewSession!(ref.id))!.state)!;
+}
+
+/** Un almacén que no guarda sesiones: el estado entero va en el token, como antes. */
+function withoutSessions(store: Store): Store {
+  const { saveReviewSession: _save, getReviewSession: _get, latestOpenReviewSession: _latest, ...rest } = store;
+  return rest;
+}
+
+async function seeded(form?: Parameters<typeof connect>[1], opts: { inline?: boolean } = {}) {
   clock = new Date("2026-12-07T09:00:00.000Z");
-  const store = memoryStore();
+  const store = opts.inline ? withoutSessions(memoryStore()) : memoryStore();
   await store.updateSettings({ timeZone: "Europe/Madrid" });
   const setup = await connect(store);
   const notebook = (await setup.tool("create_notebook", { title: "Biología", language: "es" })).data;
@@ -73,8 +94,10 @@ describe("repaso con la respuesta oculta", () => {
     }
     expect(started.data.question.prompt).toMatch(/\?$/);
     expect(started.data.progress).toEqual({ answered: 0, remaining: 2 });
-    // El token solo lleva ids.
-    expect(Buffer.from(started.data.session.slice(4), "base64url").toString()).not.toMatch(/ATP|cloroplasto|mitocondria/i);
+    // El token solo nombra la sesión, y lo guardado solo lleva ids.
+    expect(started.data.session).toMatch(/^ms1\.[0-9a-f-]{36}\.0$/);
+    const saved = await store.getReviewSession!(decodeSessionRef(started.data.session)!.id);
+    expect(JSON.stringify(saved)).not.toMatch(/ATP|cloroplasto|mitocondria|\?/i);
 
     // No se puede calificar sin haber enseñado la respuesta.
     const early = await tool("submit_grade", { session: started.data.session, grade: "good" });
@@ -95,7 +118,7 @@ describe("repaso con la respuesta oculta", () => {
     expect(graded.data).toMatchObject({ recorded: true, sessionFinished: false, progress: { answered: 1, remaining: 1 } });
     expect(graded.data.question.prompt).not.toBe(started.data.question.prompt);
     expect(graded.raw).not.toMatch(/ATP|El cloroplasto"/);
-    expect(graded.data.reviewId).toBe(attemptReviewId(decodeSession(started.data.session)!.s, 0));
+    expect(graded.data.reviewId).toBe(attemptReviewId((await stateOf(store, started.data.session)).s, 0));
 
     // Un reintento del mismo paso (p. ej. tras un corte de red) no guarda otro repaso.
     const retry = await tool("submit_grade", { session: revealed.data.session, grade: "good" });
@@ -135,9 +158,9 @@ describe("repaso con la respuesta oculta", () => {
   });
 
   it("salta una idea archivada a mitad de sesión sin revelar su respuesta", async () => {
-    const { tool, ids } = await seeded();
+    const { tool, ids, store } = await seeded();
     const step = (await tool("start_review")).data;
-    const firstId = decodeSession(step.session)!.q.pending[0]!;
+    const firstId = (await stateOf(store, step.session)).q.pending[0]!;
     await tool("archive_ideas", { ideaIds: [firstId] });
     const revealed = await tool("reveal_answer", { session: step.session });
     expect(revealed.data).toMatchObject({ skipped: true, removedFromQueue: [{ ideaId: firstId }] });
@@ -147,7 +170,7 @@ describe("repaso con la respuesta oculta", () => {
   });
 
   it("rechaza una sesión manipulada o de otra versión", async () => {
-    const { tool } = await seeded();
+    const { tool } = await seeded(undefined, { inline: true });
     expect((await tool("reveal_answer", { session: "mr1.e30" })).isError).toBe(true);
     expect((await tool("reveal_answer", { session: "x" })).isError).toBe(true);
     const step = (await tool("start_review")).data;
@@ -163,9 +186,9 @@ describe("repaso con la respuesta oculta", () => {
   });
 
   it("si se quita la tarjeta antes de revelar, cambia de pregunta sin enseñar la respuesta", async () => {
-    const { tool } = await seeded();
+    const { tool, store } = await seeded();
     const step = (await tool("start_review")).data;
-    const state = decodeSession(step.session)!;
+    const state = await stateOf(store, step.session);
     const ideaId = state.q.pending[0]!;
     const [idea] = (await tool("get_ideas", { ideaIds: [ideaId] })).data.ideas;
     await tool("add_cards", { ideaId, cards: [{ form: "apply", prompt: "Caso: ¿qué orgánulo falla si no hay ATP?", answer: "La mitocondria" }] });
@@ -182,7 +205,7 @@ describe("repaso con la respuesta oculta", () => {
   it("si se quita la tarjeta después de revelar, guarda el repaso con la tarjeta y la forma preguntadas", async () => {
     const { tool, store } = await seeded();
     const step = (await tool("start_review")).data;
-    const state = decodeSession(step.session)!;
+    const state = await stateOf(store, step.session);
     const [ideaId, askedCard] = state.c[0]!;
     await tool("add_cards", { ideaId, cards: [{ form: "apply", prompt: "Caso nuevo", answer: "Respuesta" }] });
     const revealed = (await tool("reveal_answer", { session: step.session })).data;
@@ -201,7 +224,7 @@ describe("repaso con la respuesta oculta", () => {
   it("si la idea se archiva después de revelar, no guarda nada y sigue con la siguiente", async () => {
     const { tool, store } = await seeded(() => ({ action: "accept", content: { grade: "good" } }));
     const step = (await tool("start_review")).data;
-    const firstId = decodeSession(step.session)!.q.pending[0]!;
+    const firstId = (await stateOf(store, step.session)).q.pending[0]!;
     const revealed = (await tool("reveal_answer", { session: step.session })).data;
     await tool("archive_ideas", { ideaIds: [firstId] });
     // Sin calificación del modelo: en un cliente con formularios no hace falta.

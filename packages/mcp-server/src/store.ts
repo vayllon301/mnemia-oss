@@ -110,6 +110,28 @@ export interface SetIdeaStatusResult {
   stale: string[];
 }
 
+/**
+ * Sesión de repaso con la respuesta oculta guardada en el almacén, para poder seguirla desde otra conversación
+ * u otro asistente. Solo lleva ids, la cola, el ritmo, si la respuesta ya se enseñó y el contador de pasos: ni
+ * texto de la conversación ni respuestas.
+ */
+export interface StoredReviewSession {
+  id: string;
+  /** Pasos de calificación ya dados (`k` del estado): la versión optimista de la sesión. */
+  step: number;
+  /** Estado compacto de `review-session.ts`; el almacén lo guarda tal cual, sin interpretarlo. */
+  state: Record<string, unknown>;
+  /** Ya no queda nada que preguntar. */
+  finished: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** Una sesión sin cambios en este tiempo se da por abandonada: no se retoma y se borra. */
+export const REVIEW_SESSION_TTL_MS = 24 * 3_600_000;
+/** Sesiones que se conservan por cuenta como mucho (las más recientes). */
+export const MAX_REVIEW_SESSIONS = 20;
+
 export interface StoreClockOptions {
   /** Reloj inyectable para pruebas. */
   now?: () => Date;
@@ -207,6 +229,16 @@ export interface Store {
   listReviewsForIdeas?(ids: string[]): Promise<Review[]>;
   getSettings(): Promise<Settings>;
   updateSettings(patch: Partial<Settings>, options?: { at?: Date }): Promise<Settings>;
+  /**
+   * Guarda una sesión de repaso si su paso guardado es `expectedStep` (`null`: si aún no existe). Devuelve
+   * `false` sin guardar nada si otra petición la cambió antes. Al guardar, borra las sesiones de la cuenta sin
+   * cambios en `REVIEW_SESSION_TTL_MS` y deja como mucho `MAX_REVIEW_SESSIONS`. Opcional: sin estos tres
+   * métodos, el estado de la sesión va entero en el token.
+   */
+  saveReviewSession?(session: StoredReviewSession, expectedStep: number | null): Promise<boolean>;
+  getReviewSession?(id: string): Promise<StoredReviewSession | undefined>;
+  /** La sesión sin terminar con el cambio más reciente desde `updatedSinceIso`, si la hay. */
+  latestOpenReviewSession?(updatedSinceIso: string): Promise<StoredReviewSession | undefined>;
 }
 
 /** Versión del archivo de datos autoalojado. Súbela cuando cambie su forma. */
@@ -231,6 +263,11 @@ export interface StoreData {
   deletedIdeas: Record<string, string>;
   reviews: Review[];
   settings: Settings;
+  /**
+   * Sesiones de repaso por id. Opcional para no cambiar de versión: un lector anterior conserva la clave al
+   * guardar y uno nuevo lee los archivos que no la tienen.
+   */
+  reviewSessions?: Record<string, StoredReviewSession>;
 }
 
 export const defaultSettings = (): Settings => ({ timeZone: null, sessionSize: DEFAULT_SESSION_SIZE, personalizedExplanations: true });
@@ -946,6 +983,35 @@ function documentStore(
           }
         }
         return [{ ...next }, true];
+      }),
+    saveReviewSession: (session, expectedStep) =>
+      runWrite((d) => {
+        const sessions = d.reviewSessions ?? {};
+        const current = getOwn(sessions, session.id);
+        if (expectedStep === null ? current !== undefined : current?.step !== expectedStep) return [false, false];
+        setOwn(sessions, session.id, structuredClone(session));
+        const cutoff = Date.parse(session.updatedAt) - REVIEW_SESSION_TTL_MS;
+        const kept = Object.values(sessions)
+          .filter((s) => s.id === session.id || Date.parse(s.updatedAt) >= cutoff)
+          .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0))
+          .slice(0, MAX_REVIEW_SESSIONS);
+        d.reviewSessions = {};
+        for (const s of kept) setOwn(d.reviewSessions, s.id, s);
+        return [true, true];
+      }),
+    getReviewSession: (id) =>
+      read((d) => {
+        const found = d.reviewSessions ? getOwn(d.reviewSessions, id) : undefined;
+        return found ? structuredClone(found) : undefined;
+      }),
+    latestOpenReviewSession: (updatedSinceIso) =>
+      read((d) => {
+        let latest: StoredReviewSession | undefined;
+        for (const s of Object.values(d.reviewSessions ?? {})) {
+          if (s.finished || s.updatedAt < updatedSinceIso) continue;
+          if (!latest || s.updatedAt > latest.updatedAt) latest = s;
+        }
+        return latest ? structuredClone(latest) : undefined;
       }),
   };
 }

@@ -29,7 +29,12 @@ With Claude Desktop, add this to `claude_desktop_config.json`:
 ```
 
 By default it speaks MCP over stdio. With `--http` it serves Streamable HTTP at
-`http://127.0.0.1:3333/mcp` (change it with `--host` and `--port`).
+`http://127.0.0.1:3333/mcp` (change it with `--host` and `--port`). Over HTTP it
+also serves its [MCP Server Card](https://modelcontextprotocol.io/seps/2127-mcp-server-cards)
+at `/mcp/server-card`, a public JSON document (CORS open, `ETag`, one hour of cache)
+that describes the endpoint so clients can discover it without connecting. With
+`MNEMIA_TOKEN`, the card says the endpoint needs an `Authorization` header, never
+the token itself.
 
 | Variable | What it does |
 | --- | --- |
@@ -51,7 +56,7 @@ French and German, and stays quiet in others.
 | Notebooks | `create_notebook`, `list_notebooks` |
 | Proposals | `add_ideas`, `list_inbox`, `accept_ideas`, `archive_ideas`, `restore_ideas` |
 | Ideas | `list_ideas`, `get_ideas`, `update_idea`, `add_cards`, `link_ideas`, `unlink_ideas` |
-| Reviews | `start_review`, `reveal_answer`, `submit_grade`; classic `get_review_session`, `record_review`; `get_stats` |
+| Reviews | `start_review`, `reveal_answer`, `submit_grade`, `resume_review`; classic `get_review_session`, `record_review`; `get_stats` |
 | Study advice and exercises | `get_learning_context` |
 | Settings | `get_settings`, `update_settings` |
 | Media *(when a host attaches `media`)* | `save_diagram`, `create_image_upload_link`, `upload_image` (`io.modelcontextprotocol/files`) |
@@ -63,6 +68,34 @@ records your grade and returns the next question. The server derives each review
 id from the session, so a retried `submit_grade` never records a review twice.
 The classic `get_review_session` returns every card with its answer up front and
 stays for clients that already use it.
+
+**Continue a review anywhere.** With the included stores, a session lives in the
+data file and `session` is a short token (`ms1.<id>.<step>`). `resume_review`
+returns the pending question of the latest unfinished session, so a review
+started in one assistant or conversation can go on in another with the same data.
+The server stores only idea and card ids, the queue, the pace, whether the answer
+was shown and a step counter: never chat text or answers. A session expires after
+a day without activity, and the 20 most recent are kept. On resume, ideas archived
+since then, or reviewed elsewhere after the session started, leave the queue
+(`removedFromQueue`). Two assistants answering the same step record one review:
+the second gets the same `reviewId` with `duplicate: true` if it sent the same
+grade, or an error with the current `session` if it sent another. A `Store`
+without the optional session methods keeps the self-contained `mr1.` tokens, and
+`resume_review` is not offered. Old `mr1.` tokens are still accepted.
+
+**Structured results.** On protocol `2025-06-18` and later, the read and review
+tools (`list_notebooks`, `list_ideas`, `get_ideas`, `list_inbox`, `get_stats`,
+`start_review`, `reveal_answer`, `submit_grade`, `resume_review`) declare an
+`outputSchema` and return the same JSON in `structuredContent` and in the text
+content. Arrays are wrapped in an object (`{ notebooks }`, `{ ideas }`). Older
+clients, and HTTP requests without the `MCP-Protocol-Version` header, get the text
+only. On protocol `2026-07-28`, `tools/list`, `prompts/list` and
+`server/discover` carry a one-hour cache hint scoped to the caller (`private`):
+the tool list can depend on the account. Tool results carry no cache hint.
+
+**Not implemented: events and tasks.** The SDK this server uses has no runtime
+for the `io.modelcontextprotocol/events` extension (`events/poll`, `events/stream`
+and webhooks) or for tasks, and the HTTP mode keeps no session to push them on.
 
 **You decide, in a form when the app has them.** In clients that support MCP
 forms (elicitation on protocol `2026-07-28`), `submit_grade` and `record_review`
@@ -151,7 +184,10 @@ const fetch = createMcpFetchHandler({ store, token: "a-long-random-token" });
 
 Each method's contract is documented in
 [`store.ts`](https://github.com/vayllon301/mnemia-oss/blob/main/packages/mcp-server/src/store.ts).
-`addIdeas`, `updateIdeas` and `review` must be atomic.
+`addIdeas`, `updateIdeas` and `review` must be atomic. To let reviews continue
+across conversations, also implement `saveReviewSession` (an atomic
+compare-and-set on the session `step`), `getReviewSession` and
+`latestOpenReviewSession`.
 
 ## How reviews are accepted
 
