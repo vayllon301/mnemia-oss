@@ -29,7 +29,7 @@ export const DEEP_SESSION_DEFAULT_LIMIT = 50;
 export const MAX_SESSION_LIMIT = 100;
 
 /** Presupuestos de tiempo explícitos (en minutos) admitidos por sesión de repaso. */
-export const SESSION_MINUTE_BUDGETS = [2, 5, 10] as const;
+export const SESSION_MINUTE_BUDGETS = [2, 5, 10, 20] as const;
 export type SessionMinutes = (typeof SESSION_MINUTE_BUDGETS)[number];
 
 /** Rango válido de duración de un repaso para estimar tiempos por ritmo: 1 s a 300 s. */
@@ -60,9 +60,9 @@ const MAX_RETRY_OVERHEAD = 0.5;
 
 export type DurationReviewSample = Pick<Review, "pace" | "grade" | "durationMs" | "reviewedAt">;
 
-/** Comprueba si `minutes` es uno de los presupuestos explícitos admitidos (`2`, `5` o `10`). */
+/** Comprueba si `minutes` es uno de los presupuestos explícitos admitidos (`2`, `5`, `10` o `20`). */
 export function isSessionMinutes(value: number): value is SessionMinutes {
-  return value === 2 || value === 5 || value === 10;
+  return (SESSION_MINUTE_BUDGETS as readonly number[]).includes(value);
 }
 
 /**
@@ -140,7 +140,7 @@ export function estimateSessionMinutes(
 }
 
 /**
- * Cuántas ideas caben en un presupuesto explícito de `minutes` (2, 5 o 10) para `pace`.
+ * Cuántas ideas caben en un presupuesto explícito de `minutes` (2, 5, 10 o 20) para `pace`.
  * Siempre devuelve al menos 1 (para evitar sesiones vacías cuando hay ideas listas) y como mucho `MAX_SESSION_LIMIT` (100).
  */
 export function sessionBudgetLimit(
@@ -657,7 +657,7 @@ export interface PlanSessionOptions extends SessionOptions {
    */
   lastReviewedAt?: Date | string | null;
   /**
-   * Presupuesto explícito de tiempo en minutos (`2`, `5` o `10`). Ignora `sessionSize`,
+   * Presupuesto explícito de tiempo en minutos (`2`, `5`, `10` o `20`). Ignora `sessionSize`,
    * acotado por `MAX_SESSION_LIMIT` (100). Incompatible con `allDue`, `limit` y `ahead`.
    */
   minutes?: SessionMinutes;
@@ -708,7 +708,7 @@ function limitFor(pace: Pace, sessionSize: number, limit: number | undefined): n
  * - Con `ahead`, el sitio libre se completa con ideas que aún no tocan (ver
  *   `buildSession`) y no hay tarjeta puente: reservarla dejaría una idea
  *   vencida, quizá la única, como opcional detrás de lo adelantado.
- * - Con `minutes` (`2`, `5` o `10`) o `allDue: true`, se ignora `sessionSize`
+ * - Con `minutes` (`2`, `5`, `10` o `20`) o `allDue: true`, se ignora `sessionSize`
  *   (siempre acotado por `MAX_SESSION_LIMIT`), se añaden `totalDue`, `hasMoreDue`
  *   y `estimatedMinutes` y se rechazan conflictos con `limit`, `ahead` o entre sí.
  */
@@ -732,7 +732,7 @@ export function planSession(
   }: PlanSessionOptions = {},
 ): PlannedSession {
   if (minutes !== undefined && !isSessionMinutes(minutes)) {
-    throw new RangeError("minutes must be 2, 5, or 10");
+    throw new RangeError("minutes must be 2, 5, 10, or 20");
   }
   if (minutes !== undefined && allDue) {
     throw new RangeError("minutes and allDue cannot be combined");

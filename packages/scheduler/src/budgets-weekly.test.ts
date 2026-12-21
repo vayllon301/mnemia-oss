@@ -49,6 +49,7 @@ describe("timed session budgets & allDue", () => {
     expect(sessionBudgetLimit(2, "light", [], now)).toBe(6);
     expect(sessionBudgetLimit(5, "light", [], now)).toBe(15);
     expect(sessionBudgetLimit(10, "light", [], now)).toBe(30);
+    expect(sessionBudgetLimit(20, "light", [], now)).toBe(60);
     expect(sessionBudgetLimit(5, "deep", [], now)).toBe(5);
 
     // Invalid durations (<1s or >300s) and other-pace reviews are ignored.
