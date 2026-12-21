@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { isIPv4 } from "node:net";
-import { createMcpHandler } from "@modelcontextprotocol/server";
+import { createMcpHandler, type AuthInfo } from "@modelcontextprotocol/server";
 import { createMnemiaServer, type MnemiaServerOptions } from "./server.js";
 import { discoveryResponse, SERVER_CARD_MEDIA_TYPE, serverCard } from "./server-card.js";
 import type { Store } from "./store.js";
@@ -93,6 +93,14 @@ const newHandler = () =>
 
 const sharedHandler = newHandler();
 
+export interface McpRequestOptions extends MnemiaServerOptions {
+  /**
+   * Token ya verificado por quien llama. Con él, `toolScopeChallenge` puede contestar `403 insufficient_scope`
+   * antes de que la petición llegue al servidor.
+   */
+  authInfo?: AuthInfo;
+}
+
 /**
  * Atiende una petición MCP (Streamable HTTP) sin sesiones: cada POST crea un
  * servidor nuevo sobre `store` a través de un manejador HTTP compartido. Así
@@ -103,8 +111,10 @@ const sharedHandler = newHandler();
 export async function handleMcpRequest(
   request: Request,
   store: Store,
-  options: MnemiaServerOptions = {},
+  requestOptions: McpRequestOptions = {},
 ): Promise<Response> {
+  const { authInfo, ...options } = requestOptions;
+  const auth = authInfo ? { authInfo } : {};
   // Sin sesiones no hay flujo de avisos que abrir con GET ni sesión que cerrar con DELETE.
   if (request.method !== "POST") return jsonRpcError(405, "Method not allowed", { allow: "POST" });
   const text = await readText(request, MAX_MCP_BODY_BYTES);
@@ -122,20 +132,20 @@ export async function handleMcpRequest(
   }
   // Las peticiones 2025 sin sesión solo dicen su versión en esta cabecera (2026-07-28 la lleva en el mensaje).
   const protocolVersion = request.headers.get("mcp-protocol-version")?.trim();
-  const requestOptions = protocolVersion ? { ...options, protocolVersion } : options;
-  return mcpRequestCtx.run({ store, options: requestOptions }, async () => {
+  const serverOptions = protocolVersion ? { ...options, protocolVersion } : options;
+  return mcpRequestCtx.run({ store, options: serverOptions }, async () => {
     if (!hasParsedBody) {
       const checked = new Request(request.url, { method: "POST", headers: request.headers, body: text });
-      return sharedHandler.fetch(checked);
+      return sharedHandler.fetch(checked, auth);
     }
     // Nunca se envían avisos: un flujo de `subscriptions/listen` se cierra al abrirlo, con un manejador
     // propio, para que no ocupe conexiones del compartido.
     if ((parsedBody as { method?: unknown } | null)?.method !== "subscriptions/listen") {
-      return sharedHandler.fetch(request, { parsedBody });
+      return sharedHandler.fetch(request, { parsedBody, ...auth });
     }
     const handler = newHandler();
     try {
-      return await handler.fetch(request, { parsedBody });
+      return await handler.fetch(request, { parsedBody, ...auth });
     } finally {
       await handler.close();
     }

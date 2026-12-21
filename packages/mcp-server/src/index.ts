@@ -116,4 +116,6 @@ export {
   loopbackHosts,
   safeEqual,
   type McpHttpOptions,
+  type McpRequestOptions,
 } from "./http.js";
+export { guardToolScopes, type ToolScopeChallenge } from "./tool-scopes.js";

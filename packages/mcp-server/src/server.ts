@@ -71,6 +71,7 @@ import { isMemoryGoal, learningMemory } from "./learning-memory.js";
 import { attachPedagogy } from "./skills.js";
 import { createReviewSessions, isSessionFinished, reconcileForResume, sameSessionState, type SessionHandle } from "./review-store.js";
 import { RESULT_CACHE_HINTS, wantsStructuredOutput, withOutputSchema, withStructuredContent } from "./structured-output.js";
+import { guardToolScopes, type ToolScopeChallenge } from "./tool-scopes.js";
 import { duplicateProposalWarnings, repeatedPromptWarnings } from "./health.js";
 import { cardWarnings, FORMS_NEEDING_ANSWER, proposalWarnings } from "./proposal.js";
 import { matchesExpectedUpdatedAt, nextUpdatedAt, type Settings, type Store, type StoredIdea, type StoreReviewInput } from "./store.js";
@@ -165,6 +166,8 @@ export interface MnemiaServerOptions {
    * sesión no la llevan en el mensaje, y decide si reciben salida estructurada.
    */
   protocolVersion?: string;
+  /** Optional per-tool OAuth scope check (see `ToolScopeChallenge`). Without it every tool is available. */
+  toolScopeChallenge?: ToolScopeChallenge;
 }
 
 // Mismas reglas que el formato: lo que entra por aquí tiene que poder exportarse después.
@@ -988,6 +991,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
   const structuredFor = (ctx: ServerContext) =>
     wantsStructuredOutput(ctx, opts.protocolVersion ?? server.server.getNegotiatedProtocolVersion());
   const sessionsPersist = Boolean(store.saveReviewSession && store.getReviewSession && store.latestOpenReviewSession);
+  if (opts.toolScopeChallenge) guardToolScopes(server, opts.toolScopeChallenge);
 
   const hasMedia = mediaHost !== undefined;
   const hasUploadLink = Boolean(mediaHost?.createUploadLink);
