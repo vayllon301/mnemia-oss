@@ -1,6 +1,6 @@
 import type { FailureReason, Notebook, Review } from "@mnemia/format";
 import { interleaveByTopic } from "@mnemia/scheduler";
-import { analyzeNotebookHealth } from "./health.js";
+import { analyzeNotebookHealth, type CardTextCheck } from "./health.js";
 import { applyExercise, guides, pairExercise, type ActivityGoal } from "./pedagogy.js";
 import type { StoredIdea } from "./store.js";
 
@@ -39,6 +39,7 @@ export function learningContext(
   focusId?: string,
   notebooks: Notebook[] = [],
   timeZone?: string | null,
+  cardChecks?: ReadonlyMap<string, CardTextCheck>,
 ) {
   const active = ideas.filter((i) => i.status === "active");
   const activeById = new Map(active.map((i) => [i.idea.id, i]));
@@ -135,8 +136,8 @@ export function learningContext(
     };
   }
   if (goal === "health") {
-    const { candidates } = analyzeNotebookHealth(active, reviews, now, { timeZone });
-    const formatted = candidates.map((c) => {
+    const { flagged, candidates } = analyzeNotebookHealth(active, reviews, now, { timeZone, cardChecks, keep: offset + limit });
+    const formatted = page(candidates).map((c) => {
       const item = c.item as StoredIdea;
       return {
         ...summary(item),
@@ -146,7 +147,7 @@ export function learningContext(
         ...(c.relatedIds.length > 0 ? { relatedIds: c.relatedIds } : {}),
       };
     });
-    return { ...base, flagged: formatted.length, candidates: page(formatted) };
+    return { ...base, flagged, candidates: formatted };
   }
 
   // El cuaderno y el tema dan variedad a la muestra. Solo la IA del chat compara mecanismos

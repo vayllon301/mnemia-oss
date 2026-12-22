@@ -1,7 +1,7 @@
 import type { FailureReason, Form, Grade, Notebook, Review } from "@mnemia/format";
 import { createScheduler } from "@mnemia/scheduler";
 import { DISABLED_GUIDE, EVIDENCE_GUIDE, guides, MEMORY_GOALS, type MemoryGoal } from "./pedagogy.js";
-import type { Store, StoredIdea } from "./store.js";
+import { listOutlines, type Store, type StoredIdea } from "./store.js";
 import { matchedTermsOf, matchIdeas } from "./teaching.js";
 
 /**
@@ -217,7 +217,7 @@ export async function learningMemory(store: Store, now: Date, goal: MemoryGoal, 
 
   // La persona puede apagar el contexto automático: entonces no se lee ninguna idea ni ningún repaso.
   if ((await store.getSettings()).personalizedExplanations === false) return disabledResult(goal);
-  const [notebooks, ideas] = await Promise.all([store.listNotebooks(), store.listIdeas(args.notebookId)]);
+  const [notebooks, ideas] = await Promise.all([store.listNotebooks(), listOutlines(store, args.notebookId)]);
   if (args.notebookId && !notebooks.some((n: Notebook) => n.id === args.notebookId)) {
     return { ok: false, error: `Notebook ${args.notebookId} does not exist. Pass its id, not its title: use list_notebooks or create_notebook.` };
   }

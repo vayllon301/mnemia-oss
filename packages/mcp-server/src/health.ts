@@ -83,7 +83,18 @@ export interface NotebookSuggestion {
   recentMisses?: RecentMissSummary;
 }
 
+/** What the analysis takes from the text of the cards, computed idea by idea so the cards need not stay in memory. */
+export interface CardTextCheck {
+  spoiler: boolean;
+  wording: boolean;
+  promptKeys: readonly string[];
+}
+
 export interface AnalyzeHealthOptions {
+  /** `cardTextCheck` of each active idea, by id. Without it, `ideas` must carry their whole cards. */
+  cardChecks?: ReadonlyMap<string, CardTextCheck> | undefined;
+  /** Returns only this many candidates, the first ones; `flagged` still counts them all. */
+  keep?: number | undefined;
   timeZone?: string | null | undefined;
   /** Optional status/state for linked prerequisite ideas outside `ideas` (e.g. another notebook). */
   externalStates?: ReadonlyMap<string, Pick<HealthIdeaInput, "status" | "state">>;
@@ -133,7 +144,8 @@ function normalizeText(text: string): string {
 }
 
 function exactKey(text: string): string {
-  return text.trim().normalize("NFC").toLowerCase().replace(/\s+/g, " ");
+  // Not `replace`: V8 keeps its result as a chain of pieces, some 3 KB per key, and health checks hold one for every card.
+  return text.trim().normalize("NFC").toLowerCase().split(/\s+/).join(" ");
 }
 
 function contentTokens(text: string): string[] {
@@ -184,15 +196,21 @@ interface IdeaSearchIndex {
   byToken: Map<string, number[]>;
 }
 
-function buildIndexedIdea(item: HealthIdeaInput, index: number): IndexedIdea {
+const exactPromptKeys = (idea: Pick<Idea, "cards">): string[] => [
+  ...new Set(idea.cards.map((card) => exactKey(card.prompt)).filter((key) => key.length >= MIN_EXACT_PROMPT_LEN)),
+];
+
+export const cardTextCheck = (idea: Idea): CardTextCheck => ({
+  spoiler: hasPromptSpoiler(idea),
+  wording: hasIdeaWarnings(idea),
+  promptKeys: exactPromptKeys(idea),
+});
+
+function buildIndexedIdea(item: HealthIdeaInput, index: number, checks?: AnalyzeHealthOptions["cardChecks"]): IndexedIdea {
   const { idea, status } = item;
   const titleTokens = contentTokens(idea.title);
   const bodyTokens = contentTokens([idea.title, ...idea.rubric].join(" "));
-  const promptKeys = new Set<string>();
-  for (const card of idea.cards) {
-    const key = exactKey(card.prompt);
-    if (key.length >= MIN_EXACT_PROMPT_LEN) promptKeys.add(key);
-  }
+  const promptKeys = new Set(checks?.get(idea.id)?.promptKeys ?? exactPromptKeys(idea));
   const contrastIds = new Set<string>();
   for (const link of idea.links) {
     if (link.type === "contrast") contrastIds.add(link.ideaId);
@@ -213,9 +231,9 @@ function buildIndexedIdea(item: HealthIdeaInput, index: number): IndexedIdea {
   };
 }
 
-function buildSearchIndex(existing: readonly HealthIdeaInput[]): IdeaSearchIndex {
+function buildSearchIndex(existing: readonly HealthIdeaInput[], checks?: AnalyzeHealthOptions["cardChecks"]): IdeaSearchIndex {
   const capped = existing.length > MAX_INDEXED_IDEAS ? existing.slice(0, MAX_INDEXED_IDEAS) : existing;
-  const items = capped.map((item, idx) => buildIndexedIdea(item, idx));
+  const items = capped.map((item, idx) => buildIndexedIdea(item, idx, checks));
   const byExactTitle = new Map<string, number[]>();
   const byExactPrompt = new Map<string, number[]>();
   const rawByToken = new Map<string, number[]>();
@@ -352,17 +370,21 @@ function queryIndex(index: IdeaSearchIndex, query: CandidateQuery, maxMatches = 
     });
 }
 
+export interface DuplicateSearch {
+  add(existing: HealthIdeaInput): void;
+  results(): DuplicateCheckResult[];
+}
+
 /**
  * Finds conservative duplicate/overlap matches for candidate ideas against existing ideas
  * using a bounded inverted index (never quadratic). Abstains when signals are weak.
+ * Existing ideas arrive one by one and only one block of them stays in memory.
  */
-export function findDuplicateMatches(
+export function duplicateSearch(
   candidates: readonly DuplicateCandidateInput[],
-  existing: readonly HealthIdeaInput[],
   options: { excludeIdeaId?: string; maxMatchesPerIdea?: number } = {},
-): DuplicateCheckResult[] {
+): DuplicateSearch {
   const { excludeIdeaId, maxMatchesPerIdea = MAX_MATCHES_PER_ITEM } = options;
-  if (candidates.length === 0) return [];
   const queries = candidates.map((cand) => {
     const titleTokens = contentTokens(cand.title);
     const bodyTokens = contentTokens([cand.title, ...(cand.rubric ?? [])].join(" "));
@@ -374,16 +396,55 @@ export function findDuplicateMatches(
   });
   const results: DuplicateCheckResult[] = candidates.map((_, index) => ({ index, matches: [] }));
   // Keep the index bounded without silently missing recently added ideas in large notebooks.
-  for (let start = 0; start < existing.length; start += MAX_INDEXED_IDEAS) {
-    const index = buildSearchIndex(existing.slice(start, start + MAX_INDEXED_IDEAS));
+  let block: HealthIdeaInput[] = [];
+  const flush = () => {
+    if (block.length === 0) return;
+    const index = buildSearchIndex(block);
+    block = [];
     for (const result of results) {
       result.matches.push(...queryIndex(index, queries[result.index]!, maxMatchesPerIdea));
       result.matches.sort((a, b) => b.score - a.score);
       result.matches = result.matches.slice(0, maxMatchesPerIdea);
     }
-  }
-  return results;
+  };
+  return {
+    add(existing) {
+      if (candidates.length === 0) return;
+      block.push(existing);
+      if (block.length === MAX_INDEXED_IDEAS) flush();
+    },
+    results() {
+      flush();
+      return results;
+    },
+  };
 }
+
+/** `duplicateSearch` over ideas that are already loaded. */
+export function findDuplicateMatches(
+  candidates: readonly DuplicateCandidateInput[],
+  existing: Iterable<HealthIdeaInput>,
+  options: { excludeIdeaId?: string; maxMatchesPerIdea?: number } = {},
+): DuplicateCheckResult[] {
+  const search = duplicateSearch(candidates, options);
+  for (const item of existing) search.add(item);
+  return search.results();
+}
+
+type ProposedForDuplicates = ProposedIdea & Pick<DuplicateCandidateInput, "topics" | "links">;
+
+/** The search behind the `add_ideas` warnings; its results go to `duplicateResultWarnings`. */
+export const proposalDuplicateSearch = (proposed: readonly ProposedForDuplicates[]): DuplicateSearch =>
+  duplicateSearch(
+    proposed.map((idea) => ({
+      title: idea.title,
+      rubric: idea.rubric,
+      topics: idea.topics,
+      links: idea.links,
+      prompts: idea.cards.map((c) => c.prompt),
+    })),
+    { maxMatchesPerIdea: 2 },
+  );
 
 /**
  * Duplicate and overlap warnings for MCP `add_ideas`, including matching IDs and
@@ -391,33 +452,32 @@ export function findDuplicateMatches(
  * (preserving progress) instead of creating duplicates.
  */
 export function duplicateProposalWarnings(
-  proposed: readonly (ProposedIdea & Pick<DuplicateCandidateInput, "topics" | "links">)[],
-  existing: readonly HealthIdeaInput[],
+  proposed: readonly ProposedForDuplicates[],
+  existing: Iterable<HealthIdeaInput>,
+): string[] {
+  const search = proposalDuplicateSearch(proposed);
+  for (const item of existing) search.add(item);
+  return duplicateResultWarnings(proposed, search.results());
+}
+
+/** `duplicateProposalWarnings` for a search that is already done. */
+export function duplicateResultWarnings(
+  proposed: readonly ProposedForDuplicates[],
+  results: readonly DuplicateCheckResult[],
 ): string[] {
   if (proposed.length === 0) return [];
   const warnings: string[] = [];
 
-  const candidates: DuplicateCandidateInput[] = proposed.map((idea) => ({
-    title: idea.title,
-    rubric: idea.rubric,
-    topics: idea.topics,
-    links: idea.links,
-    prompts: idea.cards.map((c) => c.prompt),
-  }));
-
-  if (existing.length > 0) {
-    const results = findDuplicateMatches(candidates, existing, { maxMatchesPerIdea: 2 });
-    for (const { index, matches } of results) {
-      if (matches.length === 0) continue;
-      const idea = proposed[index]!;
-      const where = `Idea ${index + 1} ("${idea.title}")`;
-      const summary = matches.map((m) => `${m.ideaId} ("${m.title}" [${m.status}])`).join(", ");
-      warnings.push(
-        `${where}: closely overlaps existing idea ${summary}. ` +
-          "To enrich an existing idea while preserving its progress, inspect it with get_ideas and use add_cards or update_idea after approval (or link them as \"contrast\" if distinct). " +
-          "If this is intentionally a separate idea, resubmit with `warningsReviewed: true`.",
-      );
-    }
+  for (const { index, matches } of results) {
+    if (matches.length === 0) continue;
+    const idea = proposed[index]!;
+    const where = `Idea ${index + 1} ("${idea.title}")`;
+    const summary = matches.map((m) => `${m.ideaId} ("${m.title}" [${m.status}])`).join(", ");
+    warnings.push(
+      `${where}: closely overlaps existing idea ${summary}. ` +
+        "To enrich an existing idea while preserving its progress, inspect it with get_ideas and use add_cards or update_idea after approval (or link them as \"contrast\" if distinct). " +
+        "If this is intentionally a separate idea, resubmit with `warningsReviewed: true`.",
+    );
   }
 
   // Also catch obvious duplicates within the same proposed batch (small bounded batch <= 100).
@@ -530,7 +590,7 @@ export function analyzeNotebookHealth(
   reviews: readonly Review[],
   now: Date,
   options: AnalyzeHealthOptions = {},
-): { activeCount: number; candidates: HealthCandidate[] } {
+): { activeCount: number; flagged: number; candidates: HealthCandidate[] } {
   const active = ideas.filter((i) => i.status === "active");
   const activeById = new Map(active.map((i) => [i.idea.id, i]));
   const nowMs = now.getTime();
@@ -562,7 +622,7 @@ export function analyzeNotebookHealth(
   const recurring = options.timeZone && [...misses.values()].some(m => m.reasons.has("did_not_understand"))
     ? repeatedFirstMisses(activeById, reviews, now, options.timeZone)
     : undefined;
-  const index = buildSearchIndex(active);
+  const index = buildSearchIndex(active, options.cardChecks);
   const byTopic = new Map<string, string[]>();
   for (const entry of index.items) {
     for (const topic of entry.topicSet) {
@@ -576,10 +636,17 @@ export function analyzeNotebookHealth(
   }
 
   const candidates: HealthCandidate[] = [];
+  const keep = options.keep ?? Infinity;
+  let flagged = 0;
+  // The sort is stable, so dropping the tail early leaves the same first candidates.
+  const trim = () => {
+    candidates.sort((a, b) => b.priority - a.priority || b.signals.length - a.signals.length);
+    if (candidates.length > keep) candidates.length = keep;
+  };
   for (let idx = 0; idx < active.length; idx += 1) {
     const item = active[idx]!;
     const { idea } = item;
-    const indexed = idx < index.items.length ? index.items[idx]! : buildIndexedIdea(item, idx);
+    const indexed = idx < index.items.length ? index.items[idx]! : buildIndexedIdea(item, idx, options.cardChecks);
     const miss = misses.get(idea.id);
     const missCount = miss?.count ?? 0;
     const repeatedMiss = missCount >= 2;
@@ -616,8 +683,9 @@ export function analyzeNotebookHealth(
     const missingPrereq =
       prereqLinks.length === 0 && didNotUnderstandCount > 0 && recurring?.has(idea.id);
 
-    const spoiler = hasPromptSpoiler(idea);
-    const wording = hasIdeaWarnings(idea);
+    const check = options.cardChecks?.get(idea.id);
+    const spoiler = check ? check.spoiler : hasPromptSpoiler(idea);
+    const wording = check ? check.wording : hasIdeaWarnings(idea);
     const recallOnly = idea.cards.every((c) => c.form === "recall");
 
     const signals: HealthSignal[] = [];
@@ -668,6 +736,7 @@ export function analyzeNotebookHealth(
     let priority = 0;
     for (const s of signals) priority += SIGNAL_WEIGHT[s];
 
+    flagged += 1;
     candidates.push({
       item,
       signals,
@@ -677,10 +746,11 @@ export function analyzeNotebookHealth(
       ...(recentMisses ? { recentMisses } : {}),
       priority,
     });
+    if (candidates.length >= 2 * keep + 100) trim();
   }
 
-  candidates.sort((a, b) => b.priority - a.priority || b.signals.length - a.signals.length);
-  return { activeCount: active.length, candidates };
+  trim();
+  return { activeCount: active.length, flagged, candidates };
 }
 
 /** Formats read-only notebook suggestions for `GET /v1/notebooks/:id/suggestions`. */
@@ -691,8 +761,8 @@ export function notebookSuggestions(
   options: AnalyzeHealthOptions & { limit?: number } = {},
 ): { active: number; suggestions: NotebookSuggestion[] } {
   const { limit = 20, ...healthOpts } = options;
-  const { activeCount, candidates } = analyzeNotebookHealth(ideas, reviews, now, healthOpts);
-  const suggestions: NotebookSuggestion[] = candidates.slice(0, Math.max(0, limit)).map((c) => ({
+  const { activeCount, candidates } = analyzeNotebookHealth(ideas, reviews, now, { ...healthOpts, keep: Math.max(0, limit) });
+  const suggestions: NotebookSuggestion[] = candidates.map((c) => ({
     ideaId: c.item.idea.id,
     title: c.item.idea.title,
     phase: c.item.state.phase,

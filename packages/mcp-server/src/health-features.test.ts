@@ -6,9 +6,11 @@ import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/cli
 import { createMcpHandler } from "@modelcontextprotocol/server";
 import {
   analyzeNotebookHealth,
+  cardTextCheck,
   createMnemiaServer,
   findDuplicateMatches,
   hasPromptSpoiler,
+  ideaOutline,
   jsonFileStore,
   memoryStore,
   notebookSuggestions,
@@ -393,6 +395,44 @@ describe("MCP backend enhancements", () => {
     const healthOut = analyzeNotebookHealth(existingItems, [], new Date("2026-12-20T12:00:00.000Z"));
     expect(healthOut.activeCount).toBe(0);
     expect(notebookSuggestions(existingItems, [], new Date("2026-12-20T12:00:00.000Z")).suggestions).toEqual([]);
+
+    await client.close();
+    await handler.close();
+  });
+
+  it("finds the same health signals from outlines and card checks as from whole ideas", async () => {
+    const store = memoryStore();
+    const { client, handler, tool } = await connect(store);
+    const nb = (await tool("create_notebook", { title: "Cells", language: "en" })).data;
+    const samePrompt = "Why does a cell keep a proton gradient across its inner membrane?";
+    const { ids } = (
+      await tool("add_ideas", {
+        notebookId: nb.id,
+        warningsReviewed: true,
+        ideas: [
+          ["Gradients store energy for synthesis", samePrompt, "Protons flowing back drive the synthase."],
+          ["Membranes separate charge", samePrompt, "Because the separation holds potential energy."],
+          ["Short-term energy carriers", "What molecule (ATP) stores energy in cells?", "ATP"],
+        ].map(([title, prompt, answer]) => ({ title, rubric: ["Names the mechanism."], cards: [{ form: "recall", prompt, answer }] })),
+      })
+    ).data as { ids: string[] };
+    await tool("accept_ideas", { ideaIds: ids });
+
+    const now = new Date("2026-12-20T12:00:00.000Z");
+    const [first, ...rest] = await store.listIdeas(nb.id);
+    // The last ideas fall outside the search index and are analyzed on their own.
+    const filler = Array.from({ length: 2000 }, (_, i) => ({ ...first!, idea: { ...first!.idea, id: `filler-${i}`, title: `Filler ${i}`, cards: [] } }));
+    const whole = [first!, ...filler, ...rest];
+    const outlines = whole.map((i) => ({ ...i, idea: ideaOutline(i.idea) }));
+    const cardChecks = new Map(whole.map((i) => [i.idea.id, cardTextCheck(i.idea)]));
+    const expected = notebookSuggestions(whole, [], now, { limit: 5000 });
+    const signals = new Map(expected.suggestions.map((s) => [s.ideaId, s.signals]));
+    expect(signals.get(ids[1]!)).toContain("possible-overlap");
+    expect(signals.get(ids[2]!)).toContain("prompt-spoiler");
+    expect(notebookSuggestions(outlines, [], now, { limit: 5000, cardChecks })).toEqual(expected);
+    // Asking for fewer gives the first ones and still counts all of them.
+    expect(notebookSuggestions(outlines, [], now, { limit: 7, cardChecks }).suggestions).toEqual(expected.suggestions.slice(0, 7));
+    expect(analyzeNotebookHealth(outlines, [], now, { keep: 7, cardChecks }).flagged).toBe(expected.suggestions.length);
 
     await client.close();
     await handler.close();

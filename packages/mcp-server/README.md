@@ -181,6 +181,9 @@ The views load nothing from outside by default, so an image in a card shows its
 alternative text. To let them load your media, pass its origins (HTTPS only):
 
 ```ts
+import { createMnemiaServer, memoryStore } from "@mnemia/mcp-server";
+
+const store = memoryStore();
 createMnemiaServer(store, { apps: { mediaOrigins: ["https://media.example.com"] } });
 createMnemiaServer(store, { apps: false }); // no views
 ```

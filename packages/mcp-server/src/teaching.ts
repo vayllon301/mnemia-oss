@@ -1,6 +1,6 @@
 import type { FailureReason, Review } from "@mnemia/format";
 import { DISABLED_GUIDE, guides } from "./pedagogy.js";
-import type { Store, StoredIdea } from "./store.js";
+import { listOutlines, type Store, type StoredIdea } from "./store.js";
 
 // Match whole words/phrases. The agent supplies domain vocabulary (including
 // foundations in the learner's language), not the conversation or a user profile.
@@ -137,7 +137,7 @@ export async function teachingContext(
 ) {
   if ((await store.getSettings()).personalizedExplanations === false) return disabled;
   const maxItems = Math.max(0, Math.min(limit, MAX_TEACH_IDEAS));
-  const active = (await store.listIdeas(notebookId)).filter((i) => i.status === "active");
+  const active = (await listOutlines(store, notebookId)).filter((i) => i.status === "active");
   const byId = new Map(active.map((i) => [i.idea.id, i]));
 
   const { topicMatches, termMatches } =

@@ -45,6 +45,7 @@ import {
   streak,
   weeklySummary,
   type RemovedQueueIdea,
+  type PlannedSession,
   type ReviewQueue,
 } from "@mnemia/scheduler";
 import {
@@ -73,9 +74,9 @@ import { createReviewSessions, isSessionFinished, reconcileForResume, sameSessio
 import { RESULT_CACHE_HINTS, wantsStructuredOutput, withOutputSchema, withStructuredContent } from "./structured-output.js";
 import { guardToolScopes, type ToolScopeChallenge } from "./tool-scopes.js";
 import { setupApps, type MnemiaAppsOptions } from "./apps/index.js";
-import { duplicateProposalWarnings, repeatedPromptWarnings } from "./health.js";
+import { cardTextCheck, duplicateResultWarnings, proposalDuplicateSearch, repeatedPromptWarnings, type CardTextCheck } from "./health.js";
 import { cardWarnings, FORMS_NEEDING_ANSWER, proposalWarnings } from "./proposal.js";
-import { matchesExpectedUpdatedAt, nextUpdatedAt, type Settings, type Store, type StoredIdea, type StoreReviewInput } from "./store.js";
+import { canOutline, listOutlines, matchesExpectedUpdatedAt, nextUpdatedAt, type Settings, type Store, type StoredIdea, type StoreReviewInput } from "./store.js";
 
 export const SERVER_NAME = "mnemia";
 /** La misma versión que `package.json` (lo comprueba una prueba). */
@@ -258,6 +259,29 @@ function matchesIdeaQuery(idea: Idea, needle: string): boolean {
   return idea.cards.some(
     (c) => c.prompt.toLowerCase().includes(needle) || (c.answer !== undefined && c.answer.toLowerCase().includes(needle)),
   );
+}
+
+/**
+ * Una sesión planificada sobre `listOutlines`, con las ideas elegidas enteras. Si entre las dos lecturas alguien borra una
+ * idea o quita la tarjeta elegida, esa idea sale de la sesión.
+ */
+async function withFullIdeas(store: Store, planned: PlannedSession): Promise<PlannedSession> {
+  if (!canOutline(store)) return planned;
+  const chosen = planned.bridge ? [...planned.items, planned.bridge] : planned.items;
+  if (chosen.length === 0) return planned;
+  const found = await store.getIdeas!(chosen.map((p) => p.entry.idea.id));
+  const complete = chosen.map(({ entry, card }, i) => {
+    const idea = found[i]?.idea;
+    const full = idea?.cards.find((c) => c.id === card.id);
+    return idea && full ? { entry: { ...entry, idea }, card: full } : undefined;
+  });
+  const { bridge: _, ...rest } = planned;
+  const bridge = planned.bridge ? complete.at(-1) : undefined;
+  return {
+    ...rest,
+    items: complete.slice(0, planned.items.length).filter((p) => p !== undefined),
+    ...(bridge ? { bridge } : {}),
+  };
 }
 
 /** Por qué una sesión sale vacía: lo que espera su fecha y lo que sigue sin aceptar. */
@@ -1076,9 +1100,17 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       if (topic || terms) return fail("topic and terms are only available for teach.");
       const at = now();
       const sinceIso = new Date(at.getTime() - 30 * 86_400_000).toISOString();
+      const cardChecks = goal === "health" ? new Map<string, CardTextCheck>() : undefined;
       const [notebooks, ideas, reviews] = await Promise.all([
         store.listNotebooks(),
-        store.listIdeas(notebookId),
+        // `health` revisa también las preguntas y respuestas: apunta lo que encuentra en cada idea al leerla.
+        listOutlines(
+          store,
+          notebookId,
+          cardChecks && ((i) => {
+            if (i.status === "active") cardChecks.set(i.idea.id, cardTextCheck(i.idea));
+          }),
+        ),
         store.listReviewsSince ? store.listReviewsSince(sinceIso, at.toISOString()) : store.listReviews(),
       ]);
       if (notebookId && !notebooks.some((n) => n.id === notebookId)) return unknownNotebook(notebookId);
@@ -1089,7 +1121,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         if (goal !== "analogy" && focus.state.phase !== "review") return fail("This focus is still being learned. The analogy exercise accepts new ideas.");
       }
       const timeZone = goal === "health" ? (await store.getSettings()).timeZone : undefined;
-      return json(learningContext(ideas, reviews, at, goal, limit, offset, focusId, notebooks, timeZone));
+      return json(learningContext(ideas, reviews, at, goal, limit, offset, focusId, notebooks, timeZone, cardChecks));
     },
   );
 
@@ -1197,13 +1229,19 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     },
     async ({ notebookId, topic, status, query, limit, offset }) => {
       if (notebookId && !(await store.getNotebook(notebookId))) return unknownNotebook(notebookId);
-      const ideas = await store.listIdeas(notebookId);
       const needle = query?.toLowerCase();
+      // Solo la búsqueda por texto mira dentro de las tarjetas: apunta las que coinciden al leerlas.
+      const matches = new Set<string>();
+      const ideas = await listOutlines(
+        store,
+        notebookId,
+        needle ? ({ idea }) => void (matchesIdeaQuery(idea, needle) && matches.add(idea.id)) : undefined,
+      );
       const filtered = ideas.filter(
         (item) =>
           (!topic || item.idea.topics.includes(topic)) &&
           (!status || item.status === status) &&
-          (!needle || matchesIdeaQuery(item.idea, needle)),
+          (!needle || matches.has(item.idea.id)),
       );
       const start = offset ?? 0;
       const sliced = limit !== undefined ? filtered.slice(start, start + limit) : start > 0 ? filtered.slice(start) : filtered;
@@ -1294,8 +1332,11 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       }
       let warnings: string[] = [];
       if (!warningsReviewed) {
-        const existingIdeas = (await store.listIdeas(notebookId)).filter((i) => i.status !== "archived");
-        warnings = [...proposalWarnings(ideas, { svgTextByUrl }), ...duplicateProposalWarnings(ideas, existingIdeas)];
+        const search = proposalDuplicateSearch(ideas);
+        await listOutlines(store, notebookId, (i) => {
+          if (i.status !== "archived") search.add(i);
+        });
+        warnings = [...proposalWarnings(ideas, { svgTextByUrl }), ...duplicateResultWarnings(ideas, search.results())];
       }
       if (warnings.length > 0) return warningsFailure("add_ideas", warnings);
       const at = now();
@@ -1912,18 +1953,18 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         : Promise.resolve(undefined);
       if (pace === "light" && !hasExplicitBudget) {
         [ideas, settings, recalledIds, lastReview, recentReviews] = await Promise.all([
-          store.listIdeas(notebookId),
+          listOutlines(store, notebookId),
           store.getSettings(),
           store.listRecalledIdeaIds!(atIso),
           store.getLastReviewAt!(atIso),
           recentPromise,
         ]);
       } else {
-        [ideas, settings, recentReviews] = await Promise.all([store.listIdeas(notebookId), store.getSettings(), recentPromise]);
+        [ideas, settings, recentReviews] = await Promise.all([listOutlines(store, notebookId), store.getSettings(), recentPromise]);
       }
     } else {
       const [loadedIdeas, reviews, loadedSettings] = await Promise.all([
-        store.listIdeas(notebookId),
+        listOutlines(store, notebookId),
         store.listReviews(),
         store.getSettings(),
       ]);
@@ -1946,7 +1987,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       lastReview = Number.isFinite(latestMs) ? new Date(latestMs) : null;
     }
 
-    const planned = planSession(ideas, at, {
+    const chosen = planSession(ideas, at, {
       pace,
       sessionSize: settings.sessionSize,
       ...(limit !== undefined ? { limit } : {}),
@@ -1957,6 +1998,8 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       ...(recalledIds ? { recalledIds } : {}),
       ...(lastReview !== undefined ? { lastReviewedAt: lastReview } : {}),
     });
+
+    const planned = await withFullIdeas(store, chosen);
 
     if (useFastPath) {
       const selectedIds = planned.items.map((s) => s.entry.idea.id);
@@ -2687,7 +2730,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     async () => {
       const [notebooks, ideas, reviews, settings] = await Promise.all([
         store.listNotebooks(),
-        store.listIdeas(),
+        listOutlines(store),
         store.listReviews(),
         store.getSettings(),
       ]);

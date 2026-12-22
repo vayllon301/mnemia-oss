@@ -160,6 +160,12 @@ export interface Store {
   listNotebookCounts?(nowIso: string): Promise<Map<string, { ideas: number; due: number; fresh: number; inbox: number }>>;
   /** Ideas con su progreso y situación; solo las del cuaderno si se indica. */
   listIdeas(notebookId?: string): Promise<StoredIdea[]>;
+  /**
+   * Como `listIdeas`, con cada idea reducida a su `ideaOutline`: para planificar, medir y buscar por tema sobre todas
+   * sin cargar sus tarjetas. Quien la usa pide enteras con `getIdeas` las que enseña. `visit` recibe cada idea entera
+   * antes de reducirla: quien necesita algo de su texto lo apunta ahí, sin guardarla.
+   */
+  listIdeaOutlines?(notebookId?: string, visit?: (whole: StoredIdea) => void): Promise<StoredIdea[]>;
   getIdea(id: string): Promise<StoredIdea | undefined>;
   /** Lectura en lote por ids (mismo orden que `ids`, con `undefined` si falta alguna). */
   getIdeas?(ids: string[]): Promise<(StoredIdea | undefined)[]>;
@@ -239,6 +245,32 @@ export interface Store {
   getReviewSession?(id: string): Promise<StoredReviewSession | undefined>;
   /** La sesión sin terminar con el cambio más reciente desde `updatedSinceIso`, si la hay. */
   latestOpenReviewSession?(updatedSinceIso: string): Promise<StoredReviewSession | undefined>;
+}
+
+/**
+ * La idea con lo que leen el planificador, las medidas y la búsqueda por tema: de cada tarjeta, solo su id y su forma.
+ * Sirve para elegir ideas entre muchas; no es una idea que se pueda enseñar entera ni guardar.
+ */
+export const ideaOutline = (idea: Idea): Idea => ({
+  id: idea.id,
+  notebookId: idea.notebookId,
+  title: idea.title,
+  rubric: idea.rubric,
+  topics: idea.topics,
+  links: idea.links,
+  cards: idea.cards.map((c) => ({ id: c.id, form: c.form, prompt: "", media: [] })),
+  createdAt: idea.createdAt,
+});
+
+/** Con estas dos lecturas se elige entre los resúmenes y se piden enteras solo las ideas elegidas. */
+export const canOutline = (store: Store): boolean => Boolean(store.listIdeaOutlines && store.getIdeas);
+
+/** Las ideas para planificar, medir o buscar por tema: resumidas si el almacén sabe hacerlo (`listIdeaOutlines`). */
+export async function listOutlines(store: Store, notebookId?: string, visit?: (whole: StoredIdea) => void): Promise<StoredIdea[]> {
+  if (canOutline(store)) return store.listIdeaOutlines!(notebookId, visit);
+  const ideas = await store.listIdeas(notebookId);
+  if (visit) ideas.forEach((idea) => visit(idea));
+  return ideas;
 }
 
 /** Versión del archivo de datos autoalojado. Súbela cuando cambie su forma. */

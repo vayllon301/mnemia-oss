@@ -158,7 +158,8 @@ describe("app de la bandeja", () => {
     await app.waitFor(() => app.text().includes("La bandeja está vacía"), "empty inbox");
     expect((await store.getIdea(inboxIds[1]!))!.status).toBe("archived");
     expect(app.text()).toContain("1 aceptada · 2 archivadas");
-    const last = app.log.modelContext.at(-1)!;
+    // La vista avisa a la IA después de pintar: el mensaje puede llegar más tarde que el texto.
+    const last = await app.waitFor(() => app.log.modelContext.find((m) => m.content?.[0]?.text.includes("archived 2 ")), "final context");
     expect(last.content![0]!.text).toContain("accepted 1 idea(s)");
     expect(last.structuredContent).toMatchObject({ accepted: [inboxIds[0]], archived: [inboxIds[2], inboxIds[1]], stillInInbox: [] });
     await app.close();

@@ -17,14 +17,18 @@ try {
   writeFileSync(join(project, "package.json"), JSON.stringify({ private: true, type: "module" }));
   run("npm", ["install", "--no-audit", "--no-fund", "typescript@6.0.3", "@types/node@22", "@modelcontextprotocol/client@^2.5.0", ...tarballs.map((f) => join(dir, f))]);
 
-  const examples = packages.map((name) => {
-    const code = /```ts\n([\s\S]*?)```/.exec(readFileSync(join(project, "node_modules/@mnemia", name, "README.md"), "utf8"));
-    if (!code) throw new Error(`The README of ${name} has no example`);
-    writeFileSync(join(project, `${name}.ts`), code[1]);
-    return `${name}.ts`;
+  // Every `ts` block of each README is a complete program: readers paste them as they are.
+  const examples = packages.flatMap((name) => {
+    const readme = readFileSync(join(project, "node_modules/@mnemia", name, "README.md"), "utf8");
+    const blocks = [...readme.matchAll(/```ts\n([\s\S]*?)```/g)];
+    if (blocks.length === 0) throw new Error(`The README of ${name} has no example`);
+    return blocks.map(([, code], i) => {
+      writeFileSync(join(project, `${name}-${i + 1}.ts`), code);
+      return `${name}-${i + 1}`;
+    });
   });
-  run("npx", ["tsc", "--strict", "--target", "es2022", "--module", "nodenext", "--types", "node", "--outDir", "out", ...examples]);
-  for (const name of packages) run("node", [`out/${name}.js`]);
+  run("npx", ["tsc", "--strict", "--target", "es2022", "--module", "nodenext", "--types", "node", "--outDir", "out", ...examples.map((e) => `${e}.ts`)]);
+  for (const example of examples) run("node", [`out/${example}.js`]);
 
   writeFileSync(join(project, "require.cjs"), packages.map((p) => `require("@mnemia/${p}");`).join("\n"));
   run("node", ["require.cjs"]);
