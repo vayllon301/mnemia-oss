@@ -9,7 +9,13 @@
 
 // Todo lo que lee la IA va en inglés, sea cual sea el idioma de la persona. Por eso dice en qué idioma hablarle y
 // en cuál escribir lo que se guarda: sin ello, la IA tiende a escribir en el de las instrucciones.
-/** Guía para que la IA saque buenas ideas de la conversación. */
+/**
+ * Guía para que la IA saque buenas ideas de la conversación.
+ *
+ * «Key terms» es una prueba opcional: el nombre de lo aprendido se pregunta con otra tarjeta de la misma idea, no
+ * con una idea por palabra. Es una hipótesis sin datos: fallar solo el nombre acorta el intervalo de toda la idea.
+ * La regla dice «nunca, salvo que se pida»: con «solo si se pide», la IA proponía a veces estas tarjetas sin pedirlas.
+ */
 export const EXTRACT_IDEAS_GUIDE = `Turn what was learned in this conversation into Mnemia ideas.
 Follow "Make It Stick": people learn by recalling and applying an idea, not by recognizing it.
 
@@ -67,6 +73,25 @@ Each card ("cards")
   its author and license in "attribution" and "license" if they are known). Only use URLs returned by those tools:
   addresses of images on other websites are rejected.
 
+Key terms (optional)
+- Only when the person asks to learn the terminology, or the notebook's "description" asks for it (key terms,
+  vocabulary, glossary). Otherwise never ask for a term's name in a card, even if the conversation names or explains it.
+- Pick the established names of concepts that the conversation explained and that the person needs to read, discuss or
+  look up the subject: usually none or one per idea. Leave out product, file and variable names, everyday words and
+  terms the person already used correctly.
+- A term belongs to the idea that explains it, never to an idea of its own just for the word. Add one "recall" card to
+  that idea, after its "recall" card on the mechanism and without replacing any other card. This card goes from the
+  description to the name, "What is [description] called?": the description is precise enough that no other term fits,
+  and the "answer" is only the term, with any equally valid synonym or abbreviation in parentheses. Ask nothing else
+  in it: the mechanism has its own card.
+- The question must not contain the term, its abbreviation, its translation or a word of the same family.
+- If the idea is already saved, read its cards with get_ideas and propose the new one with add_cards, so that its
+  progress is kept. Skip the term if a card already asks for it, in any wording. If the idea has no "recall" card on
+  the mechanism, propose that one too, before the term: otherwise only the name would be asked while it is learned.
+- If no idea explains the term, propose one only if the concept is worth remembering by itself, with all its usual cards.
+- In the preview, list the terms separately, each with a one-sentence definition, so that the person can turn down a
+  term and still keep its idea.
+
 Examples
 - Bad (list): title "Types of hazards in a pipelined processor"; card "List and define the three types".
 - Bad (superficial): card "Does a data hazard happen on read-after-write or write-after-read?" -> "Read-after-write."
@@ -75,6 +100,9 @@ Examples
   "recall": "Why should equality filters come before range filters in a composite B-tree index?", with its answer;
   "apply": "Queries filter WHERE status = ? AND created_at > ?. Which index order serves them better, and why?", with
   its answer.
+- Good (key term, only when wanted): in the idea "Retrying is safe when repeating an operation leaves the same state as
+  doing it once", after its card on why; "recall": "What is the property called by which performing an operation
+  several times leaves the same state as performing it once?" -> "Idempotence (idempotency)."
 
 How to save them
 - "conversationTitle" (in add_ideas): a short title for the conversation, 2 to 6 words in the person's language (for

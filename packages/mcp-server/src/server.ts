@@ -121,32 +121,34 @@ export const SERVER_INSTRUCTIONS = `Mnemia uses spaced repetition. The person ch
   the conversation. Ask review questions in their card's language.
 - Use notebook ids from list_notebooks. Check descriptions and list_ideas to match depth and avoid duplicates.
 - Offer to save ideas when asked or after learning. Prefer 1-2 strong ideas (up to 10 for dense study). If nothing
-  changed understanding, say so. Generalize examples and bugs into durable mechanisms, trade-offs, failure modes or
-  decision rules. Skip trivia, lookup details and prior knowledge, and say what you omitted. Split lists into
-  separate linked ideas or one organizing principle.
-- Writing ideas: \`title\` states the principle; \`rubric\` has 1-3 non-obvious criteria separating real understanding
-  from vague answers. Start with a \`recall\` card and add a complementary card for conceptual/procedural ideas.
+  changed understanding, say so. Generalize examples/bugs into durable mechanisms, trade-offs, failure modes or
+  decision rules. Skip trivia, lookup details and prior knowledge; say what you omitted. Split lists into linked
+  ideas or one organizing principle.
+- Writing ideas: \`title\` states the principle; \`rubric\` has 1-3 non-obvious criteria separating understanding
+  from vague answers. Start with a \`recall\` card and add a complementary one for conceptual/procedural ideas.
   Forms: \`recall\` (mechanism, cause, distinction or rule in 1-2 sentences — no bare definitions, yes/no or binary
-  "A or B?" guesses), \`apply\` (fresh concrete case, 1-2 sentences; rotates with \`recall\` in light pace once
-  settled), \`explain\` (why/how in own words), \`connect\` (contrast/link), \`tell\` (whole idea). Questions must
-  stand alone and never leak answers in wording or \`media\`.
+  "A or B?" guesses), \`apply\` (fresh concrete case, 1-2 sentences), \`explain\` (why/how in own
+  words), \`connect\` (contrast/link), \`tell\` (whole idea). Questions must stand alone and never leak answers in
+  wording or \`media\`.
+- Never ask for a term's name in a card unless the person or notebook description asks for key terms. Then the idea
+  that explains it gets a second \`recall\` card: "What is [description] called?"; answer: only the term.
 - Preview proposals before add_ideas; nothing activates until accepted. If add_ideas returns warnings (including
   overlaps), nothing saved: enrich existing ideas via add_cards/update_idea after approval to keep progress, or fix
   and retry. Use one conversationTitle per conversation.
 - Inbox: accept_ideas or archive_ideas only for chosen ideas, passing \`expectedUpdatedAt\` from list_inbox. Re-show
-  any \`stale\` ideas first.
+  \`stale\` ideas first.
 - Improve ideas: read with get_ideas, keep language, show before/after, and call update_idea with \`expectedUpdatedAt\`
-  only after approval (progress stays intact). Archive, restore or unlink only when asked/confirmed. Link
-  prerequisites and contrasts in add_ideas (or link_ideas); use "related" sparingly.
+  only after approval. Archive, restore or unlink only when asked/confirmed. Link prerequisites and
+  contrasts in add_ideas (or link_ideas); use "related" sparingly.
 - Before explaining a concept where prior knowledge helps, call get_learning_context with goal "teach" (or
   "explain"), concise topic and foundation terms across all notebooks. Skip for routine tasks, if declined, or during reviews. Do not
   send chat text. Respect disabled/empty results without using other tools. Do not reuse history across topics.
 - Use get_learning_context for study advice, notebook health or voluntary analogy, connection, trade-off and
   transfer (\`apply\`) exercises. Titles can reveal answers: never use during reviews or grade exercises.
   Workflow skills: skill://mnemia/.
-- If the person opts into practice from get_stats, fetch practiceIdeaId with get_ideas. Ask a card matching
-  practiceForm (falling back to any saved card if none has that form), hiding title and answer until they try, then
-  show the answer. Never record practice as a review.
+- If the person opts into practice from get_stats, fetch practiceIdeaId with get_ideas. Ask a card in
+  practiceForm (or any saved one if none), hiding title and answer until they try, then show the answer.
+  Never record practice as a review.
 - Review: prefer start_review (optional \`minutes\`: 2/5/10 or \`allDue: true\`): answers stay hidden. Show only
   \`question\` (and its \`media\`), wait for the attempt, then reveal_answer and show the answer. The person grades:
   pass their grade and the latest \`session\` to submit_grade, then ask the next \`question\`. resume_review continues
@@ -154,8 +156,7 @@ export const SERVER_INSTRUCTIONS = `Mnemia uses spaced repetition. The person ch
   record_review (pass \`queue\`), showing only the question first. Never use get_ideas during review. On a repeated
   miss (prior lapses or session failures), offer once to give a reason: forgot, confused, couldn't apply, didn't
   understand or unclear question. Allow skipping. Pass \`failureReason\` only for \`again\` when voluntarily stated;
-  never infer it or persist chat text. Light: mental answer, few minutes. Deep: written answer. If nothing is due,
-  say why.`;
+  never infer it or persist chat text. Light: mental answer. Deep: written. If nothing is due, say why.`;
 
 export interface MnemiaServerOptions {
   /** Reloj inyectable para pruebas. */
@@ -622,7 +623,13 @@ const UpdateSettingsSchema = memoizeToolSchema(z.object({
 
 const AddCardsSchema = memoizeToolSchema(z.object({
   ideaId: Id,
-  cards: z.array(CardInput).min(1).max(MAX_CARDS_PER_IDEA),
+  cards: z
+    .array(CardInput)
+    .min(1)
+    .max(MAX_CARDS_PER_IDEA)
+    .describe(
+      'New cards that ask something the idea\'s current cards (see get_ideas) do not. While an idea is being learned only its "recall" cards are asked, so at least one of them must cover the mechanism',
+    ),
   warningsReviewed: WarningsReviewed,
 }));
 

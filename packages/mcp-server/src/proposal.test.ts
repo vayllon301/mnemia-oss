@@ -10,7 +10,7 @@ import {
   proposalWarnings,
   type ProposedIdea,
 } from "./proposal.js";
-import { createMnemiaServer, SERVER_INSTRUCTIONS } from "./server.js";
+import { createMnemiaServer, EXTRACT_IDEAS_GUIDE, SERVER_INSTRUCTIONS } from "./server.js";
 import { memoryStore } from "./store.js";
 
 const good: ProposedIdea = {
@@ -120,6 +120,34 @@ describe("avisos de una propuesta", () => {
     const many = Array.from({ length: MAX_IDEAS_PER_PROPOSAL + 1 }, () => good);
     expect(proposalWarnings(many)).toHaveLength(1);
     expect(proposalWarnings(many.slice(1))).toEqual([]);
+  });
+});
+
+describe("tarjetas de término clave", () => {
+  it.each([
+    ["What is the property called by which performing an operation several times leaves the same state as performing it once?", "Idempotence (idempotency)."],
+    ["¿Cómo se llama la propiedad por la que hacer una operación una o varias veces deja el mismo estado?", "Idempotencia."],
+    ["Como se chama a propriedade pela qual repetir uma operação deixa o mesmo estado?", "Idempotência."],
+    ["Comment appelle-t-on la propriété selon laquelle répéter une opération laisse le même état ?", "L'idempotence."],
+    ["Wie heißt die Eigenschaft, dass eine wiederholte Operation denselben Zustand hinterlässt?", "Idempotenz."],
+  ])("no avisa al preguntar por el nombre: %s", (prompt, answer) => {
+    expect(proposalWarnings([{ ...good, cards: [...good.cards, { form: "recall", prompt, answer }] }])).toEqual([]);
+  });
+
+  it("solo se proponen si se piden, y van en la idea que los explica", () => {
+    for (const text of [SERVER_INSTRUCTIONS, EXTRACT_IDEAS_GUIDE]) {
+      const flat = text.replace(/\s+/g, " ");
+      expect(flat).toContain("ever ask for a term's name in a card");
+      expect(flat).toMatch(/(?:unless|Only when) the person .{0,80}description/);
+      expect(flat).toMatch(/idea that explains it/);
+      // Una tarjeta más, en forma recordar y de la descripción al nombre.
+      expect(flat).toMatch(/(?:gets a second `recall` card|Add one "recall" card to that idea)/);
+      expect(flat).toContain('"What is [description] called?"');
+      expect(flat).toMatch(/answer"?(?::| is) only the term/);
+    }
+    // Una idea guardada no debe quedarse solo con la pregunta del nombre, ni repetirla.
+    const guide = EXTRACT_IDEAS_GUIDE.replace(/\s+/g, " ");
+    expect(guide).toMatch(/read its cards with get_ideas.*Skip the term if a card already asks for it.*no "recall" card on the mechanism, propose that one too/);
   });
 });
 

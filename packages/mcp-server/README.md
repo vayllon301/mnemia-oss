@@ -49,6 +49,11 @@ as `pt-BR`), and `list_notebooks` returns it. Your ideas can be in any language;
 warning about questions that ask for a list only knows English, Spanish, Portuguese,
 French and German, and stays quiet in others.
 
+To also learn the terminology of a subject, say so in the conversation or in the
+notebook's description (for example, "Include key terms"). The assistant then
+proposes, on the idea that explains each term, one more card that describes the term
+and asks for its name. This is an experiment and is off unless you ask for it.
+
 ## Tools
 
 | | |
