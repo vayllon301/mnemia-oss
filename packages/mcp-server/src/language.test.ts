@@ -65,13 +65,13 @@ describe("idioma del servidor MCP", () => {
   });
 
   it("las instrucciones y la guía dicen en qué idioma hablar y en cuál escribir las ideas", async () => {
-    for (const text of [SERVER_INSTRUCTIONS, EXTRACT_IDEAS_GUIDE]) {
-      const flat = text.replace(/\s+/g, " ");
-      expect(flat).toMatch(/does not set the language you use/);
-      expect(flat).toMatch(/talk to the person in their own language/i);
-      expect(flat).toMatch(/in the language of the notebook/);
-      expect(flat).toMatch(/new notebook, (?:in|use) the language of the conversation/);
-    }
+    const guide = EXTRACT_IDEAS_GUIDE.replace(/\s+/g, " ");
+    expect(guide).toMatch(/does not set the language you use/);
+    expect(guide).toMatch(/talk to the person in their own language/i);
+    expect(guide).toMatch(/in the language of the notebook/);
+    expect(guide).toMatch(/new notebook, use the language of the conversation/);
+    expect(SERVER_INSTRUCTIONS).toMatch(/Sound like a person: their language/);
+    expect(SERVER_INSTRUCTIONS).toMatch(/in the notebook's language \(its existing ideas over its metadata\).*If you create the notebook, use the conversation's/);
   });
 
   it("create_notebook exige el idioma, y list_notebooks lo devuelve", async () => {

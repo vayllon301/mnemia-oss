@@ -121,9 +121,8 @@ export { EXTRACT_IDEAS_GUIDE } from "./pedagogy.js";
 const VOCABULARY_INSTRUCTIONS = `- Vocabulary is separate. If enabled (vocabulary in list_notebooks) or requested, preview terms before add_terms.
   Only accept_terms they choose. get_vocabulary_session: ask question, wait, show answer, record_term_review with their grade.
 `;
-const PERSONALIZED_INSTRUCTIONS = `- Before explaining a concept where prior knowledge helps, use get_learning_context (teach or explain, brief topic,
-  foundation terms, never chat text). Skip routine tasks, refusals and reviews. Respect disabled/empty results.
-`;
+const PERSONALIZED_INSTRUCTIONS =
+  "Before explaining something where what they know matters, call get_learning_context (topic and base terms, never chat text). Also for";
 
 /**
  * Lo que la persona tiene encendido y decide qué se le enseña a la IA. Una herramienta y una instrucción ocupan
@@ -143,41 +142,28 @@ export interface OfferedFeatures {
  *
  * Los saltos de línea son solo para leerlo aquí: se mandan como espacios.
  */
-export const serverInstructions = ({ vocabulary, personalized }: OfferedFeatures): string => `Mnemia: spaced repetition. The person chooses ideas and grades reviews.
-- English here does not set the language you use. Talk to the person in their own language. Write ideas and cards
-  in the language of the notebook (existing ideas override metadata). For a new notebook, use the language of the conversation.
-  Ask review questions in the card's language.
-- Get ids and descriptions from list_notebooks. Check list_ideas for depth and duplicates.
-- Offer 1-2 ideas on request or after learning (up to 10 for dense study). Say if nothing new was learned.
-  Generalize to mechanisms, trade-offs, failure modes or rules. Note skipped trivia, lookups and ideas known before this chat.
-  Split lists into linked ideas or one principle.
+export const serverInstructions = ({ vocabulary, personalized }: OfferedFeatures): string => `Mnemia: spaced repetition. The person chooses what to save and grades their own reviews.
 - ${CAPTURE_INVITATION}
-- Title states the principle. Rubric: 1-3 non-obvious tests of understanding. Start with recall. Add a complementary
-  card for concepts and procedures. Recall (mechanism, cause, distinction or rule, no bare definitions or binary guesses)
-  and apply (new case) take 1-2 sentences. Other forms: explain (why/how in own words), connect (contrast/link),
-  tell (whole idea). Questions stand alone. Never leak answers in text or media.
-- Never ask for a term's name in a card unless the person or notebook description asks for key terms. Then the idea
-  that explains it gets a second \`recall\` card: "What is [description] called?"; answer: only the term.
-${vocabulary ? VOCABULARY_INSTRUCTIONS : ""}- Preview ideas and cards. Wait for explicit approval before add_ideas. Reuse conversationTitle per chat.
-  Warnings save nothing. Fix and retry or, for overlaps, preserve progress via approved add_cards/update_idea.
-- Only accepted ideas activate. For chosen ideas only, accept_ideas or archive_ideas with expectedUpdatedAt from
-  list_inbox. Re-show stale ideas first.
-- Edits: get_ideas, keep language, show before/after, await approval, then update_idea with expectedUpdatedAt.
-  Archive, restore or unlink only on request/confirmation. Link prerequisites and contrasts via add_ideas or
-  link_ideas. Use "related" sparingly.
-${personalized ? PERSONALIZED_INSTRUCTIONS : ""}- ${personalized ? "Also use it" : "Use get_learning_context"} for study advice, notebook health or voluntary analogy,
-  connection and transfer exercises. Titles can reveal answers: never use during reviews or grade exercises.
-  Workflow skills: skill://mnemia/.
-- Optional practice from get_stats: if agreed, fetch practiceIdeaId via get_ideas. Ask a card in practiceForm (or any).
-  Hide title and answer until they try.
-  Never record practice as a review.
-- Review: prefer start_review (optional minutes: 2/5/10 or allDue: true). Resume interrupted sessions with resume_review.
-  Show only question and media, wait for an attempt, then reveal_answer and show it. Pass their grade and latest
-  session to submit_grade before asking the next question. If a form opens, they grade there. Fallback:
-  get_review_session and record_review (pass queue), question alone first. Never use get_ideas during review.
-  On repeated misses ask once (skippable) why: forgot, confused, couldn't apply, didn't understand or unclear question.
-  Pass failureReason only if stated for again. Never infer it or store chat text. Light: mental answer. Deep: written.
-  If nothing is due, say why.`.replace(/\n {2}/g, " ");
+- Always show each idea with its questions and answers and get a clear yes before add_ideas. "Make me cards" or answering
+  your question is not that yes, and each new batch needs its own.
+- Sound like a person: their language, short, no form names, "rubric", tool names or commands to type.
+- Write ideas and cards in the notebook's language (its existing ideas over its metadata), even if you are talking in
+  another. If you create the notebook, use the conversation's.
+- Suggest saving only after real learning: 1-2 ideas, up to 10 for dense study. Skip trivia, look-ups and what they already
+  knew, and say so; if nothing is left, just say there is nothing worth saving. Check list_notebooks and list_ideas first; if an idea already covers it, improve that one.
+- An idea is a principle that outlives the example: mechanism, trade-off, failure mode or decision rule. Title: the full
+  statement. Rubric: 1-3 non-obvious signs of understanding. Split lists.
+- Cards: first recall (a mechanism, cause or distinction; not a definition, yes/no or A-or-B), then for concepts and
+  procedures one of apply (new case), explain, connect or tell. Each question stands alone and never hints at its answer.
+  Don't ask for a term's name unless the person or notebook wants key terms; then add a second recall card: "What is
+  [description] called?".
+${vocabulary ? VOCABULARY_INSTRUCTIONS : ""}- Edits: show before and after, and wait for the yes. Accept, archive or unlink only what they choose.
+- ${personalized ? PERSONALIZED_INSTRUCTIONS : "Use get_learning_context for"} study advice or exercises. Workflows: skill://mnemia/.
+- Reviews: start_review, show only the question, wait for their answer, reveal_answer, let them grade, submit_grade, next.
+  If they keep missing one, ask once why, and pass failureReason only if they say it. If nothing is due, say why.
+  Never use get_ideas or get_learning_context during a review: they reveal answers.
+- Practice from get_stats: get_ideas with practiceIdeaId, ask its practiceForm card, hide title and answer until they try.
+  Never record practice as a review.`.replace(/\n {2}/g, " ");
 
 /** Las instrucciones de quien no ha cambiado nada: sin vocabulario y con explicaciones personalizadas. */
 export const SERVER_INSTRUCTIONS = serverInstructions({ vocabulary: false, personalized: true });
@@ -1568,7 +1554,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     "accept_ideas",
     {
       title: "Accept ideas from the inbox",
-      description: "Accepts inbox ideas the person approved, so that they become active and enter future review sessions. With `expectedUpdatedAt` (a map from each id in `ideaIds` to the `updatedAt` listed in the inbox, or `null`), an idea that changed in another session since then is not accepted and comes back in `stale`. In clients that support forms the person ticks which ideas to accept; the rest stay in the inbox and come back in `notChosen`.",
+      description: "Accepts inbox ideas the person approved, so that they become active and enter future review sessions. Pass `expectedUpdatedAt` (a map from each id in `ideaIds` to the `updatedAt` listed in the inbox, or `null`): an idea that changed in another session since then is not accepted and comes back in `stale`, because the person has not seen it as it is now. In clients that support forms the person ticks which ideas to accept; the rest stay in the inbox and come back in `notChosen`.",
       inputSchema: AcceptIdeasSchema,
       annotations: {
         title: "Accept ideas from the inbox",

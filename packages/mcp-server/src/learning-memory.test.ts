@@ -332,13 +332,13 @@ describe("memoria pedagógica en get_learning_context", () => {
       return { tool, properties, instructions };
     };
     const on = await seen();
-    expect(on.instructions).toContain("Before explaining a concept");
+    expect(on.instructions).toContain("Before explaining something");
     expect(on.properties.goal!.enum).toEqual([...goals]);
     expect(Object.keys(on.properties)).toEqual(expect.arrayContaining(["topic", "terms"]));
 
     await store.updateSettings({ personalizedExplanations: false });
     const off = await seen();
-    expect(off.instructions).not.toContain("Before explaining a concept");
+    expect(off.instructions).not.toContain("Before explaining something");
     // Los consejos y ejercicios que pide la persona siguen explicados y disponibles.
     expect(off.instructions).toContain("Use get_learning_context for study advice");
     expect(off.properties.goal).toMatchObject({ default: "study", enum: ["study", "connect", "analogy", "tension", "apply", "health"] });

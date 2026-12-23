@@ -107,8 +107,10 @@ describe("skills pedagógicas por MCP", () => {
     const body = (name: string) => SKILLS.find((s) => s.name === name)!.body;
     expect(SERVER_INSTRUCTIONS).toContain(CAPTURE_INVITATION);
     expect(body("capture-learning")).toContain(CAPTURE_INVITATION);
-    expect(CAPTURE_INVITATION).toContain("Offer a way to skip, then wait");
-    expect(CAPTURE_INVITATION).toContain("Never grade or store the attempt");
+    expect(CAPTURE_INVITATION).toMatch(/first ask one short why or what-if .*mention you can also just write them.* Then wait/i);
+    expect(CAPTURE_INVITATION).toContain("Never grade or save their attempt");
+    // Pedir tarjetas o contestar a la pregunta no es permiso para guardar.
+    expect(SERVER_INSTRUCTIONS).toMatch(/show each idea with its questions and answers and get a clear yes before add_ideas/);
     expect(EXTRACT_IDEAS_GUIDE).toContain("Wait for explicit approval before add_ideas");
     const review = body("review-session");
     for (const tool of ["start_review", "reveal_answer", "submit_grade", "get_review_session", "record_review"]) expect(review).toContain(tool);
@@ -125,7 +127,7 @@ describe("skills pedagógicas por MCP", () => {
     }
     // Las reglas esenciales siguen en las instrucciones, que leen también los clientes sin skills.
     expect(SERVER_INSTRUCTIONS).toContain(`${SKILLS_BASE_URI}/`);
-    expect(SERVER_INSTRUCTIONS).toContain("Never use get_ideas during review");
+    expect(SERVER_INSTRUCTIONS).toContain("Never use get_ideas or get_learning_context during a review");
     expect(SERVER_INSTRUCTIONS).toContain("Never record practice as a review");
     expect(SERVER_INSTRUCTIONS.length).toBeLessThanOrEqual(4096);
   });

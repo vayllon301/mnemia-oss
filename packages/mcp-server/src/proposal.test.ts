@@ -135,18 +135,15 @@ describe("tarjetas de término clave", () => {
   });
 
   it("solo se proponen si se piden, y van en la idea que los explica", () => {
-    for (const text of [SERVER_INSTRUCTIONS, EXTRACT_IDEAS_GUIDE]) {
-      const flat = text.replace(/\s+/g, " ");
-      expect(flat).toContain("ever ask for a term's name in a card");
-      expect(flat).toMatch(/(?:unless|Only when) the person .{0,80}description/);
-      expect(flat).toMatch(/idea that explains it/);
-      // Una tarjeta más, en forma recordar y de la descripción al nombre.
-      expect(flat).toMatch(/(?:gets a second `recall` card|Add one "recall" card to that idea)/);
-      expect(flat).toContain('"What is [description] called?"');
-      expect(flat).toMatch(/answer"?(?::| is) only the term/);
-    }
-    // Una idea guardada no debe quedarse solo con la pregunta del nombre, ni repetirla.
     const guide = EXTRACT_IDEAS_GUIDE.replace(/\s+/g, " ");
+    expect(guide).toMatch(/Only when the person .{0,80}description.*never ask for a term's name in a card/);
+    expect(guide).toMatch(/idea that explains it/);
+    // Una tarjeta más, en forma recordar y de la descripción al nombre.
+    expect(guide).toContain('Add one "recall" card to that idea');
+    expect(guide).toMatch(/answer" is only the term/);
+    expect(SERVER_INSTRUCTIONS).toMatch(/Don't ask for a term's name unless the person or notebook wants key terms; then add a second recall card/);
+    for (const text of [SERVER_INSTRUCTIONS, guide]) expect(text).toContain('"What is [description] called?"');
+    // Una idea guardada no debe quedarse solo con la pregunta del nombre, ni repetirla.
     expect(guide).toMatch(/read its cards with get_ideas.*Skip the term if a card already asks for it.*no "recall" card on the mechanism, propose that one too/);
   });
 });

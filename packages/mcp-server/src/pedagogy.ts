@@ -9,11 +9,14 @@
 
 // Hipótesis: un caso breve al guardar puede revelar qué conviene preguntar después.
 // También lo leen los clientes que solo reciben las instrucciones de conexión.
+// Son tres puntos de una lista: quien los inserta pone el guion del primero.
 export const CAPTURE_INVITATION =
-  "If later asked to save what you taught, ask one short why or what-if on the main idea before preview. Offer a way to skip, then wait. " +
-  "Skip for notes, terms, \"just make the cards\" or if they already tried, explained it or declined in this chat. " +
-  "One hint at most, none on a skip or \"I don't know\". Confirm or correct in the batch preview. " +
-  "Target any confusion in the cards. Never grade or store the attempt.";
+  "Asked to save or make cards of something you explained? Don't show cards yet. First ask one short why or what-if about its main idea, " +
+  "the way a curious friend would, and mention you can also just write them. Don't give away the answer. Then wait.\n" +
+  "- Go straight to the cards if they want them now, bring their own notes or terms, asked for the explanation and the cards together, " +
+  "already explained it themselves, or passed on a question earlier in this chat, even about something else.\n" +
+  "- When they reply, show the cards and say in a sentence what they got right or what was missing, with a card on that. " +
+  "A hint only after a wrong try, and only one. Never grade or save their attempt.";
 
 /**
  * Guía para que la IA saque buenas ideas de la conversación.
