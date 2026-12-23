@@ -69,9 +69,9 @@ Each card ("cards")
   - "tell": explains the whole idea from scratch.
 - Every question stands on its own without the conversation in view, has a clear answer and never leaks the answer in
   its wording. A "why", a failure mode, a trade-off or a concrete case beats "define X".
-- "answer": the answer to THAT question, in one or two sentences. Required in "recall" and "apply"; in the other forms,
-  include it if the rubric does not answer that question. Everything the question asks for is in the answer, and the
-  answer contains nothing that the question does not ask for.
+- "answer": the answer to THAT question, in one or two sentences. Every card has one, whatever its form: the answer
+  itself, not what a good answer should say (that is the rubric). Everything the question asks for is in the answer,
+  and the answer contains nothing that the question does not ask for.
 - "media" and "answerMedia" (optional): attach images or diagrams ONLY when the visual is part of the question or
   clarifies a structure, mechanism or visual identification (never decorative filler). "media" is shown WITH the
   question and must NEVER contain text, labels or alt descriptions that give away the answer; "answerMedia" is shown

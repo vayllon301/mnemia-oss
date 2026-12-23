@@ -155,6 +155,7 @@ export const serverInstructions = ({ vocabulary, personalized }: OfferedFeatures
   statement. Rubric: 1-3 non-obvious signs of understanding. Split lists.
 - Cards: first recall (a mechanism, cause or distinction; not a definition, yes/no or A-or-B), then for concepts and
   procedures one of apply (new case), explain, connect or tell. Each question stands alone and never hints at its answer.
+  Every card, "explain" too, comes with its answer in a sentence or two: the answer itself, not what a good one should say.
   Don't ask for a term's name unless the person or notebook wants key terms; then add a second recall card: "What is
   [description] called?".
 ${vocabulary ? VOCABULARY_INSTRUCTIONS : ""}- Edits: show before and after, and wait for the yes. Accept, archive or unlink only what they choose.
@@ -223,7 +224,7 @@ const CardInput = z
   .object({
     form: Form.default("recall").describe('Card form (default "recall")'),
     prompt: Card.shape.prompt,
-    answer: Card.shape.answer.describe('Expected answer (1-2 sentences; required for "recall" and "apply")'),
+    answer: Card.shape.answer.describe('The answer to this question, in 1-2 sentences, not criteria for judging it. Required for "recall" and "apply"; the other forms are better with it'),
     media: PromptMediaInput.optional(),
     answerMedia: AnswerMediaInput.optional(),
   })
