@@ -1,6 +1,6 @@
 import type { FailureReason, Notebook, Review } from "@mnemia/format";
 import { interleaveByTopic } from "@mnemia/scheduler";
-import { analyzeNotebookHealth, type CardTextCheck } from "./health.js";
+import { notebookHealthSteps, type CardTextCheck } from "./health.js";
 import { applyExercise, guides, pairExercise, type ActivityGoal } from "./pedagogy.js";
 import type { StoredIdea } from "./store.js";
 
@@ -29,7 +29,7 @@ function interleaveAcrossNotebooks(items: StoredIdea[], limit: number): StoredId
   return out;
 }
 
-export function learningContext(
+export function* learningContextSteps(
   ideas: StoredIdea[],
   reviews: Review[],
   now: Date,
@@ -136,7 +136,7 @@ export function learningContext(
     };
   }
   if (goal === "health") {
-    const { flagged, candidates } = analyzeNotebookHealth(active, reviews, now, { timeZone, cardChecks, keep: offset + limit });
+    const { flagged, candidates } = yield* notebookHealthSteps(active, reviews, now, { timeZone, cardChecks, keep: offset + limit });
     const formatted = page(candidates).map((c) => {
       const item = c.item as StoredIdea;
       return {

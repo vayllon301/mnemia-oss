@@ -342,6 +342,11 @@ export interface Store {
    * antes de reducirla: quien necesita algo de su texto lo apunta ahí, sin guardarla.
    */
   listIdeaOutlines?(notebookId?: string, visit?: (whole: StoredIdea) => void): Promise<StoredIdea[]>;
+  /**
+   * Las ideas activas para elegir una sesión: como `listIdeaOutlines`, pero el texto de cada una se puede leer la primera
+   * vez que se mira. Quien la usa las recorre enseguida y pide enteras con `getIdeas` las elegidas.
+   */
+  listIdeasToPlan?(notebookId?: string): Promise<ScheduledIdea[]>;
   getIdea(id: string): Promise<StoredIdea | undefined>;
   /** Lectura en lote por ids (mismo orden que `ids`, con `undefined` si falta alguna). */
   getIdeas?(ids: string[]): Promise<(StoredIdea | undefined)[]>;

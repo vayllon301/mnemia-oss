@@ -109,7 +109,9 @@ export {
   findDuplicateMatches,
   hasPromptSpoiler,
   HEALTH_SIGNALS,
+  notebookHealthSteps,
   notebookSuggestions,
+  notebookSuggestionSteps,
   repeatedPromptWarnings,
   type AnalyzeHealthOptions,
   type CardTextCheck,
@@ -118,6 +120,7 @@ export {
   type DuplicateMatch,
   type DuplicateMatchKind,
   type DuplicateSearch,
+  type HealthAnalysis,
   type HealthCandidate,
   type HealthIdeaInput,
   type HealthSignal,
@@ -134,6 +137,7 @@ export {
   type McpHttpOptions,
   type McpRequestOptions,
 } from "./http.js";
+export { runSteps, type RunSteps, type Steps } from "./steps.js";
 export { guardToolScopes, type ToolScopeChallenge } from "./tool-scopes.js";
 export {
   rejectTermReview,
