@@ -12,6 +12,10 @@ import {
   type Notebook,
   type RetiredCard,
   type Review,
+  termKey,
+  type Term,
+  type TermReview,
+  type TermStatus,
 } from "@mnemia/format";
 import {
   LIGHT_SESSION_SIZE,
@@ -22,7 +26,179 @@ import {
   stateAfterReview,
   type ScheduledIdea,
   type SchedulingState,
+  termReviewCounts,
+  type ScheduledTerm,
 } from "@mnemia/scheduler";
+
+/**
+ * Vocabulario de los cuadernos: términos (siglas, palabras nuevas) con su significado, siempre aparte de las ideas y
+ * con su propia sesión de repaso. Es opcional y está apagado en cada cuaderno hasta que la persona lo quiere.
+ */
+export interface StoredTerm extends ScheduledTerm {
+  status: TermStatus;
+}
+
+export interface AddTermInput {
+  term: Term;
+  status: TermStatus;
+  /** Primer repaso al día siguiente (términos de una conversación): lo calcula el almacén con la zona horaria vigente. */
+  deferFirstReview?: boolean;
+}
+
+export type TermReviewFailure = "not_found" | "proposed" | "lookup_only" | "not_due" | "conflict" | "full";
+export type TermReviewOutcome =
+  | { ok: true; state: SchedulingState; duplicate: boolean }
+  | { ok: false; reason: TermReviewFailure };
+
+/** Términos que admite una cuenta o un archivo, contando los propuestos. Es un tope técnico, no comercial. */
+export const MAX_TERMS = 2_000;
+export const TERMS_FULL_MESSAGE = `The vocabulary is full (${MAX_TERMS} terms at most), so nothing was saved. The person has to delete terms they do not need before saving more.`;
+
+export interface VocabularyStore {
+  /** Cuadernos con el vocabulario activado. */
+  listVocabularyNotebooks(): Promise<string[]>;
+  /** Activa o desactiva el vocabulario de un cuaderno, sin tocar sus términos. `false` si el cuaderno no existe. */
+  setVocabulary(notebookId: string, enabled: boolean): Promise<boolean>;
+  listTerms(notebookId?: string): Promise<StoredTerm[]>;
+  /**
+   * Guarda términos, todos del mismo cuaderno. Los que ya estaban en él (`termKey`), propuestos o no, no se guardan y
+   * vuelven en `existing`. Falla entero si el cuaderno no existe o no caben.
+   */
+  addTerms(notebookId: string, items: AddTermInput[]): Promise<{ added: StoredTerm[]; existing: string[] }>;
+  /** Pasa términos propuestos al vocabulario; devuelve los ids que cambiaron. */
+  acceptTerms(ids: string[]): Promise<string[]>;
+  /** Borra términos que siguen propuestos; los ya aceptados no se tocan. */
+  discardTerms(ids: string[]): Promise<string[]>;
+  /** Guarda un repaso de forma atómica e idempotente por `review.id`. */
+  reviewTerm(review: TermReview): Promise<TermReviewOutcome>;
+  /** Fechas de todos los repasos de términos, también de los borrados: cuentan para la racha. */
+  listTermReviewDates(): Promise<{ termId: string; reviewedAt: string }[]>;
+}
+
+/** Por qué un repaso que llega en `at` no vale para un término guardado, si no vale. Igual en todos los almacenes. */
+export function rejectTermReview(current: StoredTerm, at: string): TermReviewFailure | undefined {
+  if (current.status !== "active") return "proposed";
+  if (!current.term.review) return "lookup_only";
+  return termReviewCounts(current.state, at) ? undefined : "not_due";
+}
+
+/** Si un repaso con un id ya usado es el mismo que se reintenta (la fecha no cuenta: quien reintenta puede volver a ponerla). */
+export const isSameTermReview = (a: Omit<TermReview, "id">, b: Omit<TermReview, "id">): boolean =>
+  a.termId === b.termId && a.prompt === b.prompt && a.grade === b.grade;
+
+/** Estado inicial de un término nuevo. */
+export function initialTermState(item: AddTermInput, timeZone: string | null): SchedulingState {
+  const created = new Date(item.term.createdAt);
+  return newSchedulingState(item.deferFirstReview ? firstReviewAt(created, timeZone) : created);
+}
+
+/** Lo que guarda el archivo JSON autoalojado. Va en una clave opcional: un lector anterior la conserva. */
+export interface VocabularyData {
+  notebooks: string[];
+  terms: StoredTerm[];
+  reviews: TermReview[];
+}
+
+interface VocabularyDocument {
+  notebooks: { id: string }[];
+  ideas: { id: string }[];
+  settings: { timeZone: string | null };
+  vocabulary?: VocabularyData;
+}
+
+/** El vocabulario sobre el documento JSON de la versión autoalojada. */
+export function documentVocabulary<D extends VocabularyDocument>(
+  read: <T>(fn: (data: D) => T) => Promise<T>,
+  write: <T>(fn: (data: D) => [T, boolean]) => Promise<T>,
+): VocabularyStore {
+  const scheduler = createScheduler();
+  const of = (d: D): VocabularyData => (d.vocabulary ??= { notebooks: [], terms: [], reviews: [] });
+  const peek = (d: D): VocabularyData => d.vocabulary ?? { notebooks: [], terms: [], reviews: [] };
+  return {
+    listVocabularyNotebooks: () => read((d) => [...peek(d).notebooks]),
+    setVocabulary: (notebookId, enabled) =>
+      write((d) => {
+        if (!d.notebooks.some((n) => n.id === notebookId)) return [false, false];
+        const v = of(d);
+        if (v.notebooks.includes(notebookId) === enabled) return [true, false];
+        v.notebooks = enabled ? [...v.notebooks, notebookId] : v.notebooks.filter((id) => id !== notebookId);
+        return [true, true];
+      }),
+    listTerms: (notebookId) =>
+      read((d) => {
+        const terms = structuredClone(peek(d).terms.filter((t) => notebookId === undefined || t.term.notebookId === notebookId));
+        // Una idea borrada deja de estar enlazada sin tocar el término.
+        for (const { term } of terms) if (term.ideaId !== undefined && !d.ideas.some((i) => i.id === term.ideaId)) delete term.ideaId;
+        return terms;
+      }),
+    addTerms: (notebookId, items) =>
+      write((d) => {
+        if (!d.notebooks.some((n) => n.id === notebookId)) throw new Error(`Notebook ${notebookId} does not exist`);
+        const v = of(d);
+        const keys = new Set(v.terms.filter((t) => t.term.notebookId === notebookId).map((t) => termKey(t.term.term)));
+        const added: StoredTerm[] = [];
+        const existing: string[] = [];
+        for (const item of items) {
+          const key = termKey(item.term.term);
+          if (keys.has(key)) {
+            existing.push(item.term.term);
+            continue;
+          }
+          keys.add(key);
+          added.push({ term: { ...item.term, notebookId }, status: item.status, state: initialTermState(item, d.settings.timeZone) });
+        }
+        if (added.length > 0 && v.terms.length + added.length > MAX_TERMS) throw new Error(TERMS_FULL_MESSAGE);
+        v.terms.push(...structuredClone(added));
+        return [{ added, existing }, added.length > 0];
+      }),
+    acceptTerms: (ids) =>
+      write((d) => {
+        const wanted = new Set(ids);
+        const changed: string[] = [];
+        for (const t of of(d).terms) {
+          if (!wanted.has(t.term.id) || t.status !== "proposed") continue;
+          t.status = "active";
+          changed.push(t.term.id);
+        }
+        return [changed, changed.length > 0];
+      }),
+    discardTerms: (ids) =>
+      write((d) => {
+        const wanted = new Set(ids);
+        const v = of(d);
+        const gone = v.terms.filter((t) => wanted.has(t.term.id) && t.status === "proposed").map((t) => t.term.id);
+        v.terms = v.terms.filter((t) => !gone.includes(t.term.id));
+        return [gone, gone.length > 0];
+      }),
+    reviewTerm: (review) =>
+      write<TermReviewOutcome>((d) => {
+        const v = of(d);
+        const current = v.terms.find((t) => t.term.id === review.termId);
+        const saved = v.reviews.find((r) => r.id === review.id);
+        if (saved) {
+          if (!isSameTermReview(saved, review)) return [{ ok: false, reason: "conflict" }, false];
+          return [current ? { ok: true, state: { ...current.state }, duplicate: true } : { ok: false, reason: "not_found" }, false];
+        }
+        if (!current) return [{ ok: false, reason: "not_found" }, false];
+        const reason = rejectTermReview(current, review.reviewedAt);
+        if (reason) return [{ ok: false, reason }, false];
+        v.reviews.push({ ...review });
+        const history = v.reviews.filter((r) => r.termId === review.termId);
+        current.state = stateAfterReview(scheduler, new Date(current.term.createdAt), current.state, review, () => history);
+        const last = history.reduce((a, b) => (b.reviewedAt >= a.reviewedAt ? b : a));
+        current.last = { prompt: last.prompt, grade: last.grade };
+        return [{ ok: true, state: { ...current.state }, duplicate: false }, true];
+      }),
+    listTermReviewDates: () => read((d) => peek(d).reviews.map((r) => ({ termId: r.termId, reviewedAt: r.reviewedAt }))),
+  };
+}
+
+/** Quita del documento el vocabulario de un cuaderno borrado. Los repasos se quedan: cuentan para la racha. */
+export function removeNotebookVocabulary(d: VocabularyDocument, notebookId: string): void {
+  if (!d.vocabulary) return;
+  d.vocabulary.notebooks = d.vocabulary.notebooks.filter((id) => id !== notebookId);
+  d.vocabulary.terms = d.vocabulary.terms.filter((t) => t.term.notebookId !== notebookId);
+}
 
 /** Tamaño de sesión ligera por defecto (coincide con el planificador). */
 export const DEFAULT_SESSION_SIZE = LIGHT_SESSION_SIZE;
@@ -245,6 +421,8 @@ export interface Store {
   getReviewSession?(id: string): Promise<StoredReviewSession | undefined>;
   /** La sesión sin terminar con el cambio más reciente desde `updatedSinceIso`, si la hay. */
   latestOpenReviewSession?(updatedSinceIso: string): Promise<StoredReviewSession | undefined>;
+  /** Vocabulario de los cuadernos, aparte de las ideas. Opcional: sin él, no hay herramientas de términos. */
+  vocabulary?: VocabularyStore;
 }
 
 /**
@@ -300,6 +478,8 @@ export interface StoreData {
    * guardar y uno nuevo lee los archivos que no la tienen.
    */
   reviewSessions?: Record<string, StoredReviewSession>;
+  /** Términos y sus repasos. Opcional por lo mismo. */
+  vocabulary?: VocabularyData;
 }
 
 export const defaultSettings = (): Settings => ({ timeZone: null, sessionSize: DEFAULT_SESSION_SIZE, personalizedExplanations: true });
@@ -710,6 +890,7 @@ function documentStore(
         const ownIds = new Set(d.ideas.filter((i) => i.notebookId === id).map((i) => i.id));
         removeIdeas(d, ownIds, atIso);
         d.notebooks.splice(idx, 1);
+        removeNotebookVocabulary(d, id);
         return [true, true];
       }),
     listNotebookCounts: (nowIso) =>
@@ -1045,6 +1226,7 @@ function documentStore(
         }
         return latest ? structuredClone(latest) : undefined;
       }),
+    vocabulary: documentVocabulary<StoreData>(read, runWrite),
   };
 }
 

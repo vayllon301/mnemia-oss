@@ -133,3 +133,15 @@ export {
   type McpRequestOptions,
 } from "./http.js";
 export { guardToolScopes, type ToolScopeChallenge } from "./tool-scopes.js";
+export {
+  rejectTermReview,
+  initialTermState,
+  isSameTermReview,
+  MAX_TERMS,
+  TERMS_FULL_MESSAGE,
+  type AddTermInput,
+  type StoredTerm,
+  type TermReviewFailure,
+  type TermReviewOutcome,
+  type VocabularyStore,
+} from "./store.js";

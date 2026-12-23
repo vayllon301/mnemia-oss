@@ -75,6 +75,7 @@ import { RESULT_CACHE_HINTS, wantsStructuredOutput, withOutputSchema, withStruct
 import { guardToolScopes, type ToolScopeChallenge } from "./tool-scopes.js";
 import { setupApps, type MnemiaAppsOptions } from "./apps/index.js";
 import { cardTextCheck, duplicateResultWarnings, proposalDuplicateSearch, repeatedPromptWarnings, type CardTextCheck } from "./health.js";
+import { registerVocabularyTools } from "./vocabulary.js";
 import { cardWarnings, FORMS_NEEDING_ANSWER, proposalWarnings } from "./proposal.js";
 import { canOutline, listOutlines, matchesExpectedUpdatedAt, nextUpdatedAt, type Settings, type Store, type StoredIdea, type StoreReviewInput } from "./store.js";
 
@@ -121,18 +122,21 @@ export const SERVER_INSTRUCTIONS = `Mnemia uses spaced repetition. The person ch
   in the language of the notebook (prefer existing ideas over metadata). For a new notebook, use the language of
   the conversation. Ask review questions in their card's language.
 - Use notebook ids from list_notebooks. Check descriptions and list_ideas to match depth and avoid duplicates.
-- Offer to save ideas when asked or after learning. Prefer 1-2 strong ideas (up to 10 for dense study). If nothing
-  changed understanding, say so. Generalize examples/bugs into durable mechanisms, trade-offs, failure modes or
-  decision rules. Skip trivia, lookup details and prior knowledge; say what you omitted. Split lists into linked
-  ideas or one organizing principle.
+- Offer to save ideas when asked or after learning. Prefer 1-2 ideas (up to 10 for dense study). If nothing
+  changed understanding, say so. Generalize examples/bugs into mechanisms, trade-offs, failure modes
+  or rules. Skip trivia, lookup details and prior knowledge; say what you omitted. Split lists into linked ideas or
+  one principle.
 - Writing ideas: \`title\` states the principle; \`rubric\` has 1-3 non-obvious criteria separating understanding
   from vague answers. Start with a \`recall\` card and add a complementary one for conceptual/procedural ideas.
-  Forms: \`recall\` (mechanism, cause, distinction or rule in 1-2 sentences — no bare definitions, yes/no or binary
-  "A or B?" guesses), \`apply\` (fresh concrete case, 1-2 sentences), \`explain\` (why/how in own
+  Forms: \`recall\` (mechanism, cause, distinction or rule in 1-2 sentences — no bare definitions, yes/no or
+  binary guesses), \`apply\` (fresh concrete case, 1-2 sentences), \`explain\` (why/how in own
   words), \`connect\` (contrast/link), \`tell\` (whole idea). Questions must stand alone and never leak answers in
   wording or \`media\`.
 - Never ask for a term's name in a card unless the person or notebook description asks for key terms. Then the idea
   that explains it gets a second \`recall\` card: "What is [description] called?"; answer: only the term.
+- Vocabulary (acronyms, new words) is apart from ideas. If on (\`vocabulary\` in list_notebooks) or asked, preview
+  terms, then add_terms; accept_terms only chosen ones. Review: get_vocabulary_session, ask \`question\`, wait, show
+  \`answer\`, record_term_review with their grade.
 - Preview proposals before add_ideas; nothing activates until accepted. If add_ideas returns warnings (including
   overlaps), nothing saved: enrich existing ideas via add_cards/update_idea after approval to keep progress, or fix
   and retry. Use one conversationTitle per conversation.
@@ -142,22 +146,20 @@ export const SERVER_INSTRUCTIONS = `Mnemia uses spaced repetition. The person ch
   only after approval. Archive, restore or unlink only when asked/confirmed. Link prerequisites and
   contrasts in add_ideas (or link_ideas); use "related" sparingly.
 - Before explaining a concept where prior knowledge helps, call get_learning_context with goal "teach" (or
-  "explain"), concise topic and foundation terms across all notebooks. Skip for routine tasks, if declined, or during reviews. Do not
-  send chat text. Respect disabled/empty results without using other tools. Do not reuse history across topics.
-- Use get_learning_context for study advice, notebook health or voluntary analogy, connection, trade-off and
-  transfer (\`apply\`) exercises. Titles can reveal answers: never use during reviews or grade exercises.
+  "explain"), concise topic and foundation terms. Skip for routine tasks, if declined, or
+  during reviews. Do not send chat text. Respect disabled/empty results.
+- Also use it for study advice, notebook health or voluntary analogy, connection and transfer exercises. Titles can reveal answers: never use during reviews or grade exercises.
   Workflow skills: skill://mnemia/.
 - If the person opts into practice from get_stats, fetch practiceIdeaId with get_ideas. Ask a card in
-  practiceForm (or any saved one if none), hiding title and answer until they try, then show the answer.
+  practiceForm (or any), hiding title and answer until they try.
   Never record practice as a review.
 - Review: prefer start_review (optional \`minutes\`: 2/5/10 or \`allDue: true\`): answers stay hidden. Show only
   \`question\` (and its \`media\`), wait for the attempt, then reveal_answer and show the answer. The person grades:
-  pass their grade and the latest \`session\` to submit_grade, then ask the next \`question\`. resume_review continues
-  an unfinished session. If a form opens, they grade there. Without these tools, use get_review_session and
+  pass their grade and the latest \`session\` to submit_grade, then ask the next one. resume_review continues
+  a session. If a form opens, they grade there. Without these tools, use get_review_session and
   record_review (pass \`queue\`), showing only the question first. Never use get_ideas during review. On a repeated
-  miss (prior lapses or session failures), offer once to give a reason: forgot, confused, couldn't apply, didn't
-  understand or unclear question. Allow skipping. Pass \`failureReason\` only for \`again\` when voluntarily stated;
-  never infer it or persist chat text. Light: mental answer. Deep: written. If nothing is due, say why.`;
+  miss, offer once (skippable) to give a reason: forgot, confused, couldn't apply, didn't understand or unclear
+  question. Pass \`failureReason\` only for \`again\` when stated; never infer it or persist chat text. Light: mental answer. Deep: written. If nothing is due, say why.`;
 
 export interface MnemiaServerOptions {
   /** Reloj inyectable para pruebas. */
@@ -1042,7 +1044,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     // La lista cambia con la versión (esquemas de salida) y con el almacén (retomar repasos).
     // y con lo que dice el cliente de las vistas interactivas (MCP Apps).
     const uiMode = apps.listMode(context);
-    const listKey = `${toolsListKey}:${Number(structured)}:${Number(sessionsPersist)}:${Number(apps.enabled)}:${uiMode}`;
+    const listKey = `${toolsListKey}:${Number(structured)}:${Number(sessionsPersist)}:${Number(apps.enabled)}:${Number(store.vocabulary !== undefined)}:${uiMode}`;
     const cached = toolsListCache.get(listKey);
     if (cached) return cached;
     const result = (await next(request, context)) as { tools?: Record<string, unknown>[] } & Record<string, unknown>;
@@ -1157,7 +1159,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     {
       title: "List notebooks",
       description:
-        "Lists the notebooks with their optional description (`description`), the language their ideas are written in (`language`), how many active ideas they have, how many are due today and how many are waiting in the inbox.",
+        "Lists the notebooks with their optional description (`description`), the language their ideas are written in (`language`), how many active ideas they have, how many are due today and how many are waiting in the inbox. `vocabulary` marks the ones with vocabulary turned on.",
       annotations: {
         title: "List notebooks",
         readOnlyHint: true,
@@ -1195,6 +1197,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
           }
         }
       }
+      const withVocabulary = new Set(await store.vocabulary?.listVocabularyNotebooks());
       return json(
         notebooks.map((n) => {
           const c = counts.get(n.id);
@@ -1207,6 +1210,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
             due: c?.due ?? 0,
             new: c?.fresh ?? 0,
             inbox: c?.inbox ?? 0,
+            ...(withVocabulary.has(n.id) ? { vocabulary: true } : {}),
           };
         }),
       );
@@ -2728,11 +2732,12 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       },
     },
     async () => {
-      const [notebooks, ideas, reviews, settings] = await Promise.all([
+      const [notebooks, ideas, reviews, settings, termReviews] = await Promise.all([
         store.listNotebooks(),
         listOutlines(store),
         store.listReviews(),
         store.getSettings(),
+        store.vocabulary?.listTermReviewDates() ?? [],
       ]);
       const at = now();
       const existingIdeaIds = new Set(ideas.map((i) => i.idea.id));
@@ -2745,7 +2750,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         inbox: ideas.filter((i) => i.status === "inbox").length,
         cards: ideas.reduce((n, i) => n + i.idea.cards.length, 0),
         reviews: reviews.length,
-        streak: settings.timeZone ? streak(reviews, at, { timeZone: settings.timeZone }) : null,
+        streak: settings.timeZone ? streak([...reviews, ...termReviews], at, { timeZone: settings.timeZone }) : null,
         progress: learningProgress(ideas, reviews, at, settings.timeZone),
         weekly: weeklySummary(ideas, liveReviews, at, {
           timeZone: settings.timeZone,
@@ -2756,6 +2761,8 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       });
     },
   );
+
+  registerVocabularyTools(server, store, now);
 
   if (mediaHost) {
     server.registerTool(

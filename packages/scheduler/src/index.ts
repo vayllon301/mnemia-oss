@@ -22,3 +22,4 @@ export {
 } from "./time.js";
 export * from "./progress.js";
 export * from "./weekly.js";
+export * from "./vocabulary.js";

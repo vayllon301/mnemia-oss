@@ -54,10 +54,10 @@ describe("anotaciones de herramientas MCP", () => {
 
   it("expone anotaciones completas y coherentes en cada herramienta", async () => {
     const tools = await listToolsFor();
-    expect(tools).toHaveLength(23);
+    expect(tools).toHaveLength(29);
     // Con MCP Apps, además, las tres herramientas que solo llama la vista.
     const withApps = await listToolsFor({}, WITH_APPS);
-    expect(withApps).toHaveLength(26);
+    expect(withApps).toHaveLength(32);
     const appTools = byNameOf(withApps);
     expect(appTools.get("app_submit_grade")).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false });
     expect(appTools.get("app_accept_ideas")).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false });
@@ -134,7 +134,7 @@ describe("anotaciones de herramientas MCP", () => {
         },
       },
     });
-    expect(tools).toHaveLength(26);
+    expect(tools).toHaveLength(32);
     const byName = new Map(tools.map((t) => [t.name, t.annotations]));
     expect(byName.get("save_diagram")).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
     expect(byName.get("create_image_upload_link")).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });

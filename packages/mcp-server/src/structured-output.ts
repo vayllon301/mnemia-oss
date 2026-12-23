@@ -56,7 +56,7 @@ const OUTPUT_SCHEMAS: Record<string, { schema: Schema; wrap?: string }> = {
       {
         notebooks: arrayOf(
           object(
-            { id: str, title: str, description: str, language: str, ideas: count, due: count, new: count, inbox: count },
+            { id: str, title: str, description: str, language: str, ideas: count, due: count, new: count, inbox: count, vocabulary: bool },
             ["id", "title", "language", "ideas", "due", "new", "inbox"],
           ),
         ),

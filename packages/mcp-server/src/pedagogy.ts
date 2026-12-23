@@ -79,6 +79,8 @@ Key terms (optional)
 - Pick the established names of concepts that the conversation explained and that the person needs to read, discuss or
   look up the subject: usually none or one per idea. Leave out product, file and variable names, everyday words and
   terms the person already used correctly.
+- If the notebook has vocabulary turned on ("vocabulary" in list_notebooks), or the person wants a list of words or
+  acronyms to memorize, save the terms with add_terms instead of adding these cards: they are reviewed apart.
 - A term belongs to the idea that explains it, never to an idea of its own just for the word. Add one "recall" card to
   that idea, after its "recall" card on the mechanism and without replacing any other card. This card goes from the
   description to the name, "What is [description] called?": the description is precise enough that no other term fits,

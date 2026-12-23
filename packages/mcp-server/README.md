@@ -62,6 +62,7 @@ and asks for its name. This is an experiment and is off unless you ask for it.
 | Proposals | `add_ideas`, `list_inbox`, `accept_ideas`, `archive_ideas`, `restore_ideas` |
 | Ideas | `list_ideas`, `get_ideas`, `update_idea`, `add_cards`, `link_ideas`, `unlink_ideas` |
 | Reviews | `start_review`, `reveal_answer`, `submit_grade`, `resume_review`; classic `get_review_session`, `record_review`; `get_stats` |
+| Vocabulary | `list_terms`, `add_terms`, `accept_terms`, `discard_terms`, `get_vocabulary_session`, `record_term_review` |
 | Study advice and exercises | `get_learning_context` |
 | Settings | `get_settings`, `update_settings` |
 | Media *(when a host attaches `media`)* | `save_diagram`, `create_image_upload_link`, `upload_image` (`io.modelcontextprotocol/files`) |
@@ -74,6 +75,14 @@ records your grade and returns the next question. The server derives each review
 id from the session, so a retried `submit_grade` never records a review twice.
 The classic `get_review_session` returns every card with its answer up front and
 stays for clients that already use it.
+
+**Vocabulary is separate from ideas.** A notebook can also keep terms: acronyms and
+new words with their meaning. It is off in each notebook until you ask for it. Proposed
+terms wait until you accept them, and can be kept for lookup only. Each term has one
+FSRS schedule, shared by both directions (from the term to its meaning and back), and
+is reviewed with `get_vocabulary_session` and `record_term_review`, never among the
+ideas. A term that is not due can be practiced, and practice is not recorded. A `Store`
+without the optional `vocabulary` member does not offer these tools.
 
 **Continue a review anywhere.** With the included stores, a session lives in the
 data file and `session` is a short token (`ms1.<id>.<step>`). `resume_review`

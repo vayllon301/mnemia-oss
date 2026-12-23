@@ -11,7 +11,7 @@
  * Vocabulario (código → producto): Notebook → cuaderno, Idea → idea,
  * Card → tarjeta, Form → forma, rubric → rúbrica, topics → temas,
  * Link → enlace, Review → repaso, Grade → calificación, Pace → ritmo,
- * Collection → colección.
+ * Collection → colección, Term → término.
  *
  * Los mensajes de validación van en inglés, como los de Zod: son para quien
  * programa. Las apps dicen los suyos en el idioma de la persona.
@@ -237,6 +237,45 @@ export const Notebook = z.object({
 });
 export type Notebook = z.infer<typeof Notebook>;
 
+/** Longitud máxima de cada texto de un término. */
+export const MAX_TERM_LENGTH = 120;
+export const MAX_MEANING_LENGTH = 600;
+
+const termContent = {
+  /** La palabra, las siglas o la expresión, tal como se escribe. */
+  term: Text.max(MAX_TERM_LENGTH),
+  /** Qué quiere decir; en unas siglas, también su desarrollo. */
+  meaning: Text.max(MAX_MEANING_LENGTH),
+  /** Una frase en la que se usa. */
+  example: Text.max(MAX_MEANING_LENGTH).optional(),
+};
+
+/**
+ * Un término del vocabulario de un cuaderno: una palabra o unas siglas con su
+ * significado. No es una idea: no lleva rúbrica ni tarjetas y se repasa aparte.
+ */
+export const Term = z.object({
+  id: Id,
+  notebookId: Id,
+  ...termContent,
+  /** La idea que lo explica, si está guardada. Quien lee debe aceptar que ya no exista. */
+  ideaId: Id.optional(),
+  /** `false`: solo consulta; se queda en el vocabulario y no se repasa. */
+  review: z.boolean().default(true),
+  source: Source.optional(),
+  createdAt: Timestamp,
+  updatedAt: Timestamp.optional(),
+});
+export type Term = z.infer<typeof Term>;
+
+/** Situación de un término: propuesto por la IA y sin decidir, o ya en el vocabulario. */
+export const TermStatus = z.enum(["proposed", "active"]);
+export type TermStatus = z.infer<typeof TermStatus>;
+
+/** Qué se enseña al preguntar por un término: el término (se recuerda el significado) o el significado (se recuerda el término). */
+export const TermPrompt = z.enum(["term", "meaning"]);
+export type TermPrompt = z.infer<typeof TermPrompt>;
+
 /** Lo que la persona decide tras responder: otra vez, difícil, bien, fácil. */
 export const Grade = z.enum(["again", "hard", "good", "easy"]);
 export type Grade = z.infer<typeof Grade>;
@@ -375,6 +414,23 @@ export const Review = z
   })
   .superRefine(checkReview);
 export type Review = z.infer<typeof Review>;
+
+/** Una respuesta de la persona sobre un término que tocaba. Va aparte de los repasos de ideas. */
+export const TermReview = z.object({
+  /** Id único: evita contar dos veces el mismo repaso si se reintenta. */
+  id: Id,
+  termId: Id,
+  prompt: TermPrompt,
+  grade: Grade,
+  reviewedAt: Timestamp,
+});
+export type TermReview = z.infer<typeof TermReview>;
+
+/**
+ * Clave con la que dos términos de un cuaderno son el mismo: sin distinguir mayúsculas ni espacios de más. Los
+ * acentos sí cuentan («papa» y «papá»).
+ */
+export const termKey = (term: string): string => term.normalize("NFC").trim().replace(/\s+/g, " ").toLowerCase();
 
 /** Al sincronizar, la tarjeta guardada puede determinar la forma que falta. */
 export const PushReview = z.object({ ...Review.shape, form: Form.optional() }).superRefine(checkReview);
