@@ -117,7 +117,10 @@ without the optional session methods keeps the self-contained `mr1.` tokens, and
 tools (`list_notebooks`, `list_ideas`, `get_ideas`, `list_inbox`, `get_stats`,
 `start_review`, `reveal_answer`, `submit_grade`, `resume_review`) declare an
 `outputSchema` and return the same JSON in `structuredContent` and in the text
-content. Arrays are wrapped in an object (`{ notebooks }`, `{ ideas }`). Older
+content. Arrays are wrapped in an object (`{ notebooks }`, `{ ideas }`). For each
+idea, `list_ideas` only guarantees `id`, `title`, `topics` and `status`; it also
+sends `notebookId`, `forms`, `links`, `phase` and `due`, but do not rely on them:
+a later version may drop them to keep the list short. Older
 clients, and HTTP requests without the `MCP-Protocol-Version` header, get the text
 only. On protocol `2026-07-28`, `tools/list`, `prompts/list` and
 `server/discover` carry a one-hour cache hint scoped to the caller (`private`):

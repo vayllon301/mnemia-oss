@@ -5,7 +5,7 @@ import { createMcpHandler } from "@modelcontextprotocol/server";
 import { createMnemiaServer, EXTRACT_IDEAS_GUIDE, SERVER_INSTRUCTIONS, type MnemiaServerOptions } from "./server.js";
 import { handleMcpRequest } from "./http.js";
 import { memoryStore } from "./store.js";
-import { ACTIVITY_GOALS, guides, learningPromptText, PROMPTS, SKILLS, skillMarkdown } from "./pedagogy.js";
+import { ACTIVITY_GOALS, CAPTURE_INVITATION, guides, learningPromptText, PROMPTS, SKILLS, skillMarkdown } from "./pedagogy.js";
 import { SKILLS_BASE_URI } from "./skills.js";
 
 async function connect(opts: MnemiaServerOptions = {}, legacy = false) {
@@ -105,6 +105,11 @@ describe("skills pedagógicas por MCP", () => {
 
   it("las skills mantienen las reglas que no se negocian", () => {
     const body = (name: string) => SKILLS.find((s) => s.name === name)!.body;
+    expect(SERVER_INSTRUCTIONS).toContain(CAPTURE_INVITATION);
+    expect(body("capture-learning")).toContain(CAPTURE_INVITATION);
+    expect(CAPTURE_INVITATION).toContain("Offer a way to skip, then wait");
+    expect(CAPTURE_INVITATION).toContain("Never grade or store the attempt");
+    expect(EXTRACT_IDEAS_GUIDE).toContain("Wait for explicit approval before add_ideas");
     const review = body("review-session");
     for (const tool of ["start_review", "reveal_answer", "submit_grade", "get_review_session", "record_review"]) expect(review).toContain(tool);
     expect(review).toContain("Never infer it");

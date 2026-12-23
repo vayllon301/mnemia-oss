@@ -82,7 +82,10 @@ const OUTPUT_SCHEMAS: Record<string, { schema: Schema; wrap?: string }> = {
               phase: str,
               due: str,
             },
-            ["id", "notebookId", "title", "topics", "forms", "links", "status", "phase", "due"],
+            // Lo que hace falta para buscar duplicados. El resto se sigue enviando, pero deja de prometerse para
+            // poder quitarlo: los clientes validan cada resultado con el esquema que guardaron, así que solo se
+            // puede dejar de enviar cuando ya no quede ninguno con la lista anterior, que lo exigía todo.
+            ["id", "title", "topics", "status"],
           ),
         ),
       },

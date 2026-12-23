@@ -72,7 +72,7 @@ import {
   type ReviewSessionState,
 } from "./review-session.js";
 import { goals, learningContextSteps } from "./learning-context.js";
-import { UNPERSONALIZED_GOALS } from "./pedagogy.js";
+import { CAPTURE_INVITATION, UNPERSONALIZED_GOALS } from "./pedagogy.js";
 import { isMemoryGoal, learningMemory } from "./learning-memory.js";
 import { attachPedagogy } from "./skills.js";
 import { createReviewSessions, isSessionFinished, reconcileForResume, sameSessionState, type SessionHandle } from "./review-store.js";
@@ -118,13 +118,11 @@ const unknownNotebook = (id: string) =>
 /** Guía para que la IA saque buenas ideas de la conversación (su fuente está con las skills, en `pedagogy.ts`). */
 export { EXTRACT_IDEAS_GUIDE } from "./pedagogy.js";
 
-const VOCABULARY_INSTRUCTIONS = `- Vocabulary (acronyms, new words), apart from ideas: if on (\`vocabulary\` in list_notebooks) or asked, preview
-  terms, then add_terms; accept_terms only chosen ones. Review: get_vocabulary_session, ask \`question\`, wait, show
-  \`answer\`, record_term_review with their grade.
+const VOCABULARY_INSTRUCTIONS = `- Vocabulary is separate. If enabled (vocabulary in list_notebooks) or requested, preview terms before add_terms.
+  Only accept_terms they choose. get_vocabulary_session: ask question, wait, show answer, record_term_review with their grade.
 `;
-const PERSONALIZED_INSTRUCTIONS = `- Before explaining a concept where prior knowledge helps, call get_learning_context with goal "teach" (or
-  "explain"), concise topic and foundation terms. Skip for routine tasks, if declined, or during reviews. Do not
-  send chat text. Respect disabled/empty results.
+const PERSONALIZED_INSTRUCTIONS = `- Before explaining a concept where prior knowledge helps, use get_learning_context (teach or explain, brief topic,
+  foundation terms, never chat text). Skip routine tasks, refusals and reviews. Respect disabled/empty results.
 `;
 
 /**
@@ -145,45 +143,41 @@ export interface OfferedFeatures {
  *
  * Los saltos de línea son solo para leerlo aquí: se mandan como espacios.
  */
-export const serverInstructions = ({ vocabulary, personalized }: OfferedFeatures): string => `Mnemia uses spaced repetition. The person chooses what to save and grades each review.
+export const serverInstructions = ({ vocabulary, personalized }: OfferedFeatures): string => `Mnemia: spaced repetition. The person chooses ideas and grades reviews.
 - English here does not set the language you use. Talk to the person in their own language. Write ideas and cards
-  in the language of the notebook (prefer existing ideas over metadata). For a new notebook, use the language of
-  the conversation. Ask review questions in their card's language.
-- Use notebook ids from list_notebooks. Check descriptions and list_ideas to match depth and avoid duplicates.
-- Offer to save ideas when asked or after learning. Prefer 1-2 ideas (up to 10 for dense study). If nothing
-  changed understanding, say so. Generalize examples/bugs into mechanisms, trade-offs, failure modes
-  or rules. Skip trivia, lookup details and prior knowledge; say what you omitted. Split lists into linked ideas or
-  one principle.
-- Writing ideas: \`title\` states the principle; \`rubric\` has 1-3 non-obvious criteria separating understanding
-  from vague answers. Start with a \`recall\` card and add a complementary one for conceptual/procedural ideas.
-  Forms: \`recall\` (mechanism, cause, distinction or rule in 1-2 sentences — no bare definitions, yes/no or
-  binary guesses), \`apply\` (fresh concrete case, 1-2 sentences), \`explain\` (why/how in own
-  words), \`connect\` (contrast/link), \`tell\` (whole idea). Questions must stand alone and never leak answers in
-  wording or \`media\`.
+  in the language of the notebook (existing ideas override metadata). For a new notebook, use the language of the conversation.
+  Ask review questions in the card's language.
+- Get ids and descriptions from list_notebooks. Check list_ideas for depth and duplicates.
+- Offer 1-2 ideas on request or after learning (up to 10 for dense study). Say if nothing new was learned.
+  Generalize to mechanisms, trade-offs, failure modes or rules. Note skipped trivia, lookups and ideas known before this chat.
+  Split lists into linked ideas or one principle.
+- ${CAPTURE_INVITATION}
+- Title states the principle. Rubric: 1-3 non-obvious tests of understanding. Start with recall. Add a complementary
+  card for concepts and procedures. Recall (mechanism, cause, distinction or rule, no bare definitions or binary guesses)
+  and apply (new case) take 1-2 sentences. Other forms: explain (why/how in own words), connect (contrast/link),
+  tell (whole idea). Questions stand alone. Never leak answers in text or media.
 - Never ask for a term's name in a card unless the person or notebook description asks for key terms. Then the idea
   that explains it gets a second \`recall\` card: "What is [description] called?"; answer: only the term.
-${vocabulary ? VOCABULARY_INSTRUCTIONS : ""}- Preview proposals before add_ideas; nothing activates until accepted. If add_ideas returns warnings (including
-  overlaps), nothing saved: enrich existing ideas via add_cards/update_idea after approval to keep progress, or fix
-  and retry. Use one conversationTitle per conversation.
-- Inbox: accept_ideas or archive_ideas only for chosen ideas, passing \`expectedUpdatedAt\` from list_inbox. Re-show
-  \`stale\` ideas first.
-- Improve ideas: read with get_ideas, keep language, show before/after, and call update_idea with \`expectedUpdatedAt\`
-  only after approval. Archive, restore or unlink only when asked/confirmed. Link prerequisites and
-  contrasts in add_ideas (or link_ideas); use "related" sparingly.
+${vocabulary ? VOCABULARY_INSTRUCTIONS : ""}- Preview ideas and cards. Wait for explicit approval before add_ideas. Reuse conversationTitle per chat.
+  Warnings save nothing. Fix and retry or, for overlaps, preserve progress via approved add_cards/update_idea.
+- Only accepted ideas activate. For chosen ideas only, accept_ideas or archive_ideas with expectedUpdatedAt from
+  list_inbox. Re-show stale ideas first.
+- Edits: get_ideas, keep language, show before/after, await approval, then update_idea with expectedUpdatedAt.
+  Archive, restore or unlink only on request/confirmation. Link prerequisites and contrasts via add_ideas or
+  link_ideas. Use "related" sparingly.
 ${personalized ? PERSONALIZED_INSTRUCTIONS : ""}- ${personalized ? "Also use it" : "Use get_learning_context"} for study advice, notebook health or voluntary analogy,
   connection and transfer exercises. Titles can reveal answers: never use during reviews or grade exercises.
   Workflow skills: skill://mnemia/.
-- If the person opts into practice from get_stats, fetch practiceIdeaId with get_ideas. Ask a card in
-  practiceForm (or any), hiding title and answer until they try.
+- Optional practice from get_stats: if agreed, fetch practiceIdeaId via get_ideas. Ask a card in practiceForm (or any).
+  Hide title and answer until they try.
   Never record practice as a review.
-- Review: prefer start_review (optional \`minutes\`: 2/5/10 or \`allDue: true\`): answers stay hidden. Show only
-  \`question\` (and its \`media\`), wait for the attempt, then reveal_answer and show the answer. The person grades:
-  pass their grade and the latest \`session\` to submit_grade, then ask the next one. resume_review continues
-  a session. If a form opens, they grade there. Without these, use get_review_session and
-  record_review (pass \`queue\`), showing only the question first. Never use get_ideas during review. On a repeated
-  miss, offer once (skippable) to give a reason: forgot, confused, couldn't apply, didn't understand or unclear
-  question. Pass \`failureReason\` only for \`again\` when stated; never infer it or persist chat text. Light: mental
-  answer. Deep: written. If nothing is due, say why.`.replace(/\n {2}/g, " ");
+- Review: prefer start_review (optional minutes: 2/5/10 or allDue: true). Resume interrupted sessions with resume_review.
+  Show only question and media, wait for an attempt, then reveal_answer and show it. Pass their grade and latest
+  session to submit_grade before asking the next question. If a form opens, they grade there. Fallback:
+  get_review_session and record_review (pass queue), question alone first. Never use get_ideas during review.
+  On repeated misses ask once (skippable) why: forgot, confused, couldn't apply, didn't understand or unclear question.
+  Pass failureReason only if stated for again. Never infer it or store chat text. Light: mental answer. Deep: written.
+  If nothing is due, say why.`.replace(/\n {2}/g, " ");
 
 /** Las instrucciones de quien no ha cambiado nada: sin vocabulario y con explicaciones personalizadas. */
 export const SERVER_INSTRUCTIONS = serverInstructions({ vocabulary: false, personalized: true });
