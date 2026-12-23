@@ -549,6 +549,12 @@ function latestStateReviewMs(items: readonly ScheduledIdea[], nowMs: number): nu
   return Number.isFinite(latest) ? latest : undefined;
 }
 
+/**
+ * Ideas con evidencia de recuperación en `recall`. Solo se pregunta por las candidatas a puente, así que en vez de un
+ * conjunto con todas puede ser quien lo consulte una a una.
+ */
+export type RecalledIds = Pick<ReadonlySet<string>, "has">;
+
 export interface BridgeSelection {
   item: ScheduledIdea;
   card: Card;
@@ -562,7 +568,7 @@ export interface BridgeOptions {
    * No basta con que la idea esté en fase `review`: tiene que haber acertado
    * alguna vez una tarjeta de recordar.
    */
-  recalledIds: ReadonlySet<string>;
+  recalledIds: RecalledIds;
   /**
    * Instante del repaso más reciente de cualquier idea de la cuenta (ver
    * `lastReviewedAt`). Si se omite (`undefined`), se toma el `state.lastReview`
@@ -649,7 +655,7 @@ export interface PlanSessionOptions extends SessionOptions {
   /** Tamaño de sesión ligera de los ajustes (por defecto `LIGHT_SESSION_SIZE`). */
   sessionSize?: number;
   /** Ideas con evidencia de recuperación en `recall`, para reservar tarjeta puente en ligero. */
-  recalledIds?: ReadonlySet<string>;
+  recalledIds?: RecalledIds;
   /**
    * Instante del repaso más reciente de cualquier idea de la cuenta (ver
    * `lastReviewedAt`), para no reservar como puente ideas que ya estaban

@@ -1,18 +1,16 @@
 import type { FailureReason, Review } from "@mnemia/format";
 import { DISABLED_GUIDE, guides } from "./pedagogy.js";
+import { runSteps, type RunSteps, type Steps } from "./steps.js";
 import { listOutlines, type Store, type StoredIdea } from "./store.js";
+import { topicWords } from "./text.js";
 
 // Match whole words/phrases. The agent supplies domain vocabulary (including
 // foundations in the learner's language), not the conversation or a user profile.
-const words = (s: string) =>
-  s
-    .normalize("NFD")
-    .replace(/\p{M}/gu, "")
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}+#]+/gu, " ")
-    .trim();
+const words = topicWords;
 
 const MAX_TEACH_IDEAS = 5;
+/** Ideas compared with the topic between two pauses. */
+const IDEAS_PER_STEP = 500;
 
 const disabled = {
   goal: "teach",
@@ -63,11 +61,11 @@ export interface IdeaMatch {
  * título > tema o rúbrica), después las que solo coinciden con algún término. Coincidencias de frase entera,
  * sin semántica: la IA comprueba después si de verdad tienen que ver.
  */
-export function matchIdeas(
+export function* matchIdeas(
   active: StoredIdea[],
   topic: string,
   terms: string[],
-): { topicMatches: IdeaMatch[]; termMatches: IdeaMatch[] } {
+): Steps<{ topicMatches: IdeaMatch[]; termMatches: IdeaMatch[] }> {
   const topicWord = words(topic);
   const termWords = [...new Set(terms.map(words).filter((w) => w && w !== topicWord))];
   const topicPadded = topicWord ? ` ${topicWord} ` : "";
@@ -78,6 +76,7 @@ export function matchIdeas(
 
   if (topicWord || termNeedles.length > 0) {
     for (let index = 0; index < active.length; index += 1) {
+      if (index % IDEAS_PER_STEP === 0) yield;
       const entry = normalizeIdea(active[index]!, index);
       const topicField = topicWord ? fieldMatchScore(entry, topicWord, topicPadded) : 0;
 
@@ -134,6 +133,7 @@ export async function teachingContext(
   terms: string[],
   limit: number,
   notebookId?: string,
+  run: RunSteps = async (steps) => runSteps(steps),
 ) {
   if ((await store.getSettings()).personalizedExplanations === false) return disabled;
   const maxItems = Math.max(0, Math.min(limit, MAX_TEACH_IDEAS));
@@ -141,7 +141,7 @@ export async function teachingContext(
   const byId = new Map(active.map((i) => [i.idea.id, i]));
 
   const { topicMatches, termMatches } =
-    maxItems > 0 ? matchIdeas(active, topic, terms) : { topicMatches: [], termMatches: [] };
+    maxItems > 0 ? await run(matchIdeas(active, topic, terms)) : { topicMatches: [], termMatches: [] };
 
   // Ranking order: exact topic matches > term matches > direct prerequisite/contrast neighbors.
   // Never pad with unrelated ideas and never exceed 5 items.

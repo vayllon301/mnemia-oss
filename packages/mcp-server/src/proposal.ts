@@ -1,4 +1,5 @@
 import type { Form, Media } from "@mnemia/format";
+import { hasMoreWordsThan, normalizeForMatch } from "./text.js";
 
 /**
  * Avisos sobre una propuesta de ideas antes de guardarla.
@@ -34,15 +35,6 @@ export interface ProposedIdea {
 export interface ProposalWarningOptions {
   /** Visible text extracted from hosted SVG diagrams by URL, to catch prompt spoilers. */
   svgTextByUrl?: ReadonlyMap<string, string> | undefined;
-}
-
-function normalizeForMatch(text: string): string {
-  return text
-    .normalize("NFKD")
-    .replace(/\p{Diacritic}/gu, "")
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, " ")
-    .trim();
 }
 
 const STOPWORDS = new Set([
@@ -254,8 +246,7 @@ const ASKS_FOR_LIST = WORDINGS.map(({ always, list, determiner, name, and, lead,
 });
 
 export function asksForList(prompt: string): boolean {
-  const text = prompt.normalize("NFC").replace(/\s+/g, " ");
-  return ASKS_FOR_LIST.some((pattern) => pattern.test(text));
+  return asksForListNfc(prompt.normalize("NFC"));
 }
 
 const YES_NO_ANSWERS = new Set([
@@ -286,6 +277,8 @@ export function isYesNoAnswer(answer: string): boolean {
   return YES_NO_ANSWERS.has(normalizeForMatch(answer));
 }
 
+/** Longer answers are never taken for one of the options in the question. */
+const MAX_CHOICE_WORDS = 4;
 const LEADING_ARTICLE = /^(?:a|an|the|el|la|un|una|um|uma|le|une|der|die|das|ein|eine) /;
 const PORTUGUESE_CUE = /[ãõç]|(?<![\p{L}\p{N}])(?:é|em|onde|um|uma|qual|quais|nao|sao|voce|pelo|pela|dos|das)(?![\p{L}\p{N}])/iu;
 const CHOICE_CONNECTOR_WITH_O = /(?<![\p{L}\p{N}])(?:or|o|ou|oder)(?![\p{L}\p{N}])/giu;
@@ -294,7 +287,7 @@ const CHOICE_CONNECTOR_NO_O = /(?<![\p{L}\p{N}])(?:or|ou|oder)(?![\p{L}\p{N}])/g
 function isBinaryChoiceNorm(prompt: string, promptNfc: string, normAns: string): boolean {
   if (normAns.length < 2 || STOPWORDS.has(normAns)) return false;
   const ansWords = normAns.split(" ");
-  if (ansWords.length > 4) return false;
+  if (ansWords.length > MAX_CHOICE_WORDS) return false;
   const stripped = normAns.replace(LEADING_ARTICLE, "");
   const ansForms = stripped !== normAns && stripped.length >= 2 && !STOPWORDS.has(stripped) ? [normAns, stripped] : [normAns];
 
@@ -322,11 +315,14 @@ function isBinaryChoiceNorm(prompt: string, promptNfc: string, normAns: string):
  * of the two options from the prompt without explaining why.
  */
 export function isBinaryChoicePrompt(prompt: string, answer: string): boolean {
+  if (hasMoreWordsThan(answer, MAX_CHOICE_WORDS)) return false;
   return isBinaryChoiceNorm(prompt, prompt.normalize("NFC"), normalizeForMatch(answer));
 }
 
+const UNEVEN_SPACES = /[^\S ]| {2}/;
+
 function asksForListNfc(promptNfc: string): boolean {
-  const text = promptNfc.replace(/\s+/g, " ");
+  const text = UNEVEN_SPACES.test(promptNfc) ? promptNfc.replace(/\s+/g, " ") : promptNfc;
   return ASKS_FOR_LIST.some((pattern) => pattern.test(text));
 }
 
@@ -401,10 +397,14 @@ export function hasIdeaWarnings(idea: ProposedIdea): boolean {
     if (asksForListNfc(promptNfc)) return true;
     if (card.answer !== undefined) {
       if (card.answer.length > MAX_ANSWER_LENGTH) return true;
-      const normAns = normalizeForMatch(card.answer);
-      if (YES_NO_ANSWERS.has(normAns) && !card.prompt.includes("`")) return true;
-      if (isBinaryChoiceNorm(card.prompt, promptNfc, normAns)) return true;
+      // A bare yes/no or one of two options is a short answer: the others need no folding.
+      if (!hasMoreWordsThan(card.answer, MAX_CHOICE_WORDS)) {
+        const normAns = normalizeForMatch(card.answer);
+        if (YES_NO_ANSWERS.has(normAns) && !card.prompt.includes("`")) return true;
+        if (isBinaryChoiceNorm(card.prompt, promptNfc, normAns)) return true;
+      }
       if (card.media?.length) {
+        const normAns = normalizeForMatch(card.answer);
         for (const item of card.media) {
           if (item.alt && svgRevealsNormAnswer(item.alt, normAns)) return true;
         }

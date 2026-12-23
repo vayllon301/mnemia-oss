@@ -1,6 +1,8 @@
 import type { Card, FailureReason, Form, Idea, IdeaStatus, Link, Review } from "@mnemia/format";
 import { repeatedFirstMisses, type SchedulingState } from "@mnemia/scheduler";
 import { hasIdeaWarnings, isBinaryChoicePrompt, svgRevealsAnswer, type ProposedCard, type ProposedIdea } from "./proposal.js";
+import { runSteps, type Steps } from "./steps.js";
+import { exactKey, hasMoreWordsThan, normalizeText } from "./text.js";
 
 /**
  * Pure, bounded notebook health and duplicate detection shared between the MCP
@@ -134,20 +136,6 @@ const STOPWORDS = new Set([
   "wie", "was", "wer", "warum", "sind", "ist", "war", "kann", "konnen", "wird", "werden", "auch", "noch", "nur",
 ]);
 
-function normalizeText(text: string): string {
-  return text
-    .normalize("NFKD")
-    .replace(/\p{Diacritic}/gu, "")
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}+#]+/gu, " ")
-    .trim();
-}
-
-function exactKey(text: string): string {
-  // Not `replace`: V8 keeps its result as a chain of pieces, some 3 KB per key, and health checks hold one for every card.
-  return text.trim().normalize("NFC").toLowerCase().split(/\s+/).join(" ");
-}
-
 function contentTokens(text: string): string[] {
   const norm = normalizeText(text);
   if (!norm) return [];
@@ -174,26 +162,39 @@ function jaccard(shared: number, sizeA: number, sizeB: number): number {
   return union <= 0 ? 0 : shared / union;
 }
 
+const NO_IDS: ReadonlySet<string> = new Set();
+
+/** What an overlap check needs beyond the titles. Few pairs get that far, so it is worked out on first use. */
+class IdeaBody {
+  #tokens: string[] | undefined;
+  #tokenSet: Set<string> | undefined;
+  #topicSet: Set<string> | undefined;
+  constructor(
+    private readonly title: string,
+    private readonly rubric: readonly string[],
+    private readonly topics: readonly string[],
+  ) {}
+  get tokens(): string[] {
+    return (this.#tokens ??= contentTokens([this.title, ...this.rubric].join(" ")));
+  }
+  get tokenSet(): ReadonlySet<string> {
+    return (this.#tokenSet ??= new Set(this.tokens));
+  }
+  get topicSet(): ReadonlySet<string> {
+    return (this.#topicSet ??= new Set(this.topics.map(exactKey).filter(Boolean)));
+  }
+}
+
 interface IndexedIdea {
-  index: number;
   ideaId: string;
   notebookId: string;
   title: string;
   status: IdeaStatus;
   exactTitle: string;
   titleTokens: string[];
-  bodyTokens: string[];
-  bodyTokenSet: Set<string>;
-  topicSet: Set<string>;
-  promptKeys: Set<string>;
-  contrastIds: Set<string>;
-}
-
-interface IdeaSearchIndex {
-  items: IndexedIdea[];
-  byExactTitle: Map<string, number[]>;
-  byExactPrompt: Map<string, number[]>;
-  byToken: Map<string, number[]>;
+  body: IdeaBody;
+  promptKeys: readonly string[];
+  contrastIds: ReadonlySet<string>;
 }
 
 const exactPromptKeys = (idea: Pick<Idea, "cards">): string[] => [
@@ -206,168 +207,145 @@ export const cardTextCheck = (idea: Idea): CardTextCheck => ({
   promptKeys: exactPromptKeys(idea),
 });
 
-function buildIndexedIdea(item: HealthIdeaInput, index: number, checks?: AnalyzeHealthOptions["cardChecks"]): IndexedIdea {
-  const { idea, status } = item;
-  const titleTokens = contentTokens(idea.title);
-  const bodyTokens = contentTokens([idea.title, ...idea.rubric].join(" "));
-  const promptKeys = new Set(checks?.get(idea.id)?.promptKeys ?? exactPromptKeys(idea));
-  const contrastIds = new Set<string>();
-  for (const link of idea.links) {
-    if (link.type === "contrast") contrastIds.add(link.ideaId);
-  }
+function contrastIdsOf(links: readonly Link[]): ReadonlySet<string> {
+  if (!links.some((l) => l.type === "contrast")) return NO_IDS;
+  return new Set(links.filter((l) => l.type === "contrast").map((l) => l.ideaId));
+}
+
+function indexedIdea(
+  { idea, status }: HealthIdeaInput,
+  exactTitle: string,
+  titleTokens: string[],
+  promptKeys: readonly string[],
+): IndexedIdea {
   return {
-    index,
     ideaId: idea.id,
     notebookId: idea.notebookId,
     title: idea.title,
     status,
-    exactTitle: exactKey(idea.title),
+    exactTitle,
     titleTokens,
-    bodyTokens,
-    bodyTokenSet: new Set(bodyTokens),
-    topicSet: new Set(idea.topics.map((t) => exactKey(t)).filter(Boolean)),
+    body: new IdeaBody(idea.title, idea.rubric, idea.topics),
     promptKeys,
-    contrastIds,
+    contrastIds: contrastIdsOf(idea.links),
   };
 }
 
-function buildSearchIndex(existing: readonly HealthIdeaInput[], checks?: AnalyzeHealthOptions["cardChecks"]): IdeaSearchIndex {
-  const capped = existing.length > MAX_INDEXED_IDEAS ? existing.slice(0, MAX_INDEXED_IDEAS) : existing;
-  const items = capped.map((item, idx) => buildIndexedIdea(item, idx, checks));
-  const byExactTitle = new Map<string, number[]>();
-  const byExactPrompt = new Map<string, number[]>();
-  const rawByToken = new Map<string, number[]>();
-
-  for (const entry of items) {
-    if (entry.exactTitle.length >= MIN_EXACT_TITLE_LEN) {
-      const list = byExactTitle.get(entry.exactTitle);
-      if (list) {
-        if (list.length < MAX_POSTINGS_PER_TOKEN) list.push(entry.index);
-      } else byExactTitle.set(entry.exactTitle, [entry.index]);
-    }
-    for (const pKey of entry.promptKeys) {
-      const list = byExactPrompt.get(pKey);
-      if (list) {
-        if (list.length < MAX_POSTINGS_PER_TOKEN) list.push(entry.index);
-      } else byExactPrompt.set(pKey, [entry.index]);
-    }
-    for (const token of entry.titleTokens) {
-      const list = rawByToken.get(token);
-      if (list) list.push(entry.index);
-      else rawByToken.set(token, [entry.index]);
-    }
-  }
-
-  // Drop ubiquitous tokens whose postings list exceeds the bound so candidate lookup stays O(1) amortized.
-  const byToken = new Map<string, number[]>();
-  for (const [token, postings] of rawByToken) {
-    if (postings.length <= MAX_POSTINGS_PER_TOKEN) byToken.set(token, postings);
-  }
-
-  return { items, byExactTitle, byExactPrompt, byToken };
-}
+const addPosting = (postings: Map<string, number[]>, key: string, index: number, max: number): void => {
+  const list = postings.get(key);
+  if (!list) postings.set(key, [index]);
+  else if (list.length < max) list.push(index);
+};
 
 interface CandidateQuery {
   exactTitle: string;
-  titleTokens: string[];
-  bodyTokens: string[];
-  topicSet: Set<string>;
-  promptKeys: string[];
+  titleTokens: readonly string[];
+  body: IdeaBody;
+  promptKeys: readonly string[];
   excludeId?: string | undefined;
   skipOverlapWith?: ReadonlySet<string> | undefined;
 }
 
-function queryIndex(index: IdeaSearchIndex, query: CandidateQuery, maxMatches = MAX_MATCHES_PER_ITEM): DuplicateMatch[] {
-  const bestByIdx = new Map<number, { kind: DuplicateMatchKind; score: number }>();
-  const record = (idx: number, kind: DuplicateMatchKind, score: number) => {
-    const prev = bestByIdx.get(idx);
-    if (!prev || score > prev.score) bestByIdx.set(idx, { kind, score });
-  };
+/** Inverted index over at most `MAX_INDEXED_IDEAS` ideas. */
+class IdeaSearchIndex {
+  readonly #items: IndexedIdea[] = [];
+  readonly #byExactTitle = new Map<string, number[]>();
+  readonly #byExactPrompt = new Map<string, number[]>();
+  /** One posting more than the bound tells ubiquitous tokens, which are ignored so a lookup stays O(1) amortized. */
+  readonly #byToken = new Map<string, number[]>();
+  /** Shared title tokens with each item in the current query; all zero between queries. */
+  readonly #shared = new Uint16Array(MAX_INDEXED_IDEAS);
 
-  if (query.exactTitle.length >= MIN_EXACT_TITLE_LEN) {
-    for (const idx of index.byExactTitle.get(query.exactTitle) ?? []) {
-      const target = index.items[idx]!;
-      if (query.excludeId !== undefined && target.ideaId === query.excludeId) continue;
-      record(idx, "exact_title", 1);
+  /** `tokens` are the title tokens to index: all of them unless the queries are already known. */
+  add(entry: IndexedIdea, tokens: readonly string[] = entry.titleTokens): void {
+    const index = this.#items.push(entry) - 1;
+    if (entry.exactTitle.length >= MIN_EXACT_TITLE_LEN) {
+      addPosting(this.#byExactTitle, entry.exactTitle, index, MAX_POSTINGS_PER_TOKEN);
     }
+    for (const key of entry.promptKeys) addPosting(this.#byExactPrompt, key, index, MAX_POSTINGS_PER_TOKEN);
+    for (const token of tokens) addPosting(this.#byToken, token, index, MAX_POSTINGS_PER_TOKEN + 1);
   }
 
-  for (const pKey of query.promptKeys) {
-    if (pKey.length < MIN_EXACT_PROMPT_LEN) continue;
-    for (const idx of index.byExactPrompt.get(pKey) ?? []) {
-      const target = index.items[idx]!;
-      if (query.excludeId !== undefined && target.ideaId === query.excludeId) continue;
-      record(idx, "same_prompt", 0.95);
+  /** Items sharing at least `MIN_OVERLAP_TOKENS` title tokens with the query, at most `MAX_CANDIDATES_PER_ITEM`. */
+  #overlapCandidates(titleTokens: readonly string[]): [index: number, shared: number][] {
+    const touched: number[] = [];
+    for (const token of titleTokens) {
+      const postings = this.#byToken.get(token);
+      if (!postings || postings.length > MAX_POSTINGS_PER_TOKEN) continue;
+      for (const index of postings) if (this.#shared[index]!++ === 0) touched.push(index);
     }
+    const candidates: [number, number][] = [];
+    for (const index of touched) {
+      const shared = this.#shared[index]!;
+      this.#shared[index] = 0;
+      if (shared >= MIN_OVERLAP_TOKENS) candidates.push([index, shared]);
+    }
+    if (candidates.length <= MAX_CANDIDATES_PER_ITEM) return candidates;
+    return candidates.sort((a, b) => b[1] - a[1] || a[0] - b[0]).slice(0, MAX_CANDIDATES_PER_ITEM);
   }
 
-  // Conservative token overlap: abstain unless both titles have >= MIN_OVERLAP_TOKENS distinctive tokens.
-  if (query.titleTokens.length >= MIN_OVERLAP_TOKENS) {
-    const sharedCounts = new Map<number, number>();
-    for (const token of query.titleTokens) {
-      const postings = index.byToken.get(token);
-      if (!postings) continue;
-      for (const idx of postings) {
-        sharedCounts.set(idx, (sharedCounts.get(idx) ?? 0) + 1);
+  query(query: CandidateQuery, maxMatches = MAX_MATCHES_PER_ITEM): DuplicateMatch[] {
+    const items = this.#items;
+    const bestByIdx = new Map<number, { kind: DuplicateMatchKind; score: number }>();
+    const isSelf = (target: IndexedIdea) => query.excludeId !== undefined && target.ideaId === query.excludeId;
+
+    if (query.exactTitle.length >= MIN_EXACT_TITLE_LEN) {
+      for (const idx of this.#byExactTitle.get(query.exactTitle) ?? []) {
+        if (!isSelf(items[idx]!)) bestByIdx.set(idx, { kind: "exact_title", score: 1 });
       }
     }
 
-    const candidates = [...sharedCounts.entries()]
-      .filter(([, shared]) => shared >= MIN_OVERLAP_TOKENS)
-      .sort((a, b) => b[1] - a[1] || a[0] - b[0])
-      .slice(0, MAX_CANDIDATES_PER_ITEM);
-
-    for (const [idx, sharedTitle] of candidates) {
-      if (bestByIdx.has(idx)) continue;
-      const target = index.items[idx]!;
-      if (query.excludeId !== undefined && target.ideaId === query.excludeId) continue;
-      if (query.skipOverlapWith?.has(target.ideaId) || (query.excludeId && target.contrastIds.has(query.excludeId))) {
-        continue;
+    for (const pKey of query.promptKeys) {
+      for (const idx of this.#byExactPrompt.get(pKey) ?? []) {
+        if (!bestByIdx.has(idx) && !isSelf(items[idx]!)) bestByIdx.set(idx, { kind: "same_prompt", score: 0.95 });
       }
-      const minLen = Math.min(query.titleTokens.length, target.titleTokens.length);
-      if (minLen < MIN_OVERLAP_TOKENS) continue;
-      const titleJaccard = jaccard(sharedTitle, query.titleTokens.length, target.titleTokens.length);
-      const titleOverlap = sharedTitle / minLen;
+    }
 
-      let matched = titleJaccard >= 0.6;
-      let score = titleJaccard;
+    // Conservative token overlap: abstain unless both titles have >= MIN_OVERLAP_TOKENS distinctive tokens.
+    if (query.titleTokens.length >= MIN_OVERLAP_TOKENS) {
+      for (const [idx, sharedTitle] of this.#overlapCandidates(query.titleTokens)) {
+        if (bestByIdx.has(idx)) continue;
+        const target = items[idx]!;
+        if (isSelf(target)) continue;
+        if (query.skipOverlapWith?.has(target.ideaId) || (query.excludeId && target.contrastIds.has(query.excludeId))) {
+          continue;
+        }
+        const minLen = Math.min(query.titleTokens.length, target.titleTokens.length);
+        const titleJaccard = jaccard(sharedTitle, query.titleTokens.length, target.titleTokens.length);
+        const titleOverlap = sharedTitle / minLen;
 
-      if (!matched && titleOverlap >= 0.75) {
-        const sharedBody = setOverlap(query.bodyTokens, target.bodyTokenSet);
-        const bodyJaccard = jaccard(sharedBody, query.bodyTokens.length, target.bodyTokens.length);
-        let sharedTopic = false;
-        for (const topic of query.topicSet) {
-          if (target.topicSet.has(topic)) {
-            sharedTopic = true;
-            break;
+        let matched = titleJaccard >= 0.6;
+        let score = titleJaccard;
+
+        if (!matched && titleOverlap >= 0.75) {
+          const sharedBody = setOverlap(query.body.tokens, target.body.tokenSet);
+          const bodyJaccard = jaccard(sharedBody, query.body.tokens.length, target.body.tokens.length);
+          const sharesTopic = () => [...query.body.topicSet].some((topic) => target.body.topicSet.has(topic));
+          if (bodyJaccard >= 0.45 || (titleJaccard >= 0.45 && sharesTopic())) {
+            matched = true;
+            score = Math.max(titleJaccard, Math.min(0.89, (titleOverlap + bodyJaccard) / 2));
           }
         }
-        if (bodyJaccard >= 0.45 || (sharedTopic && titleJaccard >= 0.45)) {
-          matched = true;
-          score = Math.max(titleJaccard, Math.min(0.89, (titleOverlap + bodyJaccard) / 2));
-        }
-      }
 
-      if (matched) {
-        record(idx, "overlap", Math.round(score * 100) / 100);
+        if (matched) bestByIdx.set(idx, { kind: "overlap", score: Math.round(score * 100) / 100 });
       }
     }
-  }
 
-  return [...bestByIdx.entries()]
-    .sort((a, b) => b[1].score - a[1].score || a[0] - b[0])
-    .slice(0, maxMatches)
-    .map(([idx, { kind, score }]) => {
-      const target = index.items[idx]!;
-      return {
-        ideaId: target.ideaId,
-        notebookId: target.notebookId,
-        title: target.title,
-        status: target.status,
-        kind,
-        score,
-      };
-    });
+    return [...bestByIdx.entries()]
+      .sort((a, b) => b[1].score - a[1].score || a[0] - b[0])
+      .slice(0, maxMatches)
+      .map(([idx, { kind, score }]) => {
+        const target = items[idx]!;
+        return {
+          ideaId: target.ideaId,
+          notebookId: target.notebookId,
+          title: target.title,
+          status: target.status,
+          kind,
+          score,
+        };
+      });
+  }
 }
 
 export interface DuplicateSearch {
@@ -385,24 +363,30 @@ export function duplicateSearch(
   options: { excludeIdeaId?: string; maxMatchesPerIdea?: number } = {},
 ): DuplicateSearch {
   const { excludeIdeaId, maxMatchesPerIdea = MAX_MATCHES_PER_ITEM } = options;
-  const queries = candidates.map((cand) => {
-    const titleTokens = contentTokens(cand.title);
-    const bodyTokens = contentTokens([cand.title, ...(cand.rubric ?? [])].join(" "));
-    const promptKeys = (cand.prompts ?? []).map(exactKey).filter((p) => p.length >= MIN_EXACT_PROMPT_LEN);
-    const topicSet = new Set((cand.topics ?? []).map(exactKey).filter(Boolean));
+  const queries = candidates.map((cand): CandidateQuery => ({
+    exactTitle: exactKey(cand.title),
+    titleTokens: contentTokens(cand.title),
+    body: new IdeaBody(cand.title, cand.rubric ?? [], cand.topics ?? []),
+    promptKeys: (cand.prompts ?? []).map(exactKey).filter((p) => p.length >= MIN_EXACT_PROMPT_LEN),
+    excludeId: excludeIdeaId,
     // An explicit distinction resolves lexical overlap, never an identical title or prompt.
-    const skipOverlapWith = new Set(cand.links?.filter(l => l.type === "contrast" || l.type === "prerequisite").map(l => l.ideaId));
-    return { exactTitle: exactKey(cand.title), titleTokens, bodyTokens, topicSet, promptKeys, excludeId: excludeIdeaId, skipOverlapWith };
-  });
+    skipOverlapWith: new Set(cand.links?.filter(l => l.type === "contrast" || l.type === "prerequisite").map(l => l.ideaId)),
+  }));
+  // What the candidates can match: an existing idea with none of it is discarded without being indexed.
+  const titles = new Set(queries.map((q) => q.exactTitle));
+  const prompts = new Set(queries.flatMap((q) => q.promptKeys));
+  const tokens = new Set(queries.flatMap((q) => (q.titleTokens.length >= MIN_OVERLAP_TOKENS ? q.titleTokens : [])));
   const results: DuplicateCheckResult[] = candidates.map((_, index) => ({ index, matches: [] }));
   // Keep the index bounded without silently missing recently added ideas in large notebooks.
-  let block: HealthIdeaInput[] = [];
+  let block = new IdeaSearchIndex();
+  let blockSize = 0;
   const flush = () => {
-    if (block.length === 0) return;
-    const index = buildSearchIndex(block);
-    block = [];
+    if (blockSize === 0) return;
+    const index = block;
+    block = new IdeaSearchIndex();
+    blockSize = 0;
     for (const result of results) {
-      result.matches.push(...queryIndex(index, queries[result.index]!, maxMatchesPerIdea));
+      result.matches.push(...index.query(queries[result.index]!, maxMatchesPerIdea));
       result.matches.sort((a, b) => b.score - a.score);
       result.matches = result.matches.slice(0, maxMatchesPerIdea);
     }
@@ -410,8 +394,16 @@ export function duplicateSearch(
   return {
     add(existing) {
       if (candidates.length === 0) return;
-      block.push(existing);
-      if (block.length === MAX_INDEXED_IDEAS) flush();
+      const { idea } = existing;
+      const exactTitle = exactKey(idea.title);
+      const titleTokens = tokens.size > 0 ? contentTokens(idea.title) : [];
+      const sharedTokens = titleTokens.filter((t) => tokens.has(t));
+      const sharedPrompts = prompts.size > 0 ? exactPromptKeys(idea).filter((key) => prompts.has(key)) : [];
+      if (sharedTokens.length > 0 || sharedPrompts.length > 0 || titles.has(exactTitle)) {
+        block.add(indexedIdea(existing, exactTitle, titleTokens, sharedPrompts), sharedTokens);
+      }
+      blockSize += 1;
+      if (blockSize === MAX_INDEXED_IDEAS) flush();
     },
     results() {
       flush();
@@ -544,6 +536,8 @@ export function repeatedPromptWarnings(
   return warnings;
 }
 
+const MAX_SPOILER_WORDS = 4;
+
 /**
  * Conservative prompt-spoiler check: catches alt-text spoilers, binary-choice giveaways,
  * and recall cards whose entire short answer appears verbatim inside the prompt.
@@ -553,13 +547,14 @@ export function hasPromptSpoiler(idea: Pick<Idea, "cards">): boolean {
     if (!card.answer) continue;
     if (card.media?.some((m) => m.alt && svgRevealsAnswer(m.alt, card.answer!))) return true;
     if (isBinaryChoicePrompt(card.prompt, card.answer)) return true;
-    if (card.form === "recall") {
+    // Only short answers count, and an acronym or a formula is one or two words.
+    if (card.form === "recall" && !hasMoreWordsThan(card.answer, MAX_SPOILER_WORDS)) {
       const trimmedAns = card.answer.trim();
       const normAns = normalizeText(trimmedAns);
       if (!normAns || STOPWORDS.has(normAns)) continue;
       const ansWords = normAns.split(" ");
       const isShortAcronymOrFormula = normAns.length >= 2 && normAns.length <= 4 && (/^[A-Z]{2,4}$/.test(trimmedAns) || /\d/.test(trimmedAns));
-      if ((normAns.length >= 4 && normAns.length <= 40 && ansWords.length <= 4) || isShortAcronymOrFormula) {
+      if ((normAns.length >= 4 && normAns.length <= 40 && ansWords.length <= MAX_SPOILER_WORDS) || isShortAcronymOrFormula) {
         const normPrompt = normalizeText(card.prompt);
         if (normPrompt && ` ${normPrompt} `.includes(` ${normAns} `)) return true;
       }
@@ -581,6 +576,15 @@ const SIGNAL_WEIGHT: Record<HealthSignal, number> = {
   "recall-only": 1,
 };
 
+export interface HealthAnalysis {
+  activeCount: number;
+  flagged: number;
+  candidates: HealthCandidate[];
+}
+
+/** Ideas looked at between two pauses. */
+const HEALTH_STEP = 200;
+
 /**
  * Pure bounded health analysis over active ideas and recent 30-day reviews.
  * Shared by MCP `get_learning_context` (`goal: "health"`) and API `GET /v1/notebooks/:id/suggestions`.
@@ -590,7 +594,17 @@ export function analyzeNotebookHealth(
   reviews: readonly Review[],
   now: Date,
   options: AnalyzeHealthOptions = {},
-): { activeCount: number; flagged: number; candidates: HealthCandidate[] } {
+): HealthAnalysis {
+  return runSteps(notebookHealthSteps(ideas, reviews, now, options));
+}
+
+/** `analyzeNotebookHealth` for a server that has to answer others in between. */
+export function* notebookHealthSteps(
+  ideas: readonly HealthIdeaInput[],
+  reviews: readonly Review[],
+  now: Date,
+  options: AnalyzeHealthOptions = {},
+): Steps<HealthAnalysis> {
   const active = ideas.filter((i) => i.status === "active");
   const activeById = new Map(active.map((i) => [i.idea.id, i]));
   const nowMs = now.getTime();
@@ -622,18 +636,37 @@ export function analyzeNotebookHealth(
   const recurring = options.timeZone && [...misses.values()].some(m => m.reasons.has("did_not_understand"))
     ? repeatedFirstMisses(activeById, reviews, now, options.timeZone)
     : undefined;
-  const index = buildSearchIndex(active, options.cardChecks);
-  const byTopic = new Map<string, string[]>();
-  for (const entry of index.items) {
-    for (const topic of entry.topicSet) {
-      const list = byTopic.get(topic);
-      if (list) {
-        if (list.length < MAX_POSTINGS_PER_TOKEN) list.push(entry.ideaId);
-      } else {
-        byTopic.set(topic, [entry.ideaId]);
+  yield;
+  const describe = (item: HealthIdeaInput): IndexedIdea =>
+    indexedIdea(
+      item,
+      exactKey(item.idea.title),
+      contentTokens(item.idea.title),
+      options.cardChecks?.get(item.idea.id)?.promptKeys ?? exactPromptKeys(item.idea),
+    );
+  const index = new IdeaSearchIndex();
+  const items: IndexedIdea[] = [];
+  for (const item of active.slice(0, MAX_INDEXED_IDEAS)) {
+    const entry = describe(item);
+    index.add(entry);
+    items.push(entry);
+    if (items.length % HEALTH_STEP === 0) yield;
+  }
+  /** The first ideas of each topic, only needed when an idea without contrasts was confused with something. */
+  let byTopic: Map<string, string[]> | undefined;
+  const topicPeers = (topic: string): readonly string[] => {
+    if (!byTopic) {
+      byTopic = new Map();
+      for (const entry of items) {
+        for (const key of entry.body.topicSet) {
+          const list = byTopic.get(key);
+          if (!list) byTopic.set(key, [entry.ideaId]);
+          else if (list.length < MAX_POSTINGS_PER_TOKEN) list.push(entry.ideaId);
+        }
       }
     }
-  }
+    return byTopic.get(topic) ?? [];
+  };
 
   const candidates: HealthCandidate[] = [];
   const keep = options.keep ?? Infinity;
@@ -644,9 +677,10 @@ export function analyzeNotebookHealth(
     if (candidates.length > keep) candidates.length = keep;
   };
   for (let idx = 0; idx < active.length; idx += 1) {
+    if (idx % HEALTH_STEP === 0) yield;
     const item = active[idx]!;
     const { idea } = item;
-    const indexed = idx < index.items.length ? index.items[idx]! : buildIndexedIdea(item, idx, options.cardChecks);
+    const indexed = items[idx] ?? describe(item);
     const miss = misses.get(idea.id);
     const missCount = miss?.count ?? 0;
     const repeatedMiss = missCount >= 2;
@@ -654,19 +688,14 @@ export function analyzeNotebookHealth(
     const confusedCount = miss?.reasons.get("confused") ?? 0;
     const didNotUnderstandCount = miss?.reasons.get("did_not_understand") ?? 0;
 
-    const matches = queryIndex(
-      index,
-      {
-        exactTitle: indexed.exactTitle,
-        titleTokens: indexed.titleTokens,
-        bodyTokens: indexed.bodyTokens,
-        topicSet: indexed.topicSet,
-        promptKeys: [...indexed.promptKeys],
-        excludeId: idea.id,
-        skipOverlapWith: indexed.contrastIds,
-      },
-      MAX_MATCHES_PER_ITEM,
-    );
+    const matches = index.query({
+      exactTitle: indexed.exactTitle,
+      titleTokens: indexed.titleTokens,
+      body: indexed.body,
+      promptKeys: indexed.promptKeys,
+      excludeId: idea.id,
+      skipOverlapWith: indexed.contrastIds,
+    });
     const sameTitleIds = matches.filter((m) => m.kind === "exact_title").map((m) => m.ideaId);
     const overlapIds = matches.filter((m) => m.kind !== "exact_title").map((m) => m.ideaId);
 
@@ -711,8 +740,8 @@ export function analyzeNotebookHealth(
         if (activeById.has(id)) relatedSet.add(id);
       }
       if (indexed.contrastIds.size === 0) {
-        for (const topic of indexed.topicSet) {
-          for (const peerId of byTopic.get(topic) ?? []) {
+        for (const topic of indexed.body.topicSet) {
+          for (const peerId of topicPeers(topic)) {
             if (peerId !== idea.id) relatedSet.add(peerId);
             if (relatedSet.size >= MAX_MATCHES_PER_ITEM) break;
           }
@@ -760,8 +789,18 @@ export function notebookSuggestions(
   now: Date,
   options: AnalyzeHealthOptions & { limit?: number } = {},
 ): { active: number; suggestions: NotebookSuggestion[] } {
+  return runSteps(notebookSuggestionSteps(ideas, reviews, now, options));
+}
+
+/** `notebookSuggestions` for a server that has to answer others in between. */
+export function* notebookSuggestionSteps(
+  ideas: readonly HealthIdeaInput[],
+  reviews: readonly Review[],
+  now: Date,
+  options: AnalyzeHealthOptions & { limit?: number } = {},
+): Steps<{ active: number; suggestions: NotebookSuggestion[] }> {
   const { limit = 20, ...healthOpts } = options;
-  const { activeCount, candidates } = analyzeNotebookHealth(ideas, reviews, now, { ...healthOpts, keep: Math.max(0, limit) });
+  const { activeCount, candidates } = yield* notebookHealthSteps(ideas, reviews, now, { ...healthOpts, keep: Math.max(0, limit) });
   const suggestions: NotebookSuggestion[] = candidates.map((c) => ({
     ideaId: c.item.idea.id,
     title: c.item.idea.title,

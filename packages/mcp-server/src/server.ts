@@ -27,6 +27,7 @@ import {
   Timestamp,
   Topic,
   Notebook,
+  type Review,
 } from "@mnemia/format";
 import {
   analyzeRetention,
@@ -46,6 +47,8 @@ import {
   weeklySummary,
   type RemovedQueueIdea,
   type PlannedSession,
+  type RetentionAnalysis,
+  type ScheduledIdea,
   type ReviewQueue,
 } from "@mnemia/scheduler";
 import {
@@ -55,6 +58,7 @@ import {
   type MediaHost,
   type MediaUploadFileMeta,
 } from "./media.js";
+import { runSteps, type RunSteps, type Steps } from "./steps.js";
 import { teachingContext } from "./teaching.js";
 import { acceptAnswer, askAccept, askGrade, canAskPerson, gradeAnswer, type GradeAnswer } from "./person.js";
 import {
@@ -67,7 +71,7 @@ import {
   newSessionId,
   type ReviewSessionState,
 } from "./review-session.js";
-import { goals, learningContext } from "./learning-context.js";
+import { goals, learningContextSteps } from "./learning-context.js";
 import { isMemoryGoal, learningMemory } from "./learning-memory.js";
 import { attachPedagogy } from "./skills.js";
 import { createReviewSessions, isSessionFinished, reconcileForResume, sameSessionState, type SessionHandle } from "./review-store.js";
@@ -175,6 +179,11 @@ export interface MnemiaServerOptions {
   toolScopeChallenge?: ToolScopeChallenge;
   /** Interactive UI in the chat (MCP Apps). On by default; `false` turns it off. */
   apps?: MnemiaAppsOptions | false;
+  /**
+   * How to run work that goes through a whole account. By default, in one go; a server shared by several people can
+   * pause it to answer the others.
+   */
+  runSteps?: RunSteps;
 }
 
 // Mismas reglas que el formato: lo que entra por aquí tiene que poder exportarse después.
@@ -286,14 +295,40 @@ async function withFullIdeas(store: Store, planned: PlannedSession): Promise<Pla
   };
 }
 
+/** Ideas cuyo historial se repite entre dos pausas al medir la retención. */
+const RETENTION_STEP = 200;
+
+/** `analyzeRetention` por partes: el historial de cada idea se repite por separado, así que se puede sumar. */
+function* retentionSteps(reviews: readonly Review[], now: Date): Steps<RetentionAnalysis> {
+  const byIdea = new Map<string, Review[]>();
+  for (const r of reviews) {
+    const list = byIdea.get(r.ideaId);
+    if (list) list.push(r);
+    else byIdea.set(r.ideaId, [r]);
+  }
+  const histories = [...byIdea.values()];
+  const sum: RetentionAnalysis = { rate: null, total: 0, hits: 0, events: [] };
+  for (let i = 0; i < histories.length; i += RETENTION_STEP) {
+    yield;
+    const { total, hits, events } = analyzeRetention(histories.slice(i, i + RETENTION_STEP).flat(), now);
+    sum.total += total;
+    sum.hits += hits;
+    for (const event of events) sum.events.push(event);
+  }
+  return { ...sum, rate: sum.total === 0 ? null : sum.hits / sum.total };
+}
+
+/** Con estas lecturas, una sesión se elige entre las ideas activas sin leer su texto (`listIdeasToPlan`). */
+const canPlanLight = (store: Store): boolean => Boolean(store.listIdeasToPlan && store.listInboxIdeas && canOutline(store));
+
 /** Por qué una sesión sale vacía: lo que espera su fecha y lo que sigue sin aceptar. */
-function whyEmpty(ideas: readonly StoredIdea[], allDue = false) {
+async function whyEmpty(store: Store, ideas: readonly ScheduledIdea[], notebookId: string | undefined, allDue = false) {
   const dues = ideas.filter((i) => i.status === "active" && (!allDue || i.state.phase !== "new")).map((i) => new Date(i.state.due).getTime());
   return {
     ...(allDue ? { reason: "no_started_ideas_due" } : {}),
     scheduled: dues.length,
     nextDue: dues.length ? new Date(dues.reduce((a, b) => Math.min(a, b))).toISOString() : null,
-    inbox: ideas.filter((i) => i.status === "inbox").length,
+    inbox: canPlanLight(store) ? (await store.listInboxIdeas!(notebookId)).length : ideas.filter((i) => i.status === "inbox").length,
   };
 }
 
@@ -1013,6 +1048,7 @@ function createFilesExtension(fileUpload: NonNullable<MediaHost["fileUpload"]>):
 
 export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {}) {
   const now = opts.now ?? (() => new Date());
+  const run: RunSteps = opts.runSteps ?? (async (steps) => runSteps(steps));
   const mediaHost = opts.media;
   const extensions: ServerExtension[] = mediaHost?.fileUpload ? [createFilesExtension(mediaHost.fileUpload)] : [];
   const server = new McpServer(
@@ -1091,12 +1127,12 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     },
     async ({ goal, notebookId, focusId, topic, terms, limit, offset }) => {
       if (isMemoryGoal(goal)) {
-        const memory = await learningMemory(store, now(), goal, { topic, terms, notebookId, focusId, limit, offset });
+        const memory = await learningMemory(store, now(), goal, { topic, terms, notebookId, focusId, limit, offset }, run);
         return memory.ok ? json(memory.value) : fail(memory.error);
       }
       if (goal === "teach") {
         if (!topic || focusId || offset) return fail("Use teach with topic and optional terms, without focusId or offset.");
-        const result = await teachingContext(store, now(), topic, terms ?? [], Math.min(limit, 5), notebookId);
+        const result = await teachingContext(store, now(), topic, terms ?? [], Math.min(limit, 5), notebookId, run);
         return json(result);
       }
       if (topic || terms) return fail("topic and terms are only available for teach.");
@@ -1123,7 +1159,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         if (goal !== "analogy" && focus.state.phase !== "review") return fail("This focus is still being learned. The analogy exercise accepts new ideas.");
       }
       const timeZone = goal === "health" ? (await store.getSettings()).timeZone : undefined;
-      return json(learningContext(ideas, reviews, at, goal, limit, offset, focusId, notebooks, timeZone, cardChecks));
+      return json(await run(learningContextSteps(ideas, reviews, at, goal, limit, offset, focusId, notebooks, timeZone, cardChecks)));
     },
   );
 
@@ -1926,7 +1962,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
   /** Planifica una sesión de repaso: la comparten `get_review_session` y `start_review`. */
   async function planReview({ notebookId, limit, pace, minutes, allDue }: PlanArgs): Promise<
     | { error: ReturnType<typeof fail> }
-    | { ideas: StoredIdea[]; planned: ReturnType<typeof planSession>; failuresByIdea: Map<string, number> }
+    | { ideas: ScheduledIdea[]; planned: ReturnType<typeof planSession>; failuresByIdea: Map<string, number> }
   > {
     if (minutes !== undefined && allDue === true) {
       return { error: fail("minutes and allDue cannot be combined.") };
@@ -1942,7 +1978,9 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     const canFastDeep = Boolean(store.countIdeaFailures || store.listReviewsForIdeas);
     const useFastPath = pace === "deep" ? canFastDeep : canFastLight;
 
-    let ideas: StoredIdea[];
+    const ideasToPlan = (): Promise<ScheduledIdea[]> =>
+      canPlanLight(store) ? store.listIdeasToPlan!(notebookId) : listOutlines(store, notebookId);
+    let ideas: ScheduledIdea[];
     let settings: Settings;
     let recalledIds: Set<string> | undefined;
     let lastReview: Date | null | undefined;
@@ -1957,18 +1995,18 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         : Promise.resolve(undefined);
       if (pace === "light" && !hasExplicitBudget) {
         [ideas, settings, recalledIds, lastReview, recentReviews] = await Promise.all([
-          listOutlines(store, notebookId),
+          ideasToPlan(),
           store.getSettings(),
           store.listRecalledIdeaIds!(atIso),
           store.getLastReviewAt!(atIso),
           recentPromise,
         ]);
       } else {
-        [ideas, settings, recentReviews] = await Promise.all([listOutlines(store, notebookId), store.getSettings(), recentPromise]);
+        [ideas, settings, recentReviews] = await Promise.all([ideasToPlan(), store.getSettings(), recentPromise]);
       }
     } else {
       const [loadedIdeas, reviews, loadedSettings] = await Promise.all([
-        listOutlines(store, notebookId),
+        ideasToPlan(),
         store.listReviews(),
         store.getSettings(),
       ]);
@@ -2063,7 +2101,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
             }
           : {}),
         queue: wireQueue(createQueue(planned.items.map((s) => s.entry.idea.id))),
-        ...(items.length === 0 ? { empty: whyEmpty(ideas, allDue) } : {}),
+        ...(items.length === 0 ? { empty: await whyEmpty(store, ideas, notebookId, allDue) } : {}),
       });
     },
   );
@@ -2454,7 +2492,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
           : {};
       const first = planned.items[0];
       if (!first) {
-        return apps.reviewResult(ctx, { pace, session: null, sessionFinished: true, question: null, ...totals, empty: whyEmpty(ideas, allDue) });
+        return apps.reviewResult(ctx, { pace, session: null, sessionFinished: true, question: null, ...totals, empty: await whyEmpty(store, ideas, notebookId, allDue) });
       }
       const state: ReviewSessionState = {
         v: 1,
@@ -2742,23 +2780,30 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       const at = now();
       const existingIdeaIds = new Set(ideas.map((i) => i.idea.id));
       const liveReviews = reviews.filter((r) => existingIdeaIds.has(r.ideaId));
-      const retentionAnalysis = analyzeRetention(liveReviews, at);
-      return json({
-        notebooks: notebooks.length,
-        ideas: ideas.length,
-        active: ideas.filter((i) => i.status === "active").length,
-        inbox: ideas.filter((i) => i.status === "inbox").length,
-        cards: ideas.reduce((n, i) => n + i.idea.cards.length, 0),
-        reviews: reviews.length,
-        streak: settings.timeZone ? streak([...reviews, ...termReviews], at, { timeZone: settings.timeZone }) : null,
-        progress: learningProgress(ideas, reviews, at, settings.timeZone),
-        weekly: weeklySummary(ideas, liveReviews, at, {
-          timeZone: settings.timeZone,
-          spacedEvents: retentionAnalysis.events,
-        }),
-        retention: retentionAnalysis.rate,
-        calibration: calibration(reviews),
-      });
+      const stats = function* () {
+        const retentionAnalysis = yield* retentionSteps(liveReviews, at);
+        yield;
+        const streakNow = settings.timeZone ? streak([...reviews, ...termReviews], at, { timeZone: settings.timeZone }) : null;
+        yield;
+        const progress = learningProgress(ideas, reviews, at, settings.timeZone);
+        yield;
+        const weekly = weeklySummary(ideas, liveReviews, at, { timeZone: settings.timeZone, spacedEvents: retentionAnalysis.events });
+        yield;
+        return {
+          notebooks: notebooks.length,
+          ideas: ideas.length,
+          active: ideas.filter((i) => i.status === "active").length,
+          inbox: ideas.filter((i) => i.status === "inbox").length,
+          cards: ideas.reduce((n, i) => n + i.idea.cards.length, 0),
+          reviews: reviews.length,
+          streak: streakNow,
+          progress,
+          weekly,
+          retention: retentionAnalysis.rate,
+          calibration: calibration(reviews),
+        };
+      };
+      return json(await run(stats()));
     },
   );
 
