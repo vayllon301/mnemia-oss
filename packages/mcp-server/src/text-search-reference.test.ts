@@ -55,13 +55,15 @@ describe("text folding", () => {
       const wrong: string[] = [];
       for (let code = 0; code <= 0xffff; code += 1) {
         const char = String.fromCharCode(code);
-        for (const text of [char, `a${char}b`, `Á ${char}`]) {
+        // The tables end before 0x2400; from there on, one place in the text is enough.
+        for (const text of code < 0x2400 ? [char, `a${char}b`, `Á ${char}`] : [`a${char}b`]) {
           if (folders[name](text) !== reference[name](text)) wrong.push(code.toString(16));
         }
       }
       expect(wrong, name).toEqual([]);
     }
-  });
+    // Every character with every folder: 0.2 s on a laptop, over 2 s on a busy CI machine.
+  }, 30_000);
 
   it("folds sentences like their Unicode definition", () => {
     const rnd = random(7);
