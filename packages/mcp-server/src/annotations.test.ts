@@ -9,7 +9,8 @@ const WITH_APPS = { extensions: { "io.modelcontextprotocol/ui": { mimeTypes: ["t
 
 async function listToolsFor(opts: Parameters<typeof createMnemiaServer>[1] = {}, capabilities: Record<string, unknown> = {}) {
   const store = memoryStore();
-  const handler = createMcpHandler(() => createMnemiaServer(store, opts), { responseMode: "auto" });
+  // Con el vocabulario a la vista: estas reglas valen también para lo que se enseña solo si está encendido.
+  const handler = createMcpHandler(() => createMnemiaServer(store, { offerVocabulary: true, ...opts }), { responseMode: "auto" });
   const transport = new StreamableHTTPClientTransport(new URL("http://test.local/mcp"), {
     fetch: (url, init) => handler.fetch(new Request(url, init)),
   });

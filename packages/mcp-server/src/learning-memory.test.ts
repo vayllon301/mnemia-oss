@@ -4,6 +4,7 @@ import { createMcpHandler } from "@modelcontextprotocol/server";
 import { createMnemiaServer } from "./server.js";
 import { memoryStore, type Store } from "./store.js";
 import { LOW_RETRIEVABILITY } from "./learning-memory.js";
+import { goals } from "./pedagogy.js";
 
 let clock = new Date("2026-11-01T09:00:00.000Z");
 const at = (iso: string) => {
@@ -317,6 +318,34 @@ describe("memoria pedagógica en get_learning_context", () => {
     expect((await tool("get_learning_context", { goal: "study" })).data).toHaveProperty("weak");
     await client.close();
     await handler.close();
+  });
+
+  it("desactivado, la IA no recibe la instrucción de usarlo ni los objetivos que no contestan", async () => {
+    const store = memoryStore();
+    const seen = async () => {
+      const { client, handler } = await connect(store);
+      const tool = (await client.listTools()).tools.find((t) => t.name === "get_learning_context")!;
+      const properties = tool.inputSchema.properties as Record<string, { enum?: string[]; default?: string }>;
+      const instructions = client.getInstructions()!;
+      await client.close();
+      await handler.close();
+      return { tool, properties, instructions };
+    };
+    const on = await seen();
+    expect(on.instructions).toContain("Before explaining a concept");
+    expect(on.properties.goal!.enum).toEqual([...goals]);
+    expect(Object.keys(on.properties)).toEqual(expect.arrayContaining(["topic", "terms"]));
+
+    await store.updateSettings({ personalizedExplanations: false });
+    const off = await seen();
+    expect(off.instructions).not.toContain("Before explaining a concept");
+    // Los consejos y ejercicios que pide la persona siguen explicados y disponibles.
+    expect(off.instructions).toContain("Use get_learning_context for study advice");
+    expect(off.properties.goal).toMatchObject({ default: "study", enum: ["study", "connect", "analogy", "tension", "apply", "health"] });
+    expect(Object.keys(off.properties).sort()).toEqual(["focusId", "goal", "limit", "notebookId", "offset"]);
+    expect(off.tool.description).toMatch(/^Read-only study guidance/);
+    expect(off.tool.description).not.toMatch(/teach|prerequisites/);
+    expect(off.tool.annotations).toEqual(on.tool.annotations);
   });
 
   it("valida los argumentos y pagina", async () => {

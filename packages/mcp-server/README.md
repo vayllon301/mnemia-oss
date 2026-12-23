@@ -42,6 +42,10 @@ the token itself.
 | `MNEMIA_TOKEN` | HTTP mode: if set, requests must carry it as a Bearer token. Optional on localhost, mandatory on any other host |
 | `MNEMIA_ALLOWED_ORIGINS` | HTTP mode: values of the `Origin` header to accept, separated by commas. Others are rejected. It does not add CORS headers |
 
+Add `--vocabulary` if you want to keep acronyms and new words too (see
+[Tools](#tools)). It lets the assistant turn vocabulary on in a notebook; without it,
+and until a notebook has it on, those tools take no space in your conversations.
+
 Tool descriptions and messages are in English, because the assistant reads them. They
 tell it to talk to the person in their language and to write ideas and cards in the
 language of the notebook. `create_notebook` requires that language (a BCP 47 code, such
@@ -82,7 +86,18 @@ terms wait until you accept them, and can be kept for lookup only. Each term has
 FSRS schedule, shared by both directions (from the term to its meaning and back), and
 is reviewed with `get_vocabulary_session` and `record_term_review`, never among the
 ideas. A term that is not due can be practiced, and practice is not recorded. A `Store`
-without the optional `vocabulary` member does not offer these tools.
+without the optional `vocabulary` member does not have these tools.
+
+**What is off takes no context.** Tools and server instructions are loaded in every
+conversation, including those that never use Mnemia. While no notebook has vocabulary
+on, its six tools stay out of `tools/list` and out of the instructions. Start the
+server with `--vocabulary` (or pass `offerVocabulary: true` to `createMnemiaServer` or
+`handleMcpRequest`) to offer them from the start, so that you can turn vocabulary on
+from the chat. With `personalizedExplanations` off, the instructions stop asking for
+that context and `get_learning_context` is listed without the goals it would not answer.
+Hidden tools still answer calls, because a client can keep an older list. Input schemas
+omit what only the server checks (the date pattern, `minLength: 1` and the largest
+safe integer), except in `upload_image`, which follows the files extension literally.
 
 **Continue a review anywhere.** With the included stores, a session lives in the
 data file and `session` is a short token (`ms1.<id>.<step>`). `resume_review`
@@ -106,7 +121,8 @@ content. Arrays are wrapped in an object (`{ notebooks }`, `{ ideas }`). Older
 clients, and HTTP requests without the `MCP-Protocol-Version` header, get the text
 only. On protocol `2026-07-28`, `tools/list`, `prompts/list` and
 `server/discover` carry a one-hour cache hint scoped to the caller (`private`):
-the tool list can depend on the account. Tool results carry no cache hint.
+the tool list and the instructions depend on the account. Tool results carry no cache
+hint.
 
 **Not implemented: events and tasks.** The SDK this server uses has no runtime
 for the `io.modelcontextprotocol/events` extension (`events/poll`, `events/stream`

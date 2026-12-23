@@ -8,10 +8,12 @@ import { createMcpFetchHandler, isLoopback, loopbackHosts } from "./http.js";
 import { createMnemiaServer } from "./server.js";
 import { jsonFileStore } from "./store.js";
 
-const USAGE = `Usage: mnemia-mcp [--http] [--host 127.0.0.1] [--port 3333]
+const USAGE = `Usage: mnemia-mcp [--vocabulary] [--http] [--host 127.0.0.1] [--port 3333]
 
 Without options it speaks MCP over stdio (Claude Desktop, Claude Code...).
 With --http it serves MCP over Streamable HTTP at http://<host>:<port>/mcp.
+With --vocabulary the assistant can turn vocabulary (acronyms and new words) on in a
+notebook. Once a notebook has it on, the option is no longer needed.
 
 Environment variables:
   MNEMIA_DATA_FILE        Data file (default: ~/.mnemia/store.json)
@@ -24,6 +26,7 @@ try {
   ({ values: args } = parseArgs({
     options: {
       http: { type: "boolean", default: false },
+      vocabulary: { type: "boolean", default: false },
       host: { type: "string", default: "127.0.0.1" },
       port: { type: "string", default: "3333" },
       help: { type: "boolean", short: "h", default: false },
@@ -40,9 +43,10 @@ if (args.help) {
 
 const dataFile = process.env.MNEMIA_DATA_FILE ?? join(homedir(), ".mnemia", "store.json");
 const store = jsonFileStore(dataFile);
+const options = args.vocabulary ? { offerVocabulary: true } : {};
 
 if (!args.http) {
-  serveStdio(() => createMnemiaServer(store));
+  serveStdio(() => createMnemiaServer(store, options));
   console.error(`Mnemia MCP ready over stdio (data in ${dataFile})`);
 } else {
   const port = Number(args.port);
@@ -63,6 +67,7 @@ if (!args.http) {
     .map((s) => s.trim())
     .filter(Boolean);
   const fetch = createMcpFetchHandler({
+    ...options,
     store,
     ...(token ? { token } : {}),
     ...(local ? { allowedHosts: loopbackHosts(port) } : {}),

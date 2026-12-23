@@ -79,8 +79,8 @@ Key terms (optional)
 - Pick the established names of concepts that the conversation explained and that the person needs to read, discuss or
   look up the subject: usually none or one per idea. Leave out product, file and variable names, everyday words and
   terms the person already used correctly.
-- If the notebook has vocabulary turned on ("vocabulary" in list_notebooks), or the person wants a list of words or
-  acronyms to memorize, save the terms with add_terms instead of adding these cards: they are reviewed apart.
+- If you have add_terms, use it instead of these cards when the notebook has vocabulary turned on ("vocabulary" in
+  list_notebooks) or the person wants a list of words or acronyms to memorize: terms are reviewed apart.
 - A term belongs to the idea that explains it, never to an idea of its own just for the word. Add one "recall" card to
   that idea, after its "recall" card on the mechanism and without replacing any other card. This card goes from the
   description to the name, "What is [description] called?": the description is precise enough that no other term fits,
@@ -125,6 +125,8 @@ export const ACTIVITY_GOALS = ["teach", "study", "connect", "analogy", "tension"
  */
 export const MEMORY_GOALS = ["prerequisites", "gaps", "confusions", "explain"] as const;
 export const goals = [...ACTIVITY_GOALS, ...MEMORY_GOALS] as const;
+/** Los que siguen valiendo con las explicaciones personalizadas apagadas: consejos y ejercicios que pide la persona. */
+export const UNPERSONALIZED_GOALS: readonly string[] = ACTIVITY_GOALS.filter((goal) => goal !== "teach");
 export type ActivityGoal = (typeof ACTIVITY_GOALS)[number];
 export type MemoryGoal = (typeof MEMORY_GOALS)[number];
 export type Goal = (typeof goals)[number];

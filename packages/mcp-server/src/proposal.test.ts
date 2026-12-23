@@ -10,7 +10,7 @@ import {
   proposalWarnings,
   type ProposedIdea,
 } from "./proposal.js";
-import { createMnemiaServer, EXTRACT_IDEAS_GUIDE, SERVER_INSTRUCTIONS } from "./server.js";
+import { createMnemiaServer, EXTRACT_IDEAS_GUIDE, SERVER_INSTRUCTIONS, serverInstructions } from "./server.js";
 import { memoryStore } from "./store.js";
 
 const good: ProposedIdea = {
@@ -244,7 +244,13 @@ describe("add_ideas revisa la propuesta", () => {
     expect(client.getInstructions()).toBe(SERVER_INSTRUCTIONS);
     expect(client.getInstructions()).toContain("Never record practice as a review");
     expect(client.getInstructions()).toContain("start_review");
-    expect(SERVER_INSTRUCTIONS.length).toBeLessThanOrEqual(4096);
+    for (const vocabulary of [false, true]) {
+      for (const personalized of [false, true]) {
+        const text = serverInstructions({ vocabulary, personalized });
+        expect(text.length).toBeLessThanOrEqual(4096);
+        expect(text).not.toMatch(/\n(?!- )|undefined|false/);
+      }
+    }
   });
 
   it("exige respuesta en recordar y aplicar, y no en las demás formas", async () => {

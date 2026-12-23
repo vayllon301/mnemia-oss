@@ -2,9 +2,11 @@ export {
   createMnemiaServer,
   EXTRACT_IDEAS_GUIDE,
   SERVER_INSTRUCTIONS,
+  serverInstructions,
   SERVER_NAME,
   SERVER_VERSION,
   type MnemiaServerOptions,
+  type OfferedFeatures,
 } from "./server.js";
 export {
   APP_ONLY_TOOLS,

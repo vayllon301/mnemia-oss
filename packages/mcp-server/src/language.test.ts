@@ -7,7 +7,7 @@ import { memoryStore } from "./store.js";
 async function connect(opts: Parameters<typeof createMnemiaServer>[1] = {}) {
   const store = memoryStore();
   const handler = createMcpHandler(
-    () => createMnemiaServer(store, { now: () => new Date("2026-12-07T09:00:00.000Z"), ...opts }),
+    () => createMnemiaServer(store, { now: () => new Date("2026-12-07T09:00:00.000Z"), offerVocabulary: true, ...opts }),
     { responseMode: "auto" },
   );
   const transport = new StreamableHTTPClientTransport(new URL("http://test.local/mcp"), {

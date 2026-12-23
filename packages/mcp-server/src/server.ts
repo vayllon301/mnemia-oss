@@ -68,6 +68,7 @@ import {
   type ReviewSessionState,
 } from "./review-session.js";
 import { goals, learningContext } from "./learning-context.js";
+import { UNPERSONALIZED_GOALS } from "./pedagogy.js";
 import { isMemoryGoal, learningMemory } from "./learning-memory.js";
 import { attachPedagogy } from "./skills.js";
 import { createReviewSessions, isSessionFinished, reconcileForResume, sameSessionState, type SessionHandle } from "./review-store.js";
@@ -75,7 +76,7 @@ import { RESULT_CACHE_HINTS, wantsStructuredOutput, withOutputSchema, withStruct
 import { guardToolScopes, type ToolScopeChallenge } from "./tool-scopes.js";
 import { setupApps, type MnemiaAppsOptions } from "./apps/index.js";
 import { cardTextCheck, duplicateResultWarnings, proposalDuplicateSearch, repeatedPromptWarnings, type CardTextCheck } from "./health.js";
-import { registerVocabularyTools } from "./vocabulary.js";
+import { registerVocabularyTools, VOCABULARY_TOOLS } from "./vocabulary.js";
 import { cardWarnings, FORMS_NEEDING_ANSWER, proposalWarnings } from "./proposal.js";
 import { canOutline, listOutlines, matchesExpectedUpdatedAt, nextUpdatedAt, type Settings, type Store, type StoredIdea, type StoreReviewInput } from "./store.js";
 
@@ -113,11 +114,34 @@ const unknownNotebook = (id: string) =>
 /** Guía para que la IA saque buenas ideas de la conversación (su fuente está con las skills, en `pedagogy.ts`). */
 export { EXTRACT_IDEAS_GUIDE } from "./pedagogy.js";
 
+const VOCABULARY_INSTRUCTIONS = `- Vocabulary (acronyms, new words), apart from ideas: if on (\`vocabulary\` in list_notebooks) or asked, preview
+  terms, then add_terms; accept_terms only chosen ones. Review: get_vocabulary_session, ask \`question\`, wait, show
+  \`answer\`, record_term_review with their grade.
+`;
+const PERSONALIZED_INSTRUCTIONS = `- Before explaining a concept where prior knowledge helps, call get_learning_context with goal "teach" (or
+  "explain"), concise topic and foundation terms. Skip for routine tasks, if declined, or during reviews. Do not
+  send chat text. Respect disabled/empty results.
+`;
+
+/**
+ * Lo que la persona tiene encendido y decide qué se le enseña a la IA. Una herramienta y una instrucción ocupan
+ * contexto en todas las conversaciones, también en las que no usan Mnemia: lo que está apagado no se manda.
+ */
+export interface OfferedFeatures {
+  /** Vocabulario: encendido en algún cuaderno que esta IA puede ver. */
+  vocabulary: boolean;
+  /** Explicaciones adaptadas a lo que la persona ya sabe (`personalizedExplanations`). */
+  personalized: boolean;
+}
+
 /**
  * Lo que la IA lee al conectarse, antes de ver ninguna herramienta. El directorio de Claude pide que las
- * descripciones de las herramientas digan solo qué hacen y cuándo usarlas: cómo comportarse va aquí.
+ * descripciones de las herramientas digan solo qué hacen y cuándo usarlas: cómo comportarse va aquí. Los clientes
+ * que cargan las herramientas cuando hacen falta siguen mandando este texto entero en cada conversación.
+ *
+ * Los saltos de línea son solo para leerlo aquí: se mandan como espacios.
  */
-export const SERVER_INSTRUCTIONS = `Mnemia uses spaced repetition. The person chooses what to save and grades each review.
+export const serverInstructions = ({ vocabulary, personalized }: OfferedFeatures): string => `Mnemia uses spaced repetition. The person chooses what to save and grades each review.
 - English here does not set the language you use. Talk to the person in their own language. Write ideas and cards
   in the language of the notebook (prefer existing ideas over metadata). For a new notebook, use the language of
   the conversation. Ask review questions in their card's language.
@@ -134,10 +158,7 @@ export const SERVER_INSTRUCTIONS = `Mnemia uses spaced repetition. The person ch
   wording or \`media\`.
 - Never ask for a term's name in a card unless the person or notebook description asks for key terms. Then the idea
   that explains it gets a second \`recall\` card: "What is [description] called?"; answer: only the term.
-- Vocabulary (acronyms, new words) is apart from ideas. If on (\`vocabulary\` in list_notebooks) or asked, preview
-  terms, then add_terms; accept_terms only chosen ones. Review: get_vocabulary_session, ask \`question\`, wait, show
-  \`answer\`, record_term_review with their grade.
-- Preview proposals before add_ideas; nothing activates until accepted. If add_ideas returns warnings (including
+${vocabulary ? VOCABULARY_INSTRUCTIONS : ""}- Preview proposals before add_ideas; nothing activates until accepted. If add_ideas returns warnings (including
   overlaps), nothing saved: enrich existing ideas via add_cards/update_idea after approval to keep progress, or fix
   and retry. Use one conversationTitle per conversation.
 - Inbox: accept_ideas or archive_ideas only for chosen ideas, passing \`expectedUpdatedAt\` from list_inbox. Re-show
@@ -145,10 +166,8 @@ export const SERVER_INSTRUCTIONS = `Mnemia uses spaced repetition. The person ch
 - Improve ideas: read with get_ideas, keep language, show before/after, and call update_idea with \`expectedUpdatedAt\`
   only after approval. Archive, restore or unlink only when asked/confirmed. Link prerequisites and
   contrasts in add_ideas (or link_ideas); use "related" sparingly.
-- Before explaining a concept where prior knowledge helps, call get_learning_context with goal "teach" (or
-  "explain"), concise topic and foundation terms. Skip for routine tasks, if declined, or
-  during reviews. Do not send chat text. Respect disabled/empty results.
-- Also use it for study advice, notebook health or voluntary analogy, connection and transfer exercises. Titles can reveal answers: never use during reviews or grade exercises.
+${personalized ? PERSONALIZED_INSTRUCTIONS : ""}- ${personalized ? "Also use it" : "Use get_learning_context"} for study advice, notebook health or voluntary analogy,
+  connection and transfer exercises. Titles can reveal answers: never use during reviews or grade exercises.
   Workflow skills: skill://mnemia/.
 - If the person opts into practice from get_stats, fetch practiceIdeaId with get_ideas. Ask a card in
   practiceForm (or any), hiding title and answer until they try.
@@ -156,10 +175,27 @@ export const SERVER_INSTRUCTIONS = `Mnemia uses spaced repetition. The person ch
 - Review: prefer start_review (optional \`minutes\`: 2/5/10 or \`allDue: true\`): answers stay hidden. Show only
   \`question\` (and its \`media\`), wait for the attempt, then reveal_answer and show the answer. The person grades:
   pass their grade and the latest \`session\` to submit_grade, then ask the next one. resume_review continues
-  a session. If a form opens, they grade there. Without these tools, use get_review_session and
+  a session. If a form opens, they grade there. Without these, use get_review_session and
   record_review (pass \`queue\`), showing only the question first. Never use get_ideas during review. On a repeated
   miss, offer once (skippable) to give a reason: forgot, confused, couldn't apply, didn't understand or unclear
-  question. Pass \`failureReason\` only for \`again\` when stated; never infer it or persist chat text. Light: mental answer. Deep: written. If nothing is due, say why.`;
+  question. Pass \`failureReason\` only for \`again\` when stated; never infer it or persist chat text. Light: mental
+  answer. Deep: written. If nothing is due, say why.`.replace(/\n {2}/g, " ");
+
+/** Las instrucciones de quien no ha cambiado nada: sin vocabulario y con explicaciones personalizadas. */
+export const SERVER_INSTRUCTIONS = serverInstructions({ vocabulary: false, personalized: true });
+
+/** Lo encendido en `store`. Si no se puede leer, lo de siempre: conectar no debe fallar por esto. */
+async function offeredFeatures(store: Store, alwaysVocabulary: boolean): Promise<OfferedFeatures> {
+  const [notebooks, settings] = await Promise.allSettled([
+    Promise.resolve(alwaysVocabulary ? [] : store.vocabulary?.listVocabularyNotebooks()),
+    store.getSettings(),
+  ]);
+  const on = alwaysVocabulary || (notebooks.status === "fulfilled" && (notebooks.value?.length ?? 0) > 0);
+  return {
+    vocabulary: store.vocabulary !== undefined && on,
+    personalized: settings.status !== "fulfilled" || settings.value.personalizedExplanations !== false,
+  };
+}
 
 export interface MnemiaServerOptions {
   /** Reloj inyectable para pruebas. */
@@ -175,6 +211,12 @@ export interface MnemiaServerOptions {
   toolScopeChallenge?: ToolScopeChallenge;
   /** Interactive UI in the chat (MCP Apps). On by default; `false` turns it off. */
   apps?: MnemiaAppsOptions | false;
+  /**
+   * Always list the vocabulary tools and explain them in the server instructions. By default they stay out of both,
+   * so they take no context, until a notebook has vocabulary turned on. Set it where the person has no other way to
+   * turn vocabulary on than asking the assistant. Listed or not, the tools answer calls.
+   */
+  offerVocabulary?: boolean;
 }
 
 // Mismas reglas que el formato: lo que entra por aquí tiene que poder exportarse después.
@@ -755,17 +797,42 @@ const CreateImageUploadLinkSchema = memoizeToolSchema(z.object({
 const MAX_TOOLS_LIST_CACHE = 64;
 const toolsListCache = new Map<string, Record<string, unknown>>();
 
-function stripSchemaUri(node: unknown): unknown {
-  if (Array.isArray(node)) return node.map(stripSchemaUri);
-  if (node !== null && typeof node === "object") {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
-      if (k === "$schema") continue;
-      out[k] = stripSchemaUri(v);
-    }
-    return out;
+/**
+ * Quita de un esquema de entrada lo que no le dice nada a la IA y ocupa contexto en cada conversación: `$schema`, la
+ * expresión regular de lo que ya tiene `format` (300 caracteres por fecha), los topes del entero de JavaScript y
+ * «al menos un carácter». El servidor lo sigue comprobando todo con Zod.
+ */
+function compactSchema(node: unknown): unknown {
+  if (Array.isArray(node)) return node.map(compactSchema);
+  if (node === null || typeof node !== "object") return node;
+  const source = node as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(source)) {
+    if (k === "$schema") continue;
+    if (k === "pattern" && typeof v === "string" && typeof source.format === "string") continue;
+    if (k === "minLength" && v === 1) continue;
+    if (k === "maximum" && v === Number.MAX_SAFE_INTEGER) continue;
+    out[k] = compactSchema(v);
   }
-  return node;
+  return out;
+}
+
+const LEARNING_CONTEXT_PERSONALIZED = {
+  use: "Before explaining a concept, use goal teach with its topic and related terms to adapt to prior knowledge across notebooks automatically. Skip during reviews. ",
+  goals:
+    "Goals prerequisites, gaps, confusions and explain return the person's prerequisites for a topic, knowledge gaps, ideas they marked as confused with their contrasts, and a compact plan for adapting an explanation; each item separates evidence demonstrated in the person's own reviews from FSRS estimates, and nothing inferred is stored. ",
+};
+const learningContextDescription = ({ use, goals: memory } = { use: "", goals: "" }) =>
+  `${use}Read-only study guidance, recent failures, settled ideas and notebook health signals. ${memory}Supports optional exercises connecting distant topics, learning a new concept by analogy, exploring tensions and trade-offs, or applying a settled idea to a fresh transfer case. Includes statements and, for exercises, rubrics that can reveal answers, never card answers. No reviews or schedule changes.`;
+
+/** Con las explicaciones personalizadas apagadas, `get_learning_context` se anuncia solo para consejos y ejercicios. */
+function withoutPersonalizedGoals<T extends { inputSchema: Record<string, unknown> }>(tool: T): T {
+  const { topic: _topic, terms: _terms, goal, ...properties } = tool.inputSchema.properties as Record<string, Record<string, unknown>>;
+  return {
+    ...tool,
+    description: learningContextDescription(),
+    inputSchema: { ...tool.inputSchema, properties: { goal: { ...goal, enum: UNPERSONALIZED_GOALS }, ...properties } },
+  };
 }
 
 function factorMediaDef(schema: Record<string, unknown>): Record<string, unknown> {
@@ -1018,6 +1085,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
   const server = new McpServer(
     SERVER_INFO,
     {
+      // Las de cada persona las pone el middleware de `initialize` y `server/discover`, que puede leer el almacén.
       instructions: SERVER_INSTRUCTIONS,
       cacheHints: RESULT_CACHE_HINTS,
       ...(extensions.length > 0 ? { extensions } : {}),
@@ -1039,24 +1107,36 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
   const fileUploadMaxSizeBytes = hasFileUpload ? fileUpload.maxSizeBytes : 0;
   const toolsListKey = `${Number(hasMedia)}:${Number(hasUploadLink)}:${Number(hasFileUpload)}:${Number(fileUploadVisible)}:${Number(fileUploadPrivate)}:${fileUploadMaxSizeBytes}`;
 
+  const offered = () => offeredFeatures(store, opts.offerVocabulary === true);
+  for (const method of ["initialize", "server/discover"] as const) {
+    server.server.use(method, async (request, context, next) => {
+      const [result, features] = await Promise.all([next(request, context), offered()]);
+      return { ...result, instructions: serverInstructions(features) };
+    });
+  }
+
   server.server.use("tools/list", async (request, context, next) => {
     const structured = structuredFor(context);
-    // La lista cambia con la versión (esquemas de salida) y con el almacén (retomar repasos).
-    // y con lo que dice el cliente de las vistas interactivas (MCP Apps).
+    // La lista cambia con la versión (esquemas de salida), con el almacén (retomar repasos), con lo que dice el
+    // cliente de las vistas interactivas (MCP Apps) y con lo que la persona tiene encendido. Lo que se quita aquí
+    // sigue contestando si se llama: un cliente puede guardar una lista de antes, y ChatGPT y Gemini usan la que
+    // leyeron al publicar el conector.
     const uiMode = apps.listMode(context);
-    const listKey = `${toolsListKey}:${Number(structured)}:${Number(sessionsPersist)}:${Number(apps.enabled)}:${Number(store.vocabulary !== undefined)}:${uiMode}`;
+    const features = await offered();
+    const listKey = `${toolsListKey}:${Number(structured)}:${Number(sessionsPersist)}:${Number(apps.enabled)}:${Number(features.vocabulary)}:${Number(features.personalized)}:${uiMode}`;
     const cached = toolsListCache.get(listKey);
     if (cached) return cached;
     const result = (await next(request, context)) as { tools?: Record<string, unknown>[] } & Record<string, unknown>;
     if (!Array.isArray(result.tools)) return result;
-    const tools = apps.filterTools(result.tools, uiMode).map((tool) => {
+    const listed = features.vocabulary ? result.tools : result.tools.filter((tool) => !VOCABULARY_TOOLS.has(String(tool.name)));
+    const tools = apps.filterTools(listed, uiMode).map((tool) => {
       if (tool.name === "upload_image" && fileUpload) {
         return { ...tool, inputSchema: uploadImageInputSchema(fileUpload.maxSizeBytes) };
       }
       const described = structured ? withOutputSchema(tool) : tool;
       if (!described.inputSchema || typeof described.inputSchema !== "object") return described;
-      const stripped = stripSchemaUri(described.inputSchema) as Record<string, unknown>;
-      return { ...described, inputSchema: factorMediaDef(stripped) };
+      const compact = { ...described, inputSchema: factorMediaDef(compactSchema(described.inputSchema) as Record<string, unknown>) };
+      return tool.name === "get_learning_context" && !features.personalized ? withoutPersonalizedGoals(compact) : compact;
     });
     const slimmed: Record<string, unknown> = {
       ...result,
@@ -1085,7 +1165,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     "get_learning_context",
     {
       title: "Learning context",
-      description: "Before explaining a concept, use goal teach with its topic and related terms to adapt to prior knowledge across notebooks automatically. Skip during reviews. Read-only study guidance, recent failures, settled ideas and notebook health signals. Goals prerequisites, gaps, confusions and explain return the person's prerequisites for a topic, knowledge gaps, ideas they marked as confused with their contrasts, and a compact plan for adapting an explanation; each item separates evidence demonstrated in the person's own reviews from FSRS estimates, and nothing inferred is stored. Supports optional exercises connecting distant topics, learning a new concept by analogy, exploring tensions and trade-offs, or applying a settled idea to a fresh transfer case. Includes statements and, for exercises, rubrics that can reveal answers, never card answers. No reviews or schedule changes.",
+      description: learningContextDescription(LEARNING_CONTEXT_PERSONALIZED),
       inputSchema: GetLearningContextSchema,
       annotations: { title: "Learning context", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
@@ -1159,7 +1239,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     {
       title: "List notebooks",
       description:
-        "Lists the notebooks with their optional description (`description`), the language their ideas are written in (`language`), how many active ideas they have, how many are due today and how many are waiting in the inbox. `vocabulary` marks the ones with vocabulary turned on.",
+        "Lists the notebooks with their optional description (`description`), the language their ideas are written in (`language`), how many active ideas they have, how many are due today and how many are waiting in the inbox.",
       annotations: {
         title: "List notebooks",
         readOnlyHint: true,

@@ -64,6 +64,16 @@ const FAILURES: Record<TermReviewFailure, string> = {
   full: "Nothing was recorded: this account has reached its limit of vocabulary reviews.",
 };
 
+/** Las que registra `registerVocabularyTools`: fuera de `tools/list` mientras el vocabulario está apagado. */
+export const VOCABULARY_TOOLS: ReadonlySet<string> = new Set([
+  "list_terms",
+  "add_terms",
+  "accept_terms",
+  "discard_terms",
+  "get_vocabulary_session",
+  "record_term_review",
+]);
+
 /** Las herramientas del vocabulario, si el almacén lo tiene. */
 export function registerVocabularyTools(server: McpServer, store: Store, now: () => Date): void {
   const vocabulary = store.vocabulary;
@@ -187,7 +197,7 @@ export function registerVocabularyTools(server: McpServer, store: Store, now: ()
     {
       title: "Vocabulary session",
       description:
-        "Returns the terms to review now, apart from ideas, from the notebooks with vocabulary turned on or from one notebook. In each item `question` is the side to ask and `answer` the hidden side. With `practice: true` it also includes terms that are not due; those answers never count as reviews.",
+        "Returns the terms to review now, apart from ideas, from the notebooks with vocabulary turned on or from one notebook. In each item `question` is the side to ask and `answer` the hidden side. With `practice: true` it also includes terms that are not due; those answers never count as reviews. `enabled: false` means that vocabulary is turned off there.",
       inputSchema: GetVocabularySession,
       annotations: annotations("Vocabulary session", { readOnly: true, idempotent: true }),
     },
@@ -213,6 +223,8 @@ export function registerVocabularyTools(server: McpServer, store: Store, now: ()
           isNew: state.phase === "new",
         })),
         ...(items.length === 0 ? { nextDue: next ?? null } : {}),
+        // Sin esto parecería que no toca nada, cuando es que está apagado.
+        ...((notebookId ? on.has(notebookId) : on.size > 0) ? {} : { enabled: false }),
       });
     },
   );

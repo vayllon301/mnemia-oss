@@ -342,26 +342,20 @@ describe("servidor MCP", () => {
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual([
       "accept_ideas",
-      "accept_terms",
       "add_cards",
       "add_ideas",
-      "add_terms",
       "archive_ideas",
       "create_notebook",
-      "discard_terms",
       "get_ideas",
       "get_learning_context",
       "get_review_session",
       "get_settings",
       "get_stats",
-      "get_vocabulary_session",
       "link_ideas",
       "list_ideas",
       "list_inbox",
       "list_notebooks",
-      "list_terms",
       "record_review",
-      "record_term_review",
       "restore_ideas",
       "resume_review",
       "reveal_answer",
@@ -2601,8 +2595,13 @@ describe("servidor MCP", () => {
     const { client } = await seeded();
     const { tools } = await client.listTools();
     for (const t of tools) {
-      expect(JSON.stringify(t.inputSchema)).not.toContain('"$schema"');
+      const raw = JSON.stringify(t.inputSchema);
+      expect(raw).not.toContain('"$schema"');
+      // Lo que el servidor comprueba y a la IA no le dice nada: ocupa contexto en cada conversación.
+      expect(raw, t.name).not.toMatch(/"pattern"|"minLength":1[,}]|9007199254740991/);
     }
+    const dated = tools.find((t) => t.name === "update_idea")!.inputSchema as { properties: Record<string, unknown> };
+    expect(dated.properties.expectedUpdatedAt).toMatchObject({ anyOf: [{ type: "string", format: "date-time" }, { type: "null" }] });
     for (const name of ["add_ideas", "add_cards", "update_idea"]) {
       const schema = tools.find((t) => t.name === name)!.inputSchema as Record<string, unknown>;
       expect((schema.$defs as Record<string, unknown>)?.Media).toBeDefined();
