@@ -7,8 +7,14 @@
  * No importa el SDK: la usan también módulos que no sirven MCP.
  */
 
-// Todo lo que lee la IA va en inglés, sea cual sea el idioma de la persona. Por eso dice en qué idioma hablarle y
-// en cuál escribir lo que se guarda: sin ello, la IA tiende a escribir en el de las instrucciones.
+// Hipótesis: un caso breve al guardar puede revelar qué conviene preguntar después.
+// También lo leen los clientes que solo reciben las instrucciones de conexión.
+export const CAPTURE_INVITATION =
+  "If later asked to save what you taught, ask one short why or what-if on the main idea before preview. Offer a way to skip, then wait. " +
+  "Skip for notes, terms, \"just make the cards\" or if they already tried, explained it or declined in this chat. " +
+  "One hint at most, none on a skip or \"I don't know\". Confirm or correct in the batch preview. " +
+  "Target any confusion in the cards. Never grade or store the attempt.";
+
 /**
  * Guía para que la IA saque buenas ideas de la conversación.
  *
@@ -20,22 +26,22 @@ export const EXTRACT_IDEAS_GUIDE = `Turn what was learned in this conversation i
 Follow "Make It Stick": people learn by recalling and applying an idea, not by recognizing it.
 
 Language
-- This guide is in English, but it does not set the language you use. Talk to the person in their own language.
-- Write everything you save (titles, rubrics, topics and cards) in the language of the notebook:
-  its "language" in list_notebooks or, if the ideas it already has are in another language, the language of those ideas. For a new
-  notebook, use the language of the conversation and pass its code to create_notebook.
+- English here does not set the language you use. Talk to the person in their own language.
+- Write everything you save in the language of the notebook (existing ideas override "language" in list_notebooks).
+  For a new notebook, use the language of the conversation and pass its code to create_notebook.
 
 What to propose
-- Durable and transferable: extract principles, mechanisms, trade-offs, failure modes and decision rules that will still
-  matter months from now. Generalize concrete chat cases (a specific bug, snippet, filename or one-off example) into
-  the reusable rule behind them.
-- No minimum quota: 1 or 2 sharp ideas beat 5 weak ones (up to 10 only for dense study sessions). If nothing in the
-  conversation genuinely shifted understanding, say so. Leave out trivial facts, what the person already knew and
-  lookup details (isolated figures, catalogs, syntax); say what you left out so they can ask for more if they want it.
-- An idea is ONE thing. If answering it means enumerating (types, steps, advantages), do not make a "list the N"
-  card: make one idea for each item worth remembering, or one about the criterion that organizes them, and link them.
-- Match the notebook: read its "description" in list_notebooks and check list_ideas both to avoid duplicates and to
-  match its level of abstraction.
+- Generalize examples and bugs into lasting principles, mechanisms, trade-offs, failure modes or decision rules.
+- Prefer 1-2 ideas (up to 10 for dense study). Say if nothing new was learned. Mention omissions: trivia, lookup details
+  and what they knew before this chat. A good answer now doesn't disqualify a new idea.
+- One idea per point. Replace lists with linked ideas or the rule behind the list.
+- Check the description in list_notebooks and list_ideas to match depth and avoid duplicates.
+
+Before showing any titles or answers
+- ${CAPTURE_INVITATION}
+- Use a detail from this chat. For example, "If indexes speed up searches, why not index every column? Or I can draft it now."
+- If they already explained it, build on that. Draft all cards yourself, keeping accurate wording or examples.
+  Confirm or correct briefly in the same message as the preview. Answering never authorizes saving.
 
 Each idea
 - "title": a concise complete statement of the transferable principle ("X happens because Y"), not a label ("Types of X").
@@ -45,7 +51,7 @@ Each idea
 - "links" (optional): attach a "prerequisite" link when an existing idea from list_ideas is needed to understand this
   one, or a "contrast" link when this idea is easily confused with an existing one. Use "related" sparingly. If two
   ideas proposed in the same batch need a link between them, add it right after with link_ideas.
-- "excerpt": the sentence in the conversation that the idea comes from, as it was written.
+- "excerpt" (optional): quote the original source sentence verbatim. Omit it if it would quote the attempt.
 
 Each card ("cards")
 - Start with a "recall" card. For conceptual or procedural ideas, add a second complementary card so reviews rotate
@@ -107,15 +113,11 @@ Examples
   several times leaves the same state as performing it once?" -> "Idempotence (idempotency)."
 
 How to save them
-- "conversationTitle" (in add_ideas): a short title for the conversation, 2 to 6 words in the person's language (for
-  example "Composite index ordering"). The inbox groups ideas by conversation with it: use the same title in every
-  add_ideas call of the same conversation.
-- Save each idea in the notebook for its subject (list_notebooks); if none fits, suggest creating one.
-Show a concise preview of the ideas and their cards before saving them with add_ideas. add_ideas checks the proposal:
-if it returns warnings, it has saved nothing; fix what they point out and call it again. Ideas go to the inbox for the
-person to accept (accept_ideas) or archive (archive_ideas), and their first review is from the next day on.
-Then link them with link_ideas only when one is needed to understand another ("prerequisite") or when two are easily
-confused ("contrast"); use "related" sparingly. A pair is either contrast or related, not both.`;
+- Reuse one "conversationTitle" (2-6 words in the person's language) per conversation to group ideas in the inbox.
+- Choose each notebook by subject (list_notebooks). Suggest creating one if needed.
+- Preview ideas and cards briefly. Wait for explicit approval before add_ideas. Warnings mean nothing was saved.
+  Fix and retry within the approved scope. Inbox ideas await accept_ideas or archive_ideas.
+  First review from the next day. Never link the same pair as both "contrast" and "related".`;
 
 /** Objetivos de `get_learning_context` que son actividades: cada uno tiene su prompt `learning_<objetivo>`. */
 export const ACTIVITY_GOALS = ["teach", "study", "connect", "analogy", "tension", "apply", "health"] as const;
