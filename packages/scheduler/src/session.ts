@@ -182,6 +182,11 @@ export interface SessionOptions {
    * en `buildSession`; `planSession` lo activa en ritmo `"deep"`.
    */
   useLinks?: boolean;
+  /**
+   * Recibe las ideas vencidas ya elegidas antes de que se miren sus tarjetas, temas y enlaces: quien los lea bajo
+   * demanda puede leerlos juntos en vez de uno a uno. No cambia lo que se elige.
+   */
+  onPicked?: (items: readonly ScheduledIdea[]) => void;
 }
 
 /** Clave de agrupación para intercalar: primer tema, o el cuaderno. */
@@ -327,6 +332,7 @@ function selectSession(
     retrievability,
     ahead = false,
     useLinks = false,
+    onPicked,
   }: SessionOptions,
   dueOnly = false,
 ) {
@@ -347,6 +353,7 @@ function selectSession(
   dueEntries.sort((a, b) => a.key - b.key || a.dueMs - b.dueMs);
   const totalDue = dueEntries.length;
   const pickedDue = dueEntries.slice(0, limit).map(({ item }) => item);
+  onPicked?.(pickedDue);
 
   const prereqBefore = useLinks
     ? attachPrerequisites(pickedDue, getActiveById(), limit, t, dueOnly)
@@ -730,6 +737,7 @@ export function planSession(
     retrievability,
     ahead = false,
     useLinks,
+    onPicked,
     recalledIds,
     lastReviewedAt: lastReviewOpt,
     minutes,
@@ -771,6 +779,7 @@ export function planSession(
       ahead,
       useLinks: effectiveUseLinks,
       ...(retrievability ? { retrievability } : {}),
+      ...(onPicked ? { onPicked } : {}),
     },
     allDue,
   );
@@ -918,7 +927,7 @@ function firstTopics(first: ScheduledIdea[], second: ScheduledIdea[]): string[] 
 export function previewSessions(
   items: ScheduledIdea[],
   now: Date,
-  options: Pick<PlanSessionOptions, "sessionSize" | "retrievability" | "recalledIds" | "lastReviewedAt">,
+  options: Pick<PlanSessionOptions, "sessionSize" | "retrievability" | "recalledIds" | "lastReviewedAt" | "onPicked">,
 ) {
   const t = now.getTime();
   const sessionSize = options.sessionSize ?? LIGHT_SESSION_SIZE;
@@ -953,6 +962,7 @@ export function previewSessions(
   }
 
   dueEntries.sort((a, b) => a.key - b.key || a.dueMs - b.dueMs);
+  options.onPicked?.(dueEntries.slice(0, Math.max(lightLimit, deepLimit)).map(({ item }) => item));
 
   const unblockedFresh =
     allReadyFresh.length > 0 ? allReadyFresh.filter((item) => !hasUnstartedPrereq(item, activeById)) : [];
