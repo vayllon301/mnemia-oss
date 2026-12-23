@@ -1,3 +1,0 @@
-# Mnemia OSS
-
-@AGENTS.md
