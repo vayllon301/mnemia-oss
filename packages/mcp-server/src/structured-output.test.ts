@@ -197,6 +197,28 @@ describe("salida estructurada", () => {
     expect(await raw("tools/list", {})).not.toHaveProperty("result.ttlMs");
   });
 
+  it("list_ideas promete solo lo que sirve para buscar duplicados, pero sigue enviando lo que exigía antes", async () => {
+    const seen: Seen[] = [];
+    const { tool } = await connect(memoryStore(), "modern", seen);
+    const notebook = (await tool("create_notebook", { title: "Biología", language: "es" })).data;
+    await tool("add_ideas", {
+      notebookId: notebook.id,
+      provider: "claude",
+      ideas: [idea("La mitocondria produce ATP", "¿Qué produce la mitocondria?", "ATP", "célula")],
+    });
+    const row = ((await tool("list_ideas")).data as Record<string, unknown>[])[0]!;
+
+    const validate = new AjvJsonSchemaValidator().getValidator(outputSchemaFor("list_ideas") as never);
+    const { id, title, topics, status } = row;
+    expect(validate({ ideas: [{ id, title, topics, status }] }).valid).toBe(true);
+    expect(validate({ ideas: [{ id, topics, status }] }).valid).toBe(false);
+
+    // Los clientes con la lista de herramientas anterior rechazan un resultado al que le falte alguno.
+    for (const field of ["id", "notebookId", "title", "topics", "forms", "links", "status", "phase", "due"]) {
+      expect(row, field).toHaveProperty(field);
+    }
+  });
+
   it("los listados se pueden guardar una hora solo en el cliente", async () => {
     const seen: Seen[] = [];
     const { client } = await connect(memoryStore(), "modern", seen);
