@@ -72,7 +72,7 @@ import {
   type ReviewSessionState,
 } from "./review-session.js";
 import { goals, learningContextSteps } from "./learning-context.js";
-import { CAPTURE_INVITATION, UNPERSONALIZED_GOALS } from "./pedagogy.js";
+import { CAPTURE_INVITATION, PREVIEW_RULE, SAVING_GUIDANCE, UNPERSONALIZED_GOALS } from "./pedagogy.js";
 import { isMemoryGoal, learningMemory } from "./learning-memory.js";
 import { attachPedagogy } from "./skills.js";
 import { createReviewSessions, isSessionFinished, reconcileForResume, sameSessionState, type SessionHandle } from "./review-store.js";
@@ -144,8 +144,7 @@ export interface OfferedFeatures {
  */
 export const serverInstructions = ({ vocabulary, personalized }: OfferedFeatures): string => `Mnemia: spaced repetition. The person chooses what to save and grades their own reviews.
 - ${CAPTURE_INVITATION}
-- Always show each idea with its questions and answers and get a clear yes before add_ideas. "Make me cards" or answering
-  your question is not that yes, and each new batch needs its own.
+- ${PREVIEW_RULE}
 - Sound like a person: their language, short, no form names, "rubric", tool names or commands to type.
 - Write ideas and cards in the notebook's language (its existing ideas over its metadata), even if you are talking in
   another. If you create the notebook, use the conversation's.
@@ -1295,7 +1294,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         }
       }
       const withVocabulary = new Set(await store.vocabulary?.listVocabularyNotebooks());
-      return json(
+      const listed = json(
         notebooks.map((n) => {
           const c = counts.get(n.id);
           return {
@@ -1311,6 +1310,8 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
           };
         }),
       );
+      // Aparte de la lista, que sigue siendo el primer texto: quien la lee como JSON no nota el cambio.
+      return { content: [...listed.content, { type: "text" as const, text: SAVING_GUIDANCE }] };
     },
   );
 

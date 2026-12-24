@@ -49,9 +49,11 @@ const question = object(
 );
 const sessionStep = { session: strOrNull, sessionFinished: bool, question, progress, removedFromQueue };
 
-const OUTPUT_SCHEMAS: Record<string, { schema: Schema; wrap?: string }> = {
+/** `note`: campo para el segundo texto del resultado. Hay clientes que solo pasan `structuredContent` al modelo. */
+const OUTPUT_SCHEMAS: Record<string, { schema: Schema; wrap?: string; note?: string }> = {
   list_notebooks: {
     wrap: "notebooks",
+    note: "guidance",
     schema: object(
       {
         notebooks: arrayOf(
@@ -60,6 +62,7 @@ const OUTPUT_SCHEMAS: Record<string, { schema: Schema; wrap?: string }> = {
             ["id", "title", "language", "ideas", "due", "new", "inbox"],
           ),
         ),
+        guidance: str,
       },
       ["notebooks"],
     ),
@@ -255,9 +258,11 @@ export function withStructuredContent(tool: string, result: unknown): unknown {
   } catch {
     return result;
   }
-  const wrap = OUTPUT_SCHEMAS[tool]!.wrap;
+  const { wrap, note } = OUTPUT_SCHEMAS[tool]!;
   if (Array.isArray(value) && wrap) value = { [wrap]: value };
   if (!value || typeof value !== "object" || Array.isArray(value)) return result;
+  const second = note ? (r.content as { type?: unknown; text?: unknown }[])[1] : undefined;
+  if (note && second?.type === "text") value = { ...value, [note]: second.text };
   return { ...r, structuredContent: value };
 }
 

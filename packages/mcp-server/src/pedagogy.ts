@@ -18,6 +18,16 @@ export const CAPTURE_INVITATION =
   "- When they reply, show the cards and say in a sentence what they got right or what was missing, with a card on that. " +
   "A hint only after a wrong try, and only one. Never grade or save their attempt.";
 
+export const PREVIEW_RULE =
+  "Always show each idea with its questions and answers and get a clear yes before add_ideas. " +
+  '"Make me cards" or answering your question is not that yes, and each new batch needs its own.';
+
+/**
+ * Lo mismo, en el resultado de `list_notebooks`: hay clientes y modelos a los que no les llegan las instrucciones de
+ * conexión, y para proponer ideas hay que mirar antes los cuadernos. En `add_ideas` llegaría tarde.
+ */
+export const SAVING_GUIDANCE = `Before proposing ideas to save:\n- ${CAPTURE_INVITATION}\n- ${PREVIEW_RULE}\n- Write ideas and cards in the notebook's language, even if you are talking in another.`;
+
 /**
  * Guía para que la IA saque buenas ideas de la conversación.
  *
