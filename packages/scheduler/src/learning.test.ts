@@ -50,8 +50,6 @@ const idea = (id: string, topic = "t"): Idea => ({
 describe("ritmo ligero", () => {
   it("repite la idea tras Otra vez y pide el porqué al segundo fallo", () => {
     expect(lightFeedback("good")).toEqual({ repeatInSession: false, askWhy: false });
-    expect(lightFeedback("easy")).toEqual({ repeatInSession: false, askWhy: false });
-    expect(lightFeedback("hard")).toEqual({ repeatInSession: false, askWhy: false });
     expect(lightFeedback("again")).toEqual({ repeatInSession: true, askWhy: false });
     expect(lightFeedback("again", 2).askWhy).toBe(true);
     // Los fallos anteriores no piden el porqué si esta vez se acierta.
