@@ -73,3 +73,40 @@ describe("learningProgress", () => {
     expect(progress(...twoForms.slice().reverse())).toEqual(progress(...twoForms));
   });
 });
+
+describe("delayed transfer practice", () => {
+  const a = review("a1", "2026-12-09T12:00", { grade: "easy" });
+  const b = { ...a, ideaId: "b", id: "b1" };
+  const miss = review("a2", "2026-12-09T13:00", { form: "apply" });
+  const suggest = (rows: Review[], lastAt?: string, ideas = active) =>
+    learningProgress(ideas, rows, now, "America/Chicago", {
+      practiced: new Map(lastAt ? [["a", { count: 1, lastAt }]] : []), delayDays: 3, stepDays: 2,
+    })?.transferIdeaId;
+
+  it("uses the last daily first recall and waits three local dates after every form and practice", () => {
+    expect(suggest([a])).toBe("a");
+    expect(suggest([a], "2026-12-10T05:59:59Z")).toBe("a");
+    expect(suggest([a], "2026-12-10T06:00:00Z")).toBeUndefined();
+    expect(suggest([a, review("x", "2026-12-10T06:00", { form: "tell" })])).toBeUndefined();
+    expect(suggest([a, review("x", "2026-12-09T10:00")])).toBeUndefined();
+    expect(suggest([miss])).toBeUndefined();
+    expect(suggest([a], undefined, [{ ...active[0]!, status: "archived" }])).toBeUndefined();
+    expect(suggest([a], undefined, [{ ...active[0]!, state: { ...active[0]!.state, due: "2026-12-13T05:59:59Z" } }])).toBeUndefined();
+    expect(progress(a)).not.toHaveProperty("transferIdeaId");
+  });
+
+  it("prefers an unresolved application miss, then no attempt, and rotates ties on alternate days", () => {
+    expect(suggest([b, a, miss])).toBe("a");
+    expect(suggest([a, b, { ...miss, form: "explain", failureReason: "could_not_apply" }])).toBe("a");
+    const hit = { ...miss, id: "a3", grade: "good" as const };
+    expect(suggest([a, b, hit])).toBe("b");
+    expect(suggest([a, b, hit, { ...miss, reviewedAt: "2026-12-08T10:00:00Z" }])).toBe("b");
+    expect(suggest([a, b])).toBe(suggest([b, a]));
+    const later = active.map(i => ({ ...i, state: { ...i.state, due: "2026-12-15T12:00:00Z" } }));
+    const onDay = (day: number) => learningProgress(later, [a, b], new Date(`2026-12-${day}T12:00:00Z`), "America/Chicago",
+      { practiced: new Map(), delayDays: 3, stepDays: 2 });
+    expect(onDay(13)?.transferIdeaId).toBeUndefined();
+    const next = onDay(14);
+    expect(new Set([suggest([a, b]), next?.transferIdeaId])).toEqual(new Set(["a", "b"]));
+  });
+});
