@@ -95,6 +95,15 @@ describe("delayed transfer practice", () => {
     expect(progress(a)).not.toHaveProperty("transferIdeaId");
   });
 
+  it("skips an unsuitable identifier before ranking without changing progress", () => {
+    const rows = [a, b, miss];
+    const result = learningProgress(active, rows, now, "America/Chicago", {
+      practiced: new Map(), delayDays: 3, stepDays: 2, acceptsId: id => id === "b",
+    });
+    expect(suggest(rows)).toBe("a");
+    expect(result).toEqual({ ...progress(...rows), transferIdeaId: "b" });
+  });
+
   it("prefers an unresolved application miss, then no attempt, and rotates ties on alternate days", () => {
     expect(suggest([b, a, miss])).toBe("a");
     expect(suggest([a, b, { ...miss, form: "explain", failureReason: "could_not_apply" }])).toBe("a");

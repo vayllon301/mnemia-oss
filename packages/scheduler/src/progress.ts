@@ -45,7 +45,7 @@ function transferPriority(
  */
 export function learningProgress(
   ideas: readonly ScheduledIdea[], reviews: readonly Review[], now: Date, timeZone?: string | null,
-  transfer?: { practiced: ReadonlyMap<string, PracticeRecord>; delayDays: number; stepDays: number },
+  transfer?: { practiced: ReadonlyMap<string, PracticeRecord>; delayDays: number; stepDays: number; acceptsId?: (id: string) => boolean },
 ): LearningProgress | null {
   if (!timeZone) return null;
   const active = new Map<string, ScheduledIdea["state"]>();
@@ -66,7 +66,7 @@ export function learningProgress(
   for (const [ideaId, byForm] of first) {
     const state = active.get(ideaId)!;
     const eligibleState = state.phase === "review" && Date.parse(state.due) >= tomorrow;
-    if (transfer && eligibleState) {
+    if (transfer && eligibleState && (!transfer.acceptsId || transfer.acceptsId(ideaId))) {
       const last = transfer.practiced.get(ideaId)?.lastAt;
       const priority = transferPriority(
         byForm, today, last ? dayOf(Date.parse(last)) : -Infinity, transfer.delayDays, transfer.stepDays,
