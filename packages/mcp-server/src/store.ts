@@ -347,6 +347,11 @@ export interface Store {
    * vez que se mira. Quien la usa las recorre enseguida y pide enteras con `getIdeas` las elegidas.
    */
   listIdeasToPlan?(notebookId?: string): Promise<ScheduledIdea[]>;
+  /**
+   * Cuadernos en pausa: sus ideas no entran en las sesiones que mezclan cuadernos, solo al pedir ese cuaderno.
+   * Opcional: sin él, ninguno lo está.
+   */
+  listPausedNotebooks?(): Promise<string[]>;
   getIdea(id: string): Promise<StoredIdea | undefined>;
   /** Lectura en lote por ids (mismo orden que `ids`, con `undefined` si falta alguna). */
   getIdeas?(ids: string[]): Promise<(StoredIdea | undefined)[]>;

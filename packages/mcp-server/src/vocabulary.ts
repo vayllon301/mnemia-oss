@@ -203,9 +203,14 @@ export function registerVocabularyTools(server: McpServer, store: Store, now: ()
     },
     async ({ notebookId, practice }) => {
       if (notebookId && !(await store.getNotebook(notebookId))) return missing(notebookId);
-      const [entries, enabled] = await Promise.all([vocabulary.listTerms(notebookId), vocabulary.listVocabularyNotebooks()]);
+      const [entries, enabled, pausedIds] = await Promise.all([
+        vocabulary.listTerms(notebookId),
+        vocabulary.listVocabularyNotebooks(),
+        notebookId ? undefined : store.listPausedNotebooks?.(),
+      ]);
       const on = new Set(enabled);
-      const active = entries.filter((e) => e.status === "active" && on.has(e.term.notebookId));
+      const paused = new Set(pausedIds);
+      const active = entries.filter((e) => e.status === "active" && on.has(e.term.notebookId) && !paused.has(e.term.notebookId));
       const at = now();
       const counts = vocabularyCounts(active, at);
       const items = planVocabulary(active, at, { practice });

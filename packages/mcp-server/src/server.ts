@@ -340,17 +340,23 @@ function* retentionSteps(reviews: readonly Review[], now: Date): Steps<Retention
   return { ...sum, rate: sum.total === 0 ? null : sum.hits / sum.total };
 }
 
+/** Los cuadernos que la persona tiene en pausa. */
+const pausedNotebooks = async (store: Store): Promise<Set<string>> => new Set(await store.listPausedNotebooks?.());
+
 /** Con estas lecturas, una sesión se elige entre las ideas activas sin leer su texto (`listIdeasToPlan`). */
 const canPlanLight = (store: Store): boolean => Boolean(store.listIdeasToPlan && store.listInboxIdeas && canOutline(store));
 
 /** Por qué una sesión sale vacía: lo que espera su fecha y lo que sigue sin aceptar. */
 async function whyEmpty(store: Store, ideas: readonly ScheduledIdea[], notebookId: string | undefined, allDue = false) {
+  const paused = notebookId ? 0 : (await pausedNotebooks(store)).size;
   const dues = ideas.filter((i) => i.status === "active" && (!allDue || i.state.phase !== "new")).map((i) => new Date(i.state.due).getTime());
   return {
     ...(allDue ? { reason: "no_started_ideas_due" } : {}),
     scheduled: dues.length,
     nextDue: dues.length ? new Date(dues.reduce((a, b) => Math.min(a, b))).toISOString() : null,
     inbox: canPlanLight(store) ? (await store.listInboxIdeas!(notebookId)).length : ideas.filter((i) => i.status === "inbox").length,
+    // Sin esto parecería que no queda nada, cuando puede ser que esté en pausa.
+    ...(paused > 0 ? { pausedNotebooks: paused } : {}),
   };
 }
 
@@ -1294,6 +1300,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         }
       }
       const withVocabulary = new Set(await store.vocabulary?.listVocabularyNotebooks());
+      const paused = await pausedNotebooks(store);
       const listed = json(
         notebooks.map((n) => {
           const c = counts.get(n.id);
@@ -1306,6 +1313,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
             due: c?.due ?? 0,
             new: c?.fresh ?? 0,
             inbox: c?.inbox ?? 0,
+            ...(paused.has(n.id) ? { paused: true } : {}),
             ...(withVocabulary.has(n.id) ? { vocabulary: true } : {}),
           };
         }),
@@ -2040,8 +2048,14 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     const canFastDeep = Boolean(store.countIdeaFailures || store.listReviewsForIdeas);
     const useFastPath = pace === "deep" ? canFastDeep : canFastLight;
 
-    const ideasToPlan = (): Promise<ScheduledIdea[]> =>
-      canPlanLight(store) ? store.listIdeasToPlan!(notebookId) : listOutlines(store, notebookId);
+    const ideasToPlan = async (): Promise<ScheduledIdea[]> => {
+      const [found, paused] = await Promise.all([
+        canPlanLight(store) ? store.listIdeasToPlan!(notebookId) : listOutlines(store, notebookId),
+        notebookId ? undefined : pausedNotebooks(store),
+      ]);
+      // Las de la bandeja se quedan: solo se cuentan.
+      return paused?.size ? found.filter((i) => i.status === "inbox" || !paused.has(i.idea.notebookId)) : found;
+    };
     let ideas: ScheduledIdea[];
     let settings: Settings;
     let recalledIds: Set<string> | undefined;
@@ -2832,12 +2846,13 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       },
     },
     async () => {
-      const [notebooks, ideas, reviews, settings, termReviews] = await Promise.all([
+      const [notebooks, ideas, reviews, settings, termReviews, paused] = await Promise.all([
         store.listNotebooks(),
         listOutlines(store),
         store.listReviews(),
         store.getSettings(),
         store.vocabulary?.listTermReviewDates() ?? [],
+        pausedNotebooks(store),
       ]);
       const at = now();
       const existingIdeaIds = new Set(ideas.map((i) => i.idea.id));
@@ -2847,7 +2862,12 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         yield;
         const streakNow = settings.timeZone ? streak([...reviews, ...termReviews], at, { timeZone: settings.timeZone }) : null;
         yield;
-        const progress = learningProgress(ideas, reviews, at, settings.timeZone);
+        const measured = learningProgress(ideas, reviews, at, settings.timeZone);
+        // Lo respondido cuenta, pero la práctica no se sugiere de un cuaderno en pausa.
+        const suggested = paused.size
+          ? learningProgress(ideas.filter((i) => !paused.has(i.idea.notebookId)), reviews, at, settings.timeZone)
+          : measured;
+        const progress = measured && suggested && { ...measured, practiceIdeaId: suggested.practiceIdeaId, practiceForm: suggested.practiceForm };
         yield;
         const weekly = weeklySummary(ideas, liveReviews, at, { timeZone: settings.timeZone, spacedEvents: retentionAnalysis.events });
         yield;
