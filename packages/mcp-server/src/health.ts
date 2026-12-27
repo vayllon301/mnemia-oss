@@ -2,6 +2,7 @@ import type { Card, FailureReason, Form, Idea, IdeaStatus, Link, Review } from "
 import { repeatedFirstMisses, type SchedulingState } from "@mnemia/scheduler";
 import { hasIdeaWarnings, isBinaryChoicePrompt, svgRevealsAnswer, type ProposedCard, type ProposedIdea } from "./proposal.js";
 import { runSteps, type Steps } from "./steps.js";
+import type { CardFlag } from "./store.js";
 import { exactKey, hasMoreWordsThan, normalizeText } from "./text.js";
 
 /**
@@ -15,6 +16,7 @@ import { exactKey, hasMoreWordsThan, normalizeText } from "./text.js";
  */
 
 export const HEALTH_SIGNALS = [
+  "flagged-card",
   "same-title",
   "possible-overlap",
   "prompt-spoiler",
@@ -65,6 +67,8 @@ export interface RecentMissSummary {
   reasons?: Partial<Record<FailureReason, number>>;
 }
 
+export type HealthFlag = Pick<CardFlag, "cardId" | "note">;
+
 export interface HealthCandidate {
   item: HealthIdeaInput;
   signals: HealthSignal[];
@@ -72,6 +76,7 @@ export interface HealthCandidate {
   overlapIds: string[];
   relatedIds: string[];
   recentMisses?: RecentMissSummary;
+  flags?: HealthFlag[];
   priority: number;
 }
 
@@ -83,6 +88,8 @@ export interface NotebookSuggestion {
   signals: HealthSignal[];
   relatedIds?: string[];
   recentMisses?: RecentMissSummary;
+  /** The flagged questions, with what the person said is wrong. */
+  flags?: HealthFlag[];
 }
 
 /** What the analysis takes from the text of the cards, computed idea by idea so the cards need not stay in memory. */
@@ -98,6 +105,8 @@ export interface AnalyzeHealthOptions {
   /** Returns only this many candidates, the first ones; `flagged` still counts them all. */
   keep?: number | undefined;
   timeZone?: string | null | undefined;
+  /** Questions the person flagged as having a problem. */
+  flags?: readonly CardFlag[] | undefined;
   /** Optional status/state for linked prerequisite ideas outside `ideas` (e.g. another notebook). */
   externalStates?: ReadonlyMap<string, Pick<HealthIdeaInput, "status" | "state">>;
 }
@@ -564,6 +573,8 @@ export function hasPromptSpoiler(idea: Pick<Idea, "cards">): boolean {
 }
 
 const SIGNAL_WEIGHT: Record<HealthSignal, number> = {
+  // Lo ha dicho la persona: va por delante de cualquier indicio.
+  "flagged-card": 100,
   "unclear-card": 5,
   "prompt-spoiler": 5,
   "same-title": 4,
@@ -668,6 +679,14 @@ export function* notebookHealthSteps(
     return byTopic.get(topic) ?? [];
   };
 
+  const flagsByIdea = new Map<string, HealthFlag[]>();
+  for (const { ideaId, cardId, note } of options.flags ?? []) {
+    const flag = { cardId, ...(note ? { note } : {}) };
+    const known = flagsByIdea.get(ideaId);
+    if (known) known.push(flag);
+    else flagsByIdea.set(ideaId, [flag]);
+  }
+
   const candidates: HealthCandidate[] = [];
   const keep = options.keep ?? Infinity;
   let flagged = 0;
@@ -717,7 +736,9 @@ export function* notebookHealthSteps(
     const wording = check ? check.wording : hasIdeaWarnings(idea);
     const recallOnly = idea.cards.every((c) => c.form === "recall");
 
+    const flags = flagsByIdea.get(idea.id);
     const signals: HealthSignal[] = [];
+    if (flags) signals.push("flagged-card");
     if (sameTitleIds.length > 0) signals.push("same-title");
     if (overlapIds.length > 0) signals.push("possible-overlap");
     if (spoiler) signals.push("prompt-spoiler");
@@ -773,6 +794,7 @@ export function* notebookHealthSteps(
       overlapIds,
       relatedIds,
       ...(recentMisses ? { recentMisses } : {}),
+      ...(flags ? { flags } : {}),
       priority,
     });
     if (candidates.length >= 2 * keep + 100) trim();
@@ -809,6 +831,7 @@ export function* notebookSuggestionSteps(
     signals: c.signals,
     ...(c.relatedIds.length > 0 ? { relatedIds: c.relatedIds } : {}),
     ...(c.recentMisses ? { recentMisses: c.recentMisses } : {}),
+    ...(c.flags ? { flags: c.flags } : {}),
   }));
   return { active: activeCount, suggestions };
 }

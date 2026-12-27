@@ -326,6 +326,23 @@ export interface JsonFileStoreOptions extends StoreClockOptions {
  * La versión autoalojada guarda un JSON local; la nube de Mnemia implementa
  * esta misma interfaz sobre una base de datos.
  */
+export interface CardFlagFilter {
+  notebookId?: string | undefined;
+  ideaIds?: readonly string[] | undefined;
+  /** Solo las de ideas activas, que son las que se revisan. */
+  active?: boolean | undefined;
+}
+
+/** Una pregunta señalada por la persona. Deja de estarlo cuando se corrige la tarjeta. */
+export interface CardFlag {
+  ideaId: string;
+  notebookId: string;
+  cardId: string;
+  /** Qué falla, en palabras de la persona. */
+  note?: string;
+  flaggedAt: string;
+}
+
 export interface Store {
   listNotebooks(): Promise<Notebook[]>;
   getNotebook(id: string): Promise<Notebook | undefined>;
@@ -352,6 +369,8 @@ export interface Store {
    * Opcional: sin él, ninguno lo está.
    */
   listPausedNotebooks?(): Promise<string[]>;
+  /** Preguntas que la persona ha señalado porque algo falla en ellas. Opcional: sin él, ninguna lo está. */
+  listCardFlags?(filter?: CardFlagFilter): Promise<CardFlag[]>;
   getIdea(id: string): Promise<StoredIdea | undefined>;
   /** Lectura en lote por ids (mismo orden que `ids`, con `undefined` si falta alguna). */
   getIdeas?(ids: string[]): Promise<(StoredIdea | undefined)[]>;

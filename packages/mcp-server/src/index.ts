@@ -44,6 +44,8 @@ export {
   type SetIdeaStatusCheckedOptions,
   type SetIdeaStatusResult,
   type Settings,
+  type CardFlag,
+  type CardFlagFilter,
   type Store,
   type StoreClockOptions,
   type StoreData,

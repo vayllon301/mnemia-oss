@@ -340,6 +340,12 @@ function* retentionSteps(reviews: readonly Review[], now: Date): Steps<Retention
   return { ...sum, rate: sum.total === 0 ? null : sum.hits / sum.total };
 }
 
+function countBy<T>(items: readonly T[] | undefined, key: (item: T) => string): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const item of items ?? []) counts.set(key(item), (counts.get(key(item)) ?? 0) + 1);
+  return counts;
+}
+
 /** Los cuadernos que la persona tiene en pausa. */
 const pausedNotebooks = async (store: Store): Promise<Set<string>> => new Set(await store.listPausedNotebooks?.());
 
@@ -1228,7 +1234,8 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       // `study` propone qué repasar ahora: lo que está en pausa no saldría en la sesión. Lo demás usa lo que ya se sabe.
       const paused = goal === "study" && !notebookId ? await pausedNotebooks(store) : undefined;
       const chosen = paused?.size ? ideas.filter((i) => !paused.has(i.idea.notebookId)) : ideas;
-      return json(await run(learningContextSteps(chosen, reviews, at, goal, limit, offset, focusId, notebooks, timeZone, cardChecks)));
+      const flags = goal === "health" ? await store.listCardFlags?.({ notebookId, active: true }) : undefined;
+      return json(await run(learningContextSteps(chosen, reviews, at, goal, limit, offset, focusId, notebooks, timeZone, cardChecks, flags)));
     },
   );
 
@@ -1304,6 +1311,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       }
       const withVocabulary = new Set(await store.vocabulary?.listVocabularyNotebooks());
       const paused = await pausedNotebooks(store);
+      const flagged = countBy(await store.listCardFlags?.({ active: true }), (f) => f.notebookId);
       const listed = json(
         notebooks.map((n) => {
           const c = counts.get(n.id);
@@ -1317,6 +1325,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
             new: c?.fresh ?? 0,
             inbox: c?.inbox ?? 0,
             ...(paused.has(n.id) ? { paused: true } : {}),
+            ...(flagged.has(n.id) ? { flaggedQuestions: flagged.get(n.id) } : {}),
             ...(withVocabulary.has(n.id) ? { vocabulary: true } : {}),
           };
         }),
@@ -1356,6 +1365,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
           (!status || item.status === status) &&
           (!needle || matches.has(item.idea.id)),
       );
+      const flagged = countBy(await store.listCardFlags?.({ notebookId, active: true }), (f) => f.ideaId);
       const start = offset ?? 0;
       const sliced = limit !== undefined ? filtered.slice(start, start + limit) : start > 0 ? filtered.slice(start) : filtered;
       return json(
@@ -1370,6 +1380,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
           ...(archivedFrom !== undefined ? { archivedFrom } : {}),
           phase: state.phase,
           due: state.due,
+          ...(flagged.has(idea.id) ? { flaggedQuestions: flagged.get(idea.id) } : {}),
         })),
       );
     },
@@ -1392,6 +1403,9 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     async ({ ideaIds }) => {
       const ids = [...new Set(ideaIds)];
       const found = store.getIdeas ? await store.getIdeas(ids) : await Promise.all(ids.map((id) => store.getIdea(id)));
+      const flags = (await store.listCardFlags?.({ ideaIds: ids })) ?? [];
+      const flagsOf = (ideaId: string) =>
+        flags.filter((f) => f.ideaId === ideaId).map(({ cardId, note, flaggedAt }) => ({ cardId, ...(note ? { note } : {}), flaggedAt }));
       return json({
         ideas: found
           .filter((item) => item !== undefined)
@@ -1407,6 +1421,8 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
             ...(archivedFrom !== undefined ? { archivedFrom } : {}),
             phase: state.phase,
             updatedAt: idea.updatedAt ?? null,
+            // La persona vio un problema en estas preguntas. Al corregir la tarjeta dejan de estar señaladas.
+            ...(flags.some((f) => f.ideaId === idea.id) ? { flaggedQuestions: flagsOf(idea.id) } : {}),
           })),
         missing: ids.filter((_, i) => found[i] === undefined),
       });

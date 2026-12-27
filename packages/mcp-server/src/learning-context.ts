@@ -2,7 +2,7 @@ import type { FailureReason, Notebook, Review } from "@mnemia/format";
 import { interleaveByTopic } from "@mnemia/scheduler";
 import { notebookHealthSteps, type CardTextCheck } from "./health.js";
 import { applyExercise, guides, pairExercise, type ActivityGoal } from "./pedagogy.js";
-import type { StoredIdea } from "./store.js";
+import type { CardFlag, StoredIdea } from "./store.js";
 
 export { goals, guides } from "./pedagogy.js";
 type Goal = ActivityGoal;
@@ -40,6 +40,7 @@ export function* learningContextSteps(
   notebooks: Notebook[] = [],
   timeZone?: string | null,
   cardChecks?: ReadonlyMap<string, CardTextCheck>,
+  flags?: readonly CardFlag[],
 ) {
   const active = ideas.filter((i) => i.status === "active");
   const activeById = new Map(active.map((i) => [i.idea.id, i]));
@@ -136,12 +137,13 @@ export function* learningContextSteps(
     };
   }
   if (goal === "health") {
-    const { flagged, candidates } = yield* notebookHealthSteps(active, reviews, now, { timeZone, cardChecks, keep: offset + limit });
+    const { flagged, candidates } = yield* notebookHealthSteps(active, reviews, now, { timeZone, cardChecks, flags, keep: offset + limit });
     const formatted = page(candidates).map((c) => {
       const item = c.item as StoredIdea;
       return {
         ...summary(item),
         signals: c.signals,
+        ...(c.flags ? { flags: c.flags } : {}),
         ...(c.sameTitleIds.length > 0 ? { sameTitleIds: c.sameTitleIds } : {}),
         ...(c.overlapIds.length > 0 ? { overlapIds: c.overlapIds } : {}),
         ...(c.relatedIds.length > 0 ? { relatedIds: c.relatedIds } : {}),
