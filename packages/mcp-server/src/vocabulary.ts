@@ -211,6 +211,7 @@ export function registerVocabularyTools(server: McpServer, store: Store, now: ()
       const on = new Set(enabled);
       const paused = new Set(pausedIds);
       const active = entries.filter((e) => e.status === "active" && on.has(e.term.notebookId) && !paused.has(e.term.notebookId));
+      const pausedOn = [...on].filter((id) => paused.has(id)).length;
       const at = now();
       const counts = vocabularyCounts(active, at);
       const items = planVocabulary(active, at, { practice });
@@ -228,6 +229,7 @@ export function registerVocabularyTools(server: McpServer, store: Store, now: ()
           isNew: state.phase === "new",
         })),
         ...(items.length === 0 ? { nextDue: next ?? null } : {}),
+        ...(items.length === 0 && pausedOn > 0 ? { pausedNotebooks: pausedOn } : {}),
         // Sin esto parecería que no toca nada, cuando es que está apagado.
         ...((notebookId ? on.has(notebookId) : on.size > 0) ? {} : { enabled: false }),
       });

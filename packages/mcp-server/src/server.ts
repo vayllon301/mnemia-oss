@@ -1225,7 +1225,10 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         if (goal !== "analogy" && focus.state.phase !== "review") return fail("This focus is still being learned. The analogy exercise accepts new ideas.");
       }
       const timeZone = goal === "health" ? (await store.getSettings()).timeZone : undefined;
-      return json(await run(learningContextSteps(ideas, reviews, at, goal, limit, offset, focusId, notebooks, timeZone, cardChecks)));
+      // `study` propone qué repasar ahora: lo que está en pausa no saldría en la sesión. Lo demás usa lo que ya se sabe.
+      const paused = goal === "study" && !notebookId ? await pausedNotebooks(store) : undefined;
+      const chosen = paused?.size ? ideas.filter((i) => !paused.has(i.idea.notebookId)) : ideas;
+      return json(await run(learningContextSteps(chosen, reviews, at, goal, limit, offset, focusId, notebooks, timeZone, cardChecks)));
     },
   );
 
