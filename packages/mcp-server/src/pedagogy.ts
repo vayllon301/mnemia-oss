@@ -7,26 +7,38 @@
  * No importa el SDK: la usan también módulos que no sirven MCP.
  */
 
-// Hipótesis: un caso breve al guardar puede revelar qué conviene preguntar después.
+// Hipótesis: razonar sobre cada idea al guardar revela confusiones y ayuda a redactar tarjetas mejores.
 // También lo leen los clientes que solo reciben las instrucciones de conexión.
 // Son tres puntos de una lista: quien los inserta pone el guion del primero.
 export const CAPTURE_INVITATION =
-  "Asked to save or make cards of something you explained? Don't show cards yet. First ask one short why or what-if about its main idea, " +
-  "the way a curious friend would, and mention you can also just write them. Don't give away the answer. Then wait.\n" +
-  "- Go straight to the cards if they want them now, bring their own notes or terms, asked for the explanation and the cards together, " +
-  "already explained it themselves, or passed on a question earlier in this chat, even about something else.\n" +
-  "- When they reply, show the cards and say in a sentence what they got right or what was missing, with a card on that. " +
-  "A hint only after a wrong try, and only one. Never grade or save their attempt.";
+  "Asked to save or make cards of something you explained? Don't show cards or call add_ideas yet. Go through every new idea worth saving, " +
+  "one at a time: if there are several, say how many (without giving answers away) and start with the first. For each idea, ask one short " +
+  "why or what-if the way a curious friend would — on the first one, mention you can also save them right away — without giving away the answer, then wait.\n" +
+  "- Ask only one question per message, and don't ask about an idea they already explained themselves. After each reply, say in a sentence what they got right or what was missing " +
+  "(after a wrong try on an idea you may give one hint and wait; otherwise move on — no hint on \"I don't know\" or skip), then ask the next idea's question and wait. " +
+  "Do not call add_ideas until every idea has been asked. Never grade or save their attempt.\n" +
+  "- Skip the questions (or stop mid-way) and go straight to add_ideas if they want them saved right away, bring their own notes or terms, " +
+  "asked for the explanation and the cards together, or skipped a question earlier in this chat.";
 
-export const PREVIEW_RULE =
-  "Always show each idea with its questions and answers and get a clear yes before add_ideas. " +
-  '"Make me cards" or answering your question is not that yes, and each new batch needs its own.';
+export const INBOX_RULE =
+  "Only call add_ideas when the person asks to save — never unasked. Ideas land in the inbox (never active until accepted), " +
+  "so once they ask and every question is done (or skipped), call add_ideas right away without asking for another yes, " +
+  "targeting any gap from their replies, and show each idea with its questions and answers.";
 
 /**
  * Lo mismo, en el resultado de `list_notebooks`: hay clientes y modelos a los que no les llegan las instrucciones de
  * conexión, y para proponer ideas hay que mirar antes los cuadernos. En `add_ideas` llegaría tarde.
  */
-export const SAVING_GUIDANCE = `Before proposing ideas to save:\n- ${CAPTURE_INVITATION}\n- ${PREVIEW_RULE}\n- Write ideas and cards in the notebook's language, even if you are talking in another.`;
+export const SAVING_GUIDANCE = `When the person asks to save ideas:\n- ${CAPTURE_INVITATION}\n- ${INBOX_RULE}\n- Edits to existing ideas (update_idea, add_cards): show before and after, and wait for the yes.\n- Write ideas and cards in the notebook's language, even if you are talking in another.\n- Every card, "explain" too, comes with its answer in a sentence or two: the answer itself, not what a good one should say.`;
+
+/**
+ * Recordatorio breve tras `add_ideas`: en tandas posteriores del mismo chat el agente ya conoce el `notebookId`
+ * y no vuelve a llamar a `list_notebooks`.
+ */
+export const AFTER_ADD_GUIDANCE =
+  "Saved to the inbox only (nothing is active until the person accepts it — never call accept_ideas unless they choose which ones). " +
+  "Now show each saved idea with its questions and answers, and say which notebook it went to. " +
+  "If the person asks to save more ideas later in this chat, follow the same capture flow for every new idea (one question at a time unless they ask to save right away or skipped earlier) before calling add_ideas again.";
 
 /**
  * Guía para que la IA saque buenas ideas de la conversación.
@@ -52,9 +64,9 @@ What to propose
 
 Before showing any titles or answers
 - ${CAPTURE_INVITATION}
-- Use a detail from this chat. For example, "If indexes speed up searches, why not index every column? Or I can draft it now."
+- Use a detail from this chat. For example, "If indexes speed up searches, why not index every column? Or I can save them right away."
 - If they already explained it, build on that. Draft all cards yourself, keeping accurate wording or examples.
-  Confirm or correct briefly in the same message as the preview. Answering never authorizes saving.
+  Confirm or correct briefly when sending them to the inbox.
 
 Each idea
 - "title": a concise complete statement of the transferable principle ("X happens because Y"), not a label ("Types of X").
@@ -62,8 +74,8 @@ Each idea
   title). If it needs more, it is several ideas.
 - "topics": 1 to 3 topics, so that reviews can interleave them.
 - "links" (optional): attach a "prerequisite" link when an existing idea from list_ideas is needed to understand this
-  one, or a "contrast" link when this idea is easily confused with an existing one. Use "related" sparingly. If two
-  ideas proposed in the same batch need a link between them, add it right after with link_ideas.
+  one (it stays on the new inbox idea without editing existing ones). For "contrast" or "related" links, or links
+  between ideas in the same batch, suggest them after saving and call link_ideas only after explicit approval.
 - "excerpt" (optional): quote the original source sentence verbatim. Omit it if it would quote the attempt.
 
 Each card ("cards")
@@ -110,8 +122,8 @@ Key terms (optional)
   progress is kept. Skip the term if a card already asks for it, in any wording. If the idea has no "recall" card on
   the mechanism, propose that one too, before the term: otherwise only the name would be asked while it is learned.
 - If no idea explains the term, propose one only if the concept is worth remembering by itself, with all its usual cards.
-- In the preview, list the terms separately, each with a one-sentence definition, so that the person can turn down a
-  term and still keep its idea.
+- When showing the saved ideas, list any key-term cards separately, each with a one-sentence definition, so that the
+  person can ask to drop a term while keeping its idea.
 
 Examples
 - Bad (list): title "Types of hazards in a pipelined processor"; card "List and define the three types".
@@ -128,9 +140,8 @@ Examples
 How to save them
 - Reuse one "conversationTitle" (2-6 words in the person's language) per conversation to group ideas in the inbox.
 - Choose each notebook by subject (list_notebooks). Suggest creating one if needed.
-- Preview ideas and cards briefly. Wait for explicit approval before add_ideas. Warnings mean nothing was saved.
-  Fix and retry within the approved scope. Inbox ideas await accept_ideas or archive_ideas.
-  First review from the next day. Never link the same pair as both "contrast" and "related".`;
+- ${INBOX_RULE} Warnings mean nothing was saved: fix and retry. Never call accept_ideas without explicit approval: inbox
+  ideas await the person's decision. First review from the next day. Never link the same pair as both "contrast" and "related".`;
 
 /** Objetivos de `get_learning_context` que son actividades: cada uno tiene su prompt `learning_<objetivo>`. */
 export const ACTIVITY_GOALS = ["teach", "study", "connect", "analogy", "tension", "apply", "health"] as const;
@@ -182,7 +193,7 @@ export const learningPromptText = (goal: ActivityGoal) =>
 const LANGUAGE =
   "This skill is in English, but that does not set the language you use. Talk to the person in their own language, and write anything you save in the language of its notebook.";
 const PERSON_DECIDES =
-  "The AI proposes and the person decides: save, change, link, accept, archive or unlink nothing without their explicit approval, and never choose a grade for them.";
+  "The AI proposes and the person decides: propose to the inbox only when asked; change, link, accept, archive or unlink nothing without their explicit approval, and never choose a grade for them.";
 const RETRIEVAL_FIRST =
   "Retrieval comes first: let the person try before you reveal or explain, then always give the correct answer or a worked answer.";
 const FSRS_DECIDES =
@@ -214,7 +225,7 @@ export const SKILLS: readonly SkillSpec[] = [
   {
     name: "capture-learning",
     description:
-      "Turn what was learned in a conversation into Mnemia ideas worth remembering: transferable principles with a rubric and complementary cards, previewed and saved only with the person's approval. Use after a learning conversation or when the person asks to save or remember something.",
+      "Turn what was learned in a conversation into Mnemia ideas worth remembering: transferable principles with a rubric and complementary cards, sent to the inbox so the person decides what enters reviews. Use after a learning conversation or when the person asks to save or remember something.",
     related: ["extract_ideas"],
     body: [
       "# Capture learning with Mnemia",
@@ -224,7 +235,7 @@ export const SKILLS: readonly SkillSpec[] = [
       rules(
         LANGUAGE,
         PERSON_DECIDES,
-        "Preview proposals before add_ideas; nothing activates until the person accepts it. If add_ideas returns warnings (including overlaps), nothing was saved: enrich existing ideas with add_cards or update_idea after approval to keep their progress, or fix and retry.",
+        "Only call add_ideas when the person asks to save; ideas land in the inbox and nothing activates until the person accepts them. If add_ideas returns warnings (including overlaps), nothing was saved: enrich existing ideas with add_cards or update_idea after approval to keep their progress, or fix and retry.",
         "Inbox: call accept_ideas or archive_ideas only for the ideas the person chose, passing `expectedUpdatedAt` from list_inbox. Show any `stale` ideas again first.",
         DATA_ONLY,
       ),

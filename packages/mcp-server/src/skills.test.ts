@@ -5,7 +5,7 @@ import { createMcpHandler } from "@modelcontextprotocol/server";
 import { createMnemiaServer, EXTRACT_IDEAS_GUIDE, SERVER_INSTRUCTIONS, type MnemiaServerOptions } from "./server.js";
 import { handleMcpRequest } from "./http.js";
 import { memoryStore } from "./store.js";
-import { ACTIVITY_GOALS, CAPTURE_INVITATION, guides, learningPromptText, PREVIEW_RULE, PROMPTS, SAVING_GUIDANCE, SKILLS, skillMarkdown } from "./pedagogy.js";
+import { ACTIVITY_GOALS, AFTER_ADD_GUIDANCE, CAPTURE_INVITATION, guides, INBOX_RULE, learningPromptText, PROMPTS, SAVING_GUIDANCE, SKILLS, skillMarkdown } from "./pedagogy.js";
 import { SKILLS_BASE_URI } from "./skills.js";
 
 async function connect(opts: MnemiaServerOptions = {}, legacy = false) {
@@ -107,12 +107,16 @@ describe("skills pedagógicas por MCP", () => {
     const body = (name: string) => SKILLS.find((s) => s.name === name)!.body;
     expect(SERVER_INSTRUCTIONS).toContain(CAPTURE_INVITATION);
     expect(body("capture-learning")).toContain(CAPTURE_INVITATION);
-    for (const rule of [CAPTURE_INVITATION, PREVIEW_RULE]) expect(SAVING_GUIDANCE).toContain(rule);
-    expect(CAPTURE_INVITATION).toMatch(/first ask one short why or what-if .*mention you can also just write them.* Then wait/i);
+    for (const rule of [CAPTURE_INVITATION, INBOX_RULE]) expect(SAVING_GUIDANCE).toContain(rule);
+    expect(SAVING_GUIDANCE).toMatch(/Edits to existing ideas.*wait for the yes/);
+    expect(CAPTURE_INVITATION).toMatch(/every new idea worth saving, one at a time.*mention you can also save them right away.*then wait/i);
+    expect(CAPTURE_INVITATION).toContain("Do not call add_ideas until every idea has been asked");
     expect(CAPTURE_INVITATION).toContain("Never grade or save their attempt");
-    // Pedir tarjetas o contestar a la pregunta no es permiso para guardar.
-    expect(SERVER_INSTRUCTIONS).toMatch(/show each idea with its questions and answers and get a clear yes before add_ideas/);
-    expect(EXTRACT_IDEAS_GUIDE).toContain("Wait for explicit approval before add_ideas");
+    // Solo guarda en la bandeja cuando la persona lo pide, sin doble sí, y nunca activa sin permiso.
+    expect(SERVER_INSTRUCTIONS).toContain(INBOX_RULE);
+    expect(EXTRACT_IDEAS_GUIDE).toContain(INBOX_RULE);
+    expect(AFTER_ADD_GUIDANCE).toContain("never call accept_ideas");
+    expect(AFTER_ADD_GUIDANCE).toContain("show each saved idea");
     const review = body("review-session");
     for (const tool of ["start_review", "reveal_answer", "submit_grade", "get_review_session", "record_review"]) expect(review).toContain(tool);
     expect(review).toContain("Never infer it");

@@ -72,7 +72,7 @@ import {
   type ReviewSessionState,
 } from "./review-session.js";
 import { goals, learningContextSteps } from "./learning-context.js";
-import { CAPTURE_INVITATION, PREVIEW_RULE, SAVING_GUIDANCE, UNPERSONALIZED_GOALS } from "./pedagogy.js";
+import { AFTER_ADD_GUIDANCE, CAPTURE_INVITATION, INBOX_RULE, SAVING_GUIDANCE, UNPERSONALIZED_GOALS } from "./pedagogy.js";
 import { isMemoryGoal, learningMemory } from "./learning-memory.js";
 import { attachPedagogy } from "./skills.js";
 import { createReviewSessions, isSessionFinished, reconcileForResume, sameSessionState, type SessionHandle } from "./review-store.js";
@@ -144,7 +144,7 @@ export interface OfferedFeatures {
  */
 export const serverInstructions = ({ vocabulary, personalized }: OfferedFeatures): string => `Mnemia: spaced repetition. The person chooses what to save and grades their own reviews.
 - ${CAPTURE_INVITATION}
-- ${PREVIEW_RULE}
+- ${INBOX_RULE}
 - Sound like a person: their language, short, no form names, "rubric", tool names or commands to type.
 - Write ideas and cards in the notebook's language (its existing ideas over its metadata), even if you are talking in
   another. If you create the notebook, use the conversation's.
@@ -1433,7 +1433,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     "add_ideas",
     {
       title: "Add ideas",
-      description: `Saves proposed ideas, each with its cards, in the inbox of a notebook, for a proposal the person has seen and agreed to. They become active only when accepted, and their first review is from the next day on. It checks the proposal: if it returns warnings, it has saved nothing. ` +
+      description: `Saves ideas the person asked to save, each with its cards, in the inbox of a notebook. They become active only when accepted, and their first review is from the next day on. It checks the proposal: if it returns warnings, it has saved nothing. ` +
         "An idea is one statement; its cards ask about it in different forms, and each card's question makes sense on its own and has a single correct answer.",
       inputSchema: AddIdeasSchema,
       _meta: apps.toolMeta("inbox"),
@@ -1524,12 +1524,14 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
           return { save: changed, result: undefined };
         });
       }
-      return json({
+      const added = json({
         added: saved.length,
         ids: saved.map((c) => c.idea.id),
         status: "inbox",
         firstReviewFrom: saved[0]!.firstReviewFrom ?? saved[0]!.state.due,
       });
+      // Recordatorio breve aparte del JSON (primer bloque): en tandas siguientes no se vuelve a llamar a `list_notebooks`.
+      return { content: [...added.content, { type: "text" as const, text: AFTER_ADD_GUIDANCE }] };
     },
   );
 

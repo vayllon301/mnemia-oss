@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/server/validators/ajv";
 import { handleMcpRequest } from "./http.js";
-import { SAVING_GUIDANCE } from "./pedagogy.js";
+import { AFTER_ADD_GUIDANCE, SAVING_GUIDANCE } from "./pedagogy.js";
 import { memoryStore, type Store } from "./store.js";
 import { outputSchemaFor, STRUCTURED_TOOLS } from "./structured-output.js";
 
@@ -195,6 +195,19 @@ describe("salida estructurada", () => {
     expect(JSON.parse(texts[0]!)).toMatchObject([{ title: "Historia" }]);
     // Los avisos para guardar llegan también a quien solo lee el texto, sin tocar la lista.
     expect(texts.slice(1)).toEqual([SAVING_GUIDANCE]);
+    const nb = JSON.parse(texts[0]!)[0] as { id: string };
+    const addedRaw = (
+      await raw("tools/call", {
+        name: "add_ideas",
+        arguments: {
+          notebookId: nb.id,
+          ideas: [idea("La imprenta abarató los libros", "¿Por qué la imprenta aceleró la difusión?", "Porque abarató cada copia.", "historia")],
+        },
+      })
+    ).result;
+    const addedTexts = (addedRaw.content as { text: string }[]).map((c) => c.text);
+    expect(JSON.parse(addedTexts[0]!)).toMatchObject({ added: 1, status: "inbox" });
+    expect(addedTexts.slice(1)).toEqual([AFTER_ADD_GUIDANCE]);
     const startedLegacy = (await raw("tools/call", { name: "start_review", arguments: {} })).result;
     expect(startedLegacy).not.toHaveProperty("structuredContent");
     expect(startedLegacy.content as unknown[]).toHaveLength(1);

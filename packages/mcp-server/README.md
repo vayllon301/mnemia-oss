@@ -298,7 +298,7 @@ extension (`io.modelcontextprotocol/skills`), at
 
 | Skill | What it guides |
 | --- | --- |
-| `capture-learning` | Turning a conversation into ideas, rubrics and cards the learner approves |
+| `capture-learning` | Turning a conversation into ideas, rubrics and cards sent to the inbox for the learner to accept |
 | `socratic-teaching` | Questions before explanations, adapted to prerequisites, gaps and confusions |
 | `review-session` | Retrieval first, hidden answers, the answer always shown and the learner's own grade |
 | `transfer-practice` | Applying settled ideas to fresh cases, never recorded as a review |
