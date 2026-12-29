@@ -25,11 +25,33 @@ export const INBOX_RULE =
   "so once they ask and every question is done (or skipped), call add_ideas right away without asking for another yes, " +
   "targeting any gap from their replies, and show each idea with its questions and answers.";
 
-/**
- * Lo mismo, en el resultado de `list_notebooks`: hay clientes y modelos a los que no les llegan las instrucciones de
- * conexión, y para proponer ideas hay que mirar antes los cuadernos. En `add_ideas` llegaría tarde.
- */
-export const SAVING_GUIDANCE = `When the person asks to save ideas:\n- ${CAPTURE_INVITATION}\n- ${INBOX_RULE}\n- Edits to existing ideas (update_idea, add_cards): show before and after, and wait for the yes.\n- Write ideas and cards in the notebook's language, even if you are talking in another.\n- Every card, "explain" too, comes with its answer in a sentence or two: the answer itself, not what a good one should say.`;
+/** La conexión y list_notebooks llegan a clientes distintos. La selección y las tarjetas siguen la misma guía. */
+export const KNOWLEDGE_DIMENSIONS =
+  "From what they learned, silently pick dimensions that fit their goal. No required order or quota: " +
+  "terminology (names, separate from ideas), concept (what distinguishes it), mechanism (why it happens), " +
+  "judgment (when a choice changes), system map (how parts or industry players depend on each other). " +
+  "Never quiz names on idea cards.";
+
+export const IDEA_GUIDANCE =
+  "One reusable claim per idea. Keep example numbers in cards. Split only what can be learned independently. " +
+  "If the same answer works, keep one idea. Title: the full claim. Rubric: 1-3 signs of understanding beyond the title.";
+
+export const CARD_GUIDANCE =
+  "Start with an open recall question that sparks curiosity. Try changing a condition: what changes, and why? " +
+  "For concepts and procedures, always add a second card: apply (fresh case), explain, connect or tell. Rarely a third. " +
+  "Each card asks one thing, stands alone and has a checkable answer. Avoid clues, lists and forced choices. " +
+  'Every card, "explain" too, comes with its answer in a sentence or two: the answer itself, not what a good one should say.';
+
+export const CAPTURE_QUALITY = `- ${KNOWLEDGE_DIMENSIONS}
+- ${IDEA_GUIDANCE}
+- ${CARD_GUIDANCE}`;
+
+export const SAVING_GUIDANCE = `When the person asks to save ideas:
+- ${CAPTURE_INVITATION}
+- ${INBOX_RULE}
+- Edits to existing ideas (update_idea, add_cards): show before and after, and wait for the yes.
+- Write ideas and cards in the notebook's language, even if you are talking in another.
+${CAPTURE_QUALITY}`;
 
 /**
  * Recordatorio breve tras `add_ideas`: en tandas posteriores del mismo chat el agente ya conoce el `notebookId`
@@ -40,13 +62,7 @@ export const AFTER_ADD_GUIDANCE =
   "Now show each saved idea with its questions and answers, and say which notebook it went to. " +
   "If the person asks to save more ideas later in this chat, follow the same capture flow for every new idea (one question at a time unless they ask to save right away or skipped earlier) before calling add_ideas again.";
 
-/**
- * Guía para que la IA saque buenas ideas de la conversación.
- *
- * «Key terms» es una prueba opcional: el nombre de lo aprendido se pregunta con otra tarjeta de la misma idea, no
- * con una idea por palabra. Es una hipótesis sin datos: fallar solo el nombre acorta el intervalo de toda la idea.
- * La regla dice «nunca, salvo que se pida»: con «solo si se pide», la IA proponía a veces estas tarjetas sin pedirlas.
- */
+/** Las dimensiones sirven para elegir qué guardar. Las formas de tarjeta deciden cómo se pregunta. */
 export const EXTRACT_IDEAS_GUIDE = `Turn what was learned in this conversation into Mnemia ideas.
 Follow "Make It Stick": people learn by recalling and applying an idea, not by recognizing it.
 
@@ -56,10 +72,16 @@ Language
   For a new notebook, use the language of the conversation and pass its code to create_notebook.
 
 What to propose
-- Generalize examples and bugs into lasting principles, mechanisms, trade-offs, failure modes or decision rules.
+- ${KNOWLEDGE_DIMENSIONS}
+- One dimension can be enough. They are ways to select content, never labels, topics, prerequisites or card forms.
+  A field overview can come first. Capture one durable dependency and what breaks if a part changes, not a catalog.
+  For a decision, give the constraint that would change the recommendation.
+- Keep names and acronyms out of idea cards as learning targets. If the notebook has vocabulary enabled or the
+  person wants it, preview useful terms separately before using add_terms. Only enable it on request. If the tool
+  is unavailable, leave terms in the chat. Never delay saving requested ideas to ask about terms.
 - Prefer 1-2 ideas (up to 10 for dense study). Say if nothing new was learned. Mention omissions: trivia, lookup details
   and what they knew before this chat. A good answer now doesn't disqualify a new idea.
-- One idea per point. Replace lists with linked ideas or the rule behind the list.
+- ${IDEA_GUIDANCE}
 - Check the description in list_notebooks and list_ideas to match depth and avoid duplicates.
 
 Before showing any titles or answers
@@ -69,9 +91,8 @@ Before showing any titles or answers
   Confirm or correct briefly when sending them to the inbox.
 
 Each idea
-- "title": a concise complete statement of the transferable principle ("X happens because Y"), not a label ("Types of X").
-- "rubric": 1 to 3 non-obvious criteria that separate genuine understanding from a vague answer (not fragments of the
-  title). If it needs more, it is several ideas.
+- Test the title by changing the example. Keep the claim that still holds, including its conditions.
+- In "rubric", name what a plausible wrong answer would miss. Accept different wording for the same reasoning.
 - "topics": 1 to 3 topics, so that reviews can interleave them.
 - "links" (optional): attach a "prerequisite" link when an existing idea from list_ideas is needed to understand this
   one (it stays on the new inbox idea without editing existing ones). For "contrast" or "related" links, or links
@@ -79,21 +100,17 @@ Each idea
 - "excerpt" (optional): quote the original source sentence verbatim. Omit it if it would quote the attempt.
 
 Each card ("cards")
-- Start with a "recall" card. For conceptual or procedural ideas, add a second complementary card so reviews rotate
-  angles instead of memorizing wording (multiple cards of the same form are allowed).
+- ${CARD_GUIDANCE}
+- Make the first question worth thinking about. Start from a puzzle, a surprising result or a missing link.
+  Give enough context that two sound answers agree on the key point. If it depends, say on what.
 - Forms:
-  - "recall": tests the mechanism, cause, distinction or decision rule in 1-2 sentences — never a bare "What is X?"
-    definition, a yes/no question or a binary "A or B?" guess.
+  - "recall": ask for the core distinction, cause, decision rule or dependency. Only these cards appear during
+    initial learning.
   - "apply": uses the idea in a fresh concrete scenario, answered in 1-2
     sentences. Rotates with "recall" in light pace once the idea is settled.
   - "explain": asks why or how in the person's own words.
   - "connect": contrasts or links the idea to another idea.
   - "tell": explains the whole idea from scratch.
-- Every question stands on its own without the conversation in view, has a clear answer and never leaks the answer in
-  its wording. A "why", a failure mode, a trade-off or a concrete case beats "define X".
-- "answer": the answer to THAT question, in one or two sentences. Every card has one, whatever its form: the answer
-  itself, not what a good answer should say (that is the rubric). Everything the question asks for is in the answer,
-  and the answer contains nothing that the question does not ask for.
 - "media" and "answerMedia" (optional): attach images or diagrams ONLY when the visual is part of the question or
   clarifies a structure, mechanism or visual identification (never decorative filler). "media" is shown WITH the
   question and must NEVER contain text, labels or alt descriptions that give away the answer; "answerMedia" is shown
@@ -104,27 +121,6 @@ Each card ("cards")
   its author and license in "attribution" and "license" if they are known). Only use URLs returned by those tools:
   addresses of images on other websites are rejected.
 
-Key terms (optional)
-- Only when the person asks to learn the terminology, or the notebook's "description" asks for it (key terms,
-  vocabulary, glossary). Otherwise never ask for a term's name in a card, even if the conversation names or explains it.
-- Pick the established names of concepts that the conversation explained and that the person needs to read, discuss or
-  look up the subject: usually none or one per idea. Leave out product, file and variable names, everyday words and
-  terms the person already used correctly.
-- If you have add_terms, use it instead of these cards when the notebook has vocabulary turned on ("vocabulary" in
-  list_notebooks) or the person wants a list of words or acronyms to memorize: terms are reviewed apart.
-- A term belongs to the idea that explains it, never to an idea of its own just for the word. Add one "recall" card to
-  that idea, after its "recall" card on the mechanism and without replacing any other card. This card goes from the
-  description to the name, "What is [description] called?": the description is precise enough that no other term fits,
-  and the "answer" is only the term, with any equally valid synonym or abbreviation in parentheses. Ask nothing else
-  in it: the mechanism has its own card.
-- The question must not contain the term, its abbreviation, its translation or a word of the same family.
-- If the idea is already saved, read its cards with get_ideas and propose the new one with add_cards, so that its
-  progress is kept. Skip the term if a card already asks for it, in any wording. If the idea has no "recall" card on
-  the mechanism, propose that one too, before the term: otherwise only the name would be asked while it is learned.
-- If no idea explains the term, propose one only if the concept is worth remembering by itself, with all its usual cards.
-- When showing the saved ideas, list any key-term cards separately, each with a one-sentence definition, so that the
-  person can ask to drop a term while keeping its idea.
-
 Examples
 - Bad (list): title "Types of hazards in a pipelined processor"; card "List and define the three types".
 - Bad (superficial): card "Does a data hazard happen on read-after-write or write-after-read?" -> "Read-after-write."
@@ -133,9 +129,17 @@ Examples
   "recall": "Why should equality filters come before range filters in a composite B-tree index?", with its answer;
   "apply": "Queries filter WHERE status = ? AND created_at > ?. Which index order serves them better, and why?", with
   its answer.
-- Good (key term, only when wanted): in the idea "Retrying is safe when repeating an operation leaves the same state as
-  doing it once", after its card on why; "recall": "What is the property called by which performing an operation
-  several times leaves the same state as performing it once?" -> "Idempotence (idempotency)."
+- System map: "Chip designers that outsource fabrication depend on available foundry capacity to ship."
+  "recall": "A chip design is finished and verified. Why could a shortage of factory time still delay its launch?"
+  Answer: "The designer relies on a manufacturer to turn the design into chips and needs a production slot."
+  "apply": "Two designers use the same fully booked factory. One doubles its order. Why might the other be affected?"
+  Answer: "They compete for the same capacity. Giving one more slots could delay the other."
+  Rubric: distinguish design from production and identify the shared constraint.
+- Judgment: "A cache benefits from fetching nearby bytes when they are likely to be used before eviction."
+  "recall": "Why can fetching extra bytes help even when each array element is read only once?"
+  Answer: "A sequential scan can use neighboring elements from the same cache line without another fetch."
+  "apply": "A scan now reads just one byte per cache line. What happens to the benefit of fetching its neighbors?"
+  Answer: "Those extra bytes go unused, so fetching them no longer saves later reads."
 
 How to save them
 - Reuse one "conversationTitle" (2-6 words in the person's language) per conversation to group ideas in the inbox.

@@ -123,7 +123,7 @@ describe("avisos de una propuesta", () => {
   });
 });
 
-describe("tarjetas de término clave", () => {
+describe("compatibilidad con tarjetas antiguas de término clave", () => {
   it.each([
     ["What is the property called by which performing an operation several times leaves the same state as performing it once?", "Idempotence (idempotency)."],
     ["¿Cómo se llama la propiedad por la que hacer una operación una o varias veces deja el mismo estado?", "Idempotencia."],
@@ -132,19 +132,6 @@ describe("tarjetas de término clave", () => {
     ["Wie heißt die Eigenschaft, dass eine wiederholte Operation denselben Zustand hinterlässt?", "Idempotenz."],
   ])("no avisa al preguntar por el nombre: %s", (prompt, answer) => {
     expect(proposalWarnings([{ ...good, cards: [...good.cards, { form: "recall", prompt, answer }] }])).toEqual([]);
-  });
-
-  it("solo se proponen si se piden, y van en la idea que los explica", () => {
-    const guide = EXTRACT_IDEAS_GUIDE.replace(/\s+/g, " ");
-    expect(guide).toMatch(/Only when the person .{0,80}description.*never ask for a term's name in a card/);
-    expect(guide).toMatch(/idea that explains it/);
-    // Una tarjeta más, en forma recordar y de la descripción al nombre.
-    expect(guide).toContain('Add one "recall" card to that idea');
-    expect(guide).toMatch(/answer" is only the term/);
-    expect(SERVER_INSTRUCTIONS).toMatch(/Don't ask for a term's name unless the person or notebook wants key terms; then add a second recall card/);
-    for (const text of [SERVER_INSTRUCTIONS, guide]) expect(text).toContain('"What is [description] called?"');
-    // Una idea guardada no debe quedarse solo con la pregunta del nombre, ni repetirla.
-    expect(guide).toMatch(/read its cards with get_ideas.*Skip the term if a card already asks for it.*no "recall" card on the mechanism, propose that one too/);
   });
 });
 
@@ -248,6 +235,29 @@ describe("add_ideas revisa la propuesta", () => {
         expect(text).not.toMatch(/\n(?!- )|undefined|false/);
       }
     }
+  });
+
+  it("guarda una dependencia del sector con dos preguntas abiertas y un solo progreso", async () => {
+    const { tool, notebook } = await connect();
+    const map = {
+      title: "Los diseñadores que externalizan la fabricación de chips dependen de la capacidad de sus proveedores.",
+      rubric: ["Distingue diseño y fabricación", "Identifica el límite de capacidad compartida"],
+      cards: [
+        {
+          form: "recall",
+          prompt: "Una empresa sin fábrica ya ha verificado el diseño de un chip. ¿Qué puede retrasar la producción aunque tenga todos los materiales?",
+          answer: "Necesita que el fabricante tenga capacidad disponible para producirlo.",
+        },
+        {
+          form: "apply",
+          prompt: "Dos empresas encargan chips a la misma fábrica, que trabaja al límite. Si una consigue más turnos, ¿qué riesgo corre la otra y por qué?",
+          answer: "Puede retrasarse su pedido porque ambas compiten por los mismos turnos de fabricación.",
+        },
+      ],
+    };
+    const saved = await tool("add_ideas", { notebookId: notebook.id, ideas: [map] });
+    expect(saved.data.ids).toHaveLength(1);
+    expect((await tool("list_inbox")).data.ideas).toMatchObject([map]);
   });
 
   it("exige respuesta en recordar y aplicar, y no en las demás formas", async () => {

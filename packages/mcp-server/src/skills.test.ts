@@ -5,7 +5,7 @@ import { createMcpHandler } from "@modelcontextprotocol/server";
 import { createMnemiaServer, EXTRACT_IDEAS_GUIDE, SERVER_INSTRUCTIONS, type MnemiaServerOptions } from "./server.js";
 import { handleMcpRequest } from "./http.js";
 import { memoryStore } from "./store.js";
-import { ACTIVITY_GOALS, AFTER_ADD_GUIDANCE, CAPTURE_INVITATION, guides, INBOX_RULE, learningPromptText, PROMPTS, SAVING_GUIDANCE, SKILLS, skillMarkdown } from "./pedagogy.js";
+import { ACTIVITY_GOALS, AFTER_ADD_GUIDANCE, CAPTURE_INVITATION, CARD_GUIDANCE, IDEA_GUIDANCE, KNOWLEDGE_DIMENSIONS, guides, INBOX_RULE, learningPromptText, PROMPTS, SAVING_GUIDANCE, SKILLS, skillMarkdown } from "./pedagogy.js";
 import { SKILLS_BASE_URI } from "./skills.js";
 
 async function connect(opts: MnemiaServerOptions = {}, legacy = false) {
@@ -101,6 +101,23 @@ describe("skills pedagógicas por MCP", () => {
     for (const name of names.filter((n) => n !== "learning_study")) expect(covered, name).toContain(name);
     await client.close();
     await handler.close();
+  });
+
+  it("la conexión, la guía y el aviso de cuadernos separan qué aprender de cómo preguntarlo", () => {
+    for (const text of [SERVER_INSTRUCTIONS, SAVING_GUIDANCE, EXTRACT_IDEAS_GUIDE]) {
+      for (const rule of [KNOWLEDGE_DIMENSIONS, IDEA_GUIDANCE, CARD_GUIDANCE]) expect(text).toContain(rule);
+      expect(text).not.toMatch(/second recall card|what is \[description\] called/i);
+    }
+    for (const dimension of ["terminology", "concept", "mechanism", "judgment", "system map"]) {
+      expect(KNOWLEDGE_DIMENSIONS).toContain(dimension);
+    }
+    expect(KNOWLEDGE_DIMENSIONS).toContain("No required order or quota");
+    expect(KNOWLEDGE_DIMENSIONS).toContain("separate from ideas");
+    expect(CARD_GUIDANCE).toMatch(/open recall question.*checkable answer/);
+    // Con un «Then apply…» a secas, GPT dejaba casi todas las ideas con una sola tarjeta.
+    expect(CARD_GUIDANCE).toMatch(/always add a second card: apply/);
+    expect(EXTRACT_IDEAS_GUIDE).toContain("preview useful terms separately before using add_terms");
+    expect(EXTRACT_IDEAS_GUIDE).toContain("never labels, topics, prerequisites or card forms");
   });
 
   it("las skills mantienen las reglas que no se negocian", () => {

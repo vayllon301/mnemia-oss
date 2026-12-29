@@ -53,10 +53,16 @@ as `pt-BR`), and `list_notebooks` returns it. Your ideas can be in any language;
 warning about questions that ask for a list only knows English, Spanish, Portuguese,
 French and German, and stays quiet in others.
 
-To also learn the terminology of a subject, say so in the conversation or in the
-notebook's description (for example, "Include key terms"). The assistant then
-proposes, on the idea that explains each term, one more card that describes the term
-and asks for its name. This is an experiment and is off unless you ask for it.
+The assistant chooses what to keep based on your goal. You can learn a name
+(vocabulary), distinguish concepts, explain a mechanism, decide when a choice
+makes sense, or map how the parts of a system or industry depend on each other.
+You can start with the big picture. There is no required order or quota.
+
+The idea captures what carries over to another case. Its cards can use specific
+examples. For instance, a card about caching might ask “Why can fetching nearby
+bytes help when you read each element of an array only once?” Another can ask
+what changes when you skip a whole cache line between reads. Both test spatial
+locality. Learning the name itself belongs in the separate vocabulary session.
 
 ## Tools
 

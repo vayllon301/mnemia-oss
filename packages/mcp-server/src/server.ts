@@ -72,7 +72,7 @@ import {
   type ReviewSessionState,
 } from "./review-session.js";
 import { goals, learningContextSteps } from "./learning-context.js";
-import { AFTER_ADD_GUIDANCE, CAPTURE_INVITATION, INBOX_RULE, SAVING_GUIDANCE, UNPERSONALIZED_GOALS } from "./pedagogy.js";
+import { AFTER_ADD_GUIDANCE, CAPTURE_INVITATION, CAPTURE_QUALITY, INBOX_RULE, SAVING_GUIDANCE, UNPERSONALIZED_GOALS } from "./pedagogy.js";
 import { isMemoryGoal, learningMemory } from "./learning-memory.js";
 import { attachPedagogy } from "./skills.js";
 import { createReviewSessions, isSessionFinished, reconcileForResume, sameSessionState, type SessionHandle } from "./review-store.js";
@@ -150,13 +150,7 @@ export const serverInstructions = ({ vocabulary, personalized }: OfferedFeatures
   another. If you create the notebook, use the conversation's.
 - Suggest saving only after real learning: 1-2 ideas, up to 10 for dense study. Skip trivia, look-ups and what they already
   knew, and say so; if nothing is left, just say there is nothing worth saving. Check list_notebooks and list_ideas first; if an idea already covers it, improve that one.
-- An idea is a principle that outlives the example: mechanism, trade-off, failure mode or decision rule. Title: the full
-  statement. Rubric: 1-3 non-obvious signs of understanding. Split lists.
-- Cards: first recall (a mechanism, cause or distinction; not a definition, yes/no or A-or-B), then for concepts and
-  procedures one of apply (new case), explain, connect or tell. Each question stands alone and never hints at its answer.
-  Every card, "explain" too, comes with its answer in a sentence or two: the answer itself, not what a good one should say.
-  Don't ask for a term's name unless the person or notebook wants key terms; then add a second recall card: "What is
-  [description] called?".
+${CAPTURE_QUALITY}
 ${vocabulary ? VOCABULARY_INSTRUCTIONS : ""}- Edits: show before and after, and wait for the yes. Accept, archive or unlink only what they choose.
 - ${personalized ? PERSONALIZED_INSTRUCTIONS : "Use get_learning_context for"} study advice or exercises. Workflows: skill://mnemia/.
 - Reviews: start_review, show only the question, wait for their answer, reveal_answer, let them grade, submit_grade, next.
@@ -676,7 +670,7 @@ const AddIdeasSchema = memoizeToolSchema(z.object({
           .min(1)
           .max(MAX_CARDS_PER_IDEA)
           .describe(
-            'Ways of asking about the idea, starting with "recall" (multiple cards of the same form are allowed). Each question stands alone without the conversation, tests mechanism or use rather than trivial definitions or binary choices, and does not give away the answer',
+            'Ways of asking about the idea, starting with "recall" (multiple cards of the same form are allowed). Each question stands alone without the conversation, is open with a checkable answer, and gives no clues or choices',
           ),
       }),
     )
@@ -723,7 +717,7 @@ const AddCardsSchema = memoizeToolSchema(z.object({
     .min(1)
     .max(MAX_CARDS_PER_IDEA)
     .describe(
-      'New cards that ask something the idea\'s current cards (see get_ideas) do not. While an idea is being learned only its "recall" cards are asked, so at least one of them must cover the mechanism',
+      'New cards that ask something the idea\'s current cards (see get_ideas) do not. While an idea is being learned only its "recall" cards are asked, so at least one must test the core claim with an open question',
     ),
   warningsReviewed: WarningsReviewed,
 }));
