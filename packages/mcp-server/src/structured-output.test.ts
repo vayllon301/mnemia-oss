@@ -18,7 +18,7 @@ type Seen = { tool: string; structured: unknown; text: string };
  * herramientas al conectar para que el propio cliente del SDK valide cada `structuredContent` contra su
  * `outputSchema`, y apunta todo lo que recibe para validarlo también aparte.
  */
-async function connect(store: Store, mode: "modern" | "legacy", seen: Seen[], decline = false) {
+async function connect(store: Store, mode: "modern" | "legacy", seen: Seen[] = [], decline = false) {
   const client = new Client(
     { name: "test", version: "0.0.0" },
     {
@@ -216,8 +216,7 @@ describe("salida estructurada", () => {
   });
 
   it("list_ideas promete solo lo que sirve para buscar duplicados, pero sigue enviando lo que exigía antes", async () => {
-    const seen: Seen[] = [];
-    const { tool } = await connect(memoryStore(), "modern", seen);
+    const { tool } = await connect(memoryStore(), "modern");
     const notebook = (await tool("create_notebook", { title: "Biología", language: "es" })).data;
     await tool("add_ideas", {
       notebookId: notebook.id,
@@ -238,11 +237,10 @@ describe("salida estructurada", () => {
   });
 
   it("los listados se pueden guardar una hora solo en el cliente", async () => {
-    const seen: Seen[] = [];
-    const { client } = await connect(memoryStore(), "modern", seen);
+    const { client } = await connect(memoryStore(), "modern");
     for (let i = 0; i < 2; i += 1) {
       // La segunda sale de la caché del propio servidor y tiene que llevar las mismas pistas.
-      expect(await client.listTools()).toMatchObject({ ttlMs: 3_600_000, cacheScope: "private" });
+      expect(await client.listTools(undefined, { cacheMode: "refresh" })).toMatchObject({ ttlMs: 3_600_000, cacheScope: "private" });
     }
     expect(await client.listPrompts()).toMatchObject({ ttlMs: 3_600_000, cacheScope: "private" });
   });

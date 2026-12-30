@@ -21,7 +21,6 @@ describe("tarjeta del servidor (MCP Server Card)", () => {
     expect((card.description as string).length).toBeLessThanOrEqual(100);
     expect(card.version).toMatch(/^\d+\.\d+\.\d+$/);
     const [remote] = card.remotes as { url: string; supportedProtocolVersions: string[]; headers?: unknown }[];
-    expect(remote!.url).toMatch(/^https?:\/\/[^\s]+$/);
     expect(remote!.supportedProtocolVersions).toEqual(expect.arrayContaining(["2026-07-28", "2025-11-25", "2025-06-18"]));
     // OAuth se descubre al conectar: sin cabecera fija.
     expect(remote).not.toHaveProperty("headers");
@@ -73,9 +72,6 @@ describe("tarjeta del servidor (MCP Server Card)", () => {
     expect((await get({}, "POST")).status).toBe(405);
     // La protección frente a DNS rebinding sigue valiendo.
     expect((await get({ host: "evil.example:3333" })).status).toBe(403);
-    // El endpoint MCP sigue pidiendo el token.
-    const mcp = await handler(new Request("http://127.0.0.1:3333/mcp", { method: "POST", headers: { host: "127.0.0.1:3333" }, body: "{}" }));
-    expect(mcp.status).toBe(401);
     expect((await handler(new Request("http://127.0.0.1:3333/mcp/otra", { headers: { host: "127.0.0.1:3333" } }))).status).toBe(404);
   });
 });

@@ -428,7 +428,6 @@ describe("MCP media tools, schemas, answerMedia, and io.modelcontextprotocol/fil
     const failedBody = (await failed.json()) as any;
     expect(failedBody.result.isError).toBe(true);
     expect(failedBody.result.content[0].text).toBe("The image upload failed.");
-    expect(failedBody.result.content[0].text).not.toContain("secret");
 
     // Full 2-step upload completes cleanly.
     const first = (

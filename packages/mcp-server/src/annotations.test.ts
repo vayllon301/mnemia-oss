@@ -45,7 +45,6 @@ describe("anotaciones de herramientas MCP", () => {
 
   it("expone anotaciones completas y coherentes en cada herramienta", async () => {
     const tools = await listToolsFor();
-    expect(tools).toHaveLength(29);
     // Con MCP Apps, además, las tres herramientas que solo llama la vista.
     const withApps = await listToolsFor({}, true);
     expect(withApps).toHaveLength(32);
@@ -57,7 +56,8 @@ describe("anotaciones de herramientas MCP", () => {
     expect(byNameOf(tools).get("submit_grade")).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: true });
     const byName = new Map(tools.map((t) => [t.name, t.annotations]));
 
-    for (const tool of tools) {
+    for (const tool of withApps) {
+      expect(typeof tool.title, tool.name).toBe("string");
       expect(tool.annotations, tool.name).toBeDefined();
       expect(typeof tool.annotations?.title).toBe("string");
       expect(tool.annotations?.title?.length).toBeGreaterThan(0);

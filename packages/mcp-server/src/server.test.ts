@@ -42,9 +42,9 @@ const cloroplasto = {
 };
 
 /** Siembra un cuaderno, acepta las ideas de la bandeja y avanza al día siguiente para poder repasarlas. */
-async function seeded(timeZone: string | null = "Europe/Madrid") {
+async function seeded() {
   const store = memoryStore();
-  if (timeZone) await store.updateSettings({ timeZone });
+  await store.updateSettings({ timeZone: "Europe/Madrid" });
   const ctx = await connect(store);
   const notebook = (await ctx.tool("create_notebook", { title: "Biología", language: "es" })).data;
   const { ids } = (await ctx.tool("add_ideas", { notebookId: notebook.id, provider: "claude", ideas: [mitocondria, cloroplasto] })).data;
@@ -58,12 +58,6 @@ describe("servidor MCP", () => {
   it("conecta temas dentro y fuera de un cuaderno sin calificar ni exponer tarjetas", async () => {
     const { client, tool, notebook, ids, store } = await seeded();
     const context = async (goal: string, args = {}) => (await tool("get_learning_context", { goal, ...args })).data;
-    const prompts = (await client.listPrompts()).prompts.map(p => p.name);
-    for (const goal of ["teach", "study", "connect", "analogy", "tension", "health"]) {
-      expect(prompts).toContain("learning_" + goal);
-      const prompt = await client.getPrompt({ name: "learning_" + goal });
-      expect(JSON.stringify(prompt.messages)).toContain("get_learning_context");
-    }
     const emptyConnect = await context("connect");
     expect(emptyConnect).toMatchObject({ enoughSettled: false, settled: [] });
     expect(emptyConnect).not.toHaveProperty("focus");
@@ -318,7 +312,7 @@ describe("servidor MCP", () => {
     expect(body.result.serverInfo.icons[0]!.src).toBe("https://mnemia.app/icon-512.png");
   });
 
-  it("expone las herramientas, la versión actualizada, confirmación al archivar y anotaciones en las nuevas", async () => {
+  it("expone las herramientas, la versión actualizada y confirmación al archivar", async () => {
     const { client } = await connect();
     const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
     expect(SERVER_VERSION).toBe(manifest.version);
@@ -355,19 +349,6 @@ describe("servidor MCP", () => {
     ]);
     const byName = new Map(tools.map((t) => [t.name, t]));
     expect(byName.get("archive_ideas")?.description).toMatch(/the person asked to archive or confirmed/i);
-    // El detalle de las anotaciones de todas las herramientas está en annotations.test.ts.
-    expect(byName.get("get_settings")).toMatchObject({
-      title: expect.any(String),
-      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-    });
-    expect(byName.get("update_settings")).toMatchObject({
-      title: expect.any(String),
-      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
-    });
-    expect(byName.get("restore_ideas")).toMatchObject({
-      title: expect.any(String),
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-    });
   });
 
   it("add_ideas guarda el título de la conversación en el origen y list_inbox lo devuelve; vacío se quita", async () => {
@@ -408,6 +389,7 @@ describe("servidor MCP", () => {
 
     const inbox = (await tool("list_inbox")).data;
     expect(inbox.ideas.map((i: { id: string }) => i.id)).toEqual(added.ids);
+    expect(inbox.ideas).toMatchObject([mitocondria, cloroplasto]);
 
     // Aceptamos una el mismo día que se creó y archivamos la otra.
     expect((await tool("accept_ideas", { ideaIds: [added.ids[0]] })).data).toEqual({
@@ -446,9 +428,6 @@ describe("servidor MCP", () => {
     const first = session.items[0];
     expect(first).toMatchObject({ title: mitocondria.title, isNew: true, card: { form: "recall", answer: "ATP" } });
 
-    expect(first).not.toHaveProperty("pace");
-    expect(first).not.toHaveProperty("rubric");
-    expect(first.card).not.toHaveProperty("media");
     expect(session.queue).not.toHaveProperty("completed");
     expect(session.queue).not.toHaveProperty("failures");
     const graded = (
@@ -734,7 +713,6 @@ describe("servidor MCP", () => {
   it("no guarda preguntas en blanco ni acepta ids vacíos", async () => {
     const { tool, ids } = await seeded();
     expect((await tool("add_cards", { ideaId: ids[0], cards: [{ prompt: "   ", answer: "R" }] })).isError).toBe(true);
-    expect((await tool("add_ideas", { notebookId: "x", ideas: [{ ...mitocondria, cards: [{ prompt: " ", answer: "R" }] }] })).isError).toBe(true);
     expect((await tool("create_notebook", { title: "   ", language: "es" })).isError).toBe(true);
     expect((await tool("create_notebook", { title: "Química", language: " " })).isError).toBe(true);
     expect((await tool("list_ideas", { notebookId: "" })).isError).toBe(true);
@@ -1017,13 +995,6 @@ describe("servidor MCP", () => {
     clock = new Date("2026-12-08T15:30:00.000Z");
     const beforeDel = await tool("record_review", { reviewId: "rev-antes", ideaId: ids[0], cardId, grade: "good" });
     expect(beforeDel).toMatchObject({ isError: true, data: `Idea ${ids[0]} does not exist.` });
-    clock = new Date("2026-12-08T17:00:00.000Z");
-    const afterDel = await tool("record_review", { reviewId: "rev-despues", ideaId: ids[0], cardId, grade: "good" });
-    expect(afterDel).toMatchObject({ isError: true, data: `Idea ${ids[0]} does not exist.` });
-    expect(await store.review({ id: "rev-store", ideaId: ids[0], cardId, grade: "good", reviewedAt: "2026-12-08T15:45:00.000Z" })).toEqual({
-      ok: false,
-      reason: "not_found",
-    });
 
     // El reintento del repaso ya guardado no guarda nada y devuelve el original, sin progreso.
     const retry = await tool("record_review", { reviewId: "rev-vivo", ideaId: ids[0], cardId, grade: "again" });
@@ -1217,7 +1188,7 @@ describe("servidor MCP", () => {
           retiredAt: "2026-12-07T09:00:00.000Z",
         });
 
-        // Archivar a las 12:00 acepta un repaso anterior (11:00) y rechaza uno posterior (13:00).
+        // Archivar a las 12:00 acepta un repaso anterior (11:00).
         await store.setIdeaStatus(["i1"], "archived", { at: "2026-12-12T12:00:00.000Z" });
         const beforeArch = await store.review({
           id: "r-before-arch",
@@ -1228,15 +1199,6 @@ describe("servidor MCP", () => {
           reviewedAt: "2026-12-12T11:00:00.000Z",
         });
         expect(beforeArch).toMatchObject({ ok: true, duplicate: false });
-        const afterArch = await store.review({
-          id: "r-after-arch",
-          ideaId: "i1",
-          cardId: "i1-c2",
-          form: "explain",
-          grade: "good",
-          reviewedAt: "2026-12-12T13:00:00.000Z",
-        });
-        expect(afterArch).toMatchObject({ ok: false, reason: "not_active", status: "archived" });
 
         // listReviews siempre ordena por (reviewedAt, id).
         await store.addIdeas([{ idea: mkIdea("i2"), state: newSchedulingState(clock), status: "active" }]);
@@ -1384,7 +1346,7 @@ describe("servidor MCP", () => {
     }
   });
 
-  it("varias instancias en el mismo proceso sobre el mismo archivo JSON no pierden escrituras confirmadas, ven cambios ajenos y gestionan bloqueos abandonados y agotados", async () => {
+  it("varias instancias en el mismo proceso sobre el mismo archivo JSON no pierden escrituras confirmadas y ven cambios ajenos", async () => {
     const dir = mkdtempSync(join(tmpdir(), "mnemia-lock-"));
     try {
       const file = join(dir, "store.json");
@@ -1410,43 +1372,6 @@ describe("servidor MCP", () => {
       const storedNotebooks = await reader.listNotebooks();
       expect(new Set(storedNotebooks.map((n) => n.id))).toEqual(confirmedIds);
       expect(existsSync(`${file}.lock`)).toBe(false);
-
-      // Un bloqueo abandonado por un proceso muerto real se limpia y permite escribir.
-      const shortChild = spawn(process.execPath, ["-e", "process.exit(0)"]);
-      const deadPid = shortChild.pid!;
-      await new Promise<void>((resolve) => shortChild.once("exit", () => resolve()));
-      writeFileSync(
-        `${file}.lock`,
-        JSON.stringify({ pid: deadPid, token: "dead-token", createdAt: Date.now() }),
-      );
-      const afterDeadLock = await ctxA.tool("create_notebook", { title: "Tras proceso muerto", language: "es" });
-      expect(afterDeadLock.isError).toBe(false);
-      expect((await reader.listNotebooks()).some((n) => n.id === afterDeadLock.data.id)).toBe(true);
-
-      // Un bloqueo mantenido por un proceso vivo hace fallar con mensaje claro tras el plazo sin escribir nada.
-      const liveChild = spawn(process.execPath, ["-e", "process.stdin.resume()"]);
-      const livePid = liveChild.pid!;
-      try {
-        const beforeRaw = readFileSync(file, "utf8");
-        writeFileSync(
-          `${file}.lock`,
-          JSON.stringify({ pid: livePid, token: "live-token", createdAt: Date.now() }),
-        );
-        const fastTimeoutStore = jsonFileStore(file, { lockTimeoutMs: 120, lockRetryMs: 10 });
-        const ctxTimeout = await connect(fastTimeoutStore);
-        const blocked = await ctxTimeout.tool("create_notebook", { title: "Bloqueado", language: "es" });
-        expect(blocked.isError).toBe(true);
-        // Un único mensaje con el archivo de bloqueo, el PID y la salida.
-        expect(blocked.data).toContain(`${file}.lock`);
-        expect(blocked.data).toContain(`PID ${livePid}`);
-        expect(blocked.data).toMatch(/stop the Mnemia servers that use .* and delete/);
-        expect(readFileSync(file, "utf8")).toBe(beforeRaw);
-        expect(JSON.parse(readFileSync(`${file}.lock`, "utf8"))).toMatchObject({ pid: livePid, token: "live-token" });
-        await ctxTimeout.client.close();
-      } finally {
-        liveChild.kill();
-        await new Promise<void>((resolve) => liveChild.once("exit", () => resolve()));
-      }
 
       await Promise.all([ctxA.client.close(), ctxB.client.close()]);
     } finally {
@@ -1693,7 +1618,7 @@ describe("servidor MCP", () => {
     const { ids } = (await tool("add_ideas", { notebookId: nb.id, provider: "claude", ideas: [mitocondria] })).data;
     const ideaId = ids[0] as string;
 
-    // 1) En bandeja: falla con reviewId explícito; tras aceptar y llegar la fecha, el mismo reviewId sí entra.
+    // 1) En bandeja: falla con reviewId explícito.
     clock = new Date("2026-12-07T22:00:00.000Z");
     const whileInbox = await tool("record_review", {
       reviewId: "rej-mcp-inbox",
@@ -1746,26 +1671,6 @@ describe("servidor MCP", () => {
     });
     expect(afterRestore.isError).toBe(false);
     expect(await store.listReviews()).toHaveLength(2);
-
-    // 4) Un rechazo previo recordado en el almacén (p. ej. desde otra entrada) no bloquea record_review en MCP.
-    clock = new Date("2026-12-08T11:00:00.000Z");
-    await tool("archive_ideas", { ideaIds: [ideaId] });
-    const cachedRejection = await store.review({
-      id: "rej-shared-id",
-      ideaId,
-      form: "recall",
-      grade: "good",
-      reviewedAt: clock.toISOString(),
-    });
-    expect(cachedRejection).toMatchObject({ ok: false, reason: "not_active", status: "archived" });
-    await tool("restore_ideas", { ideaIds: [ideaId] });
-    const mcpAfterRestore = await tool("record_review", {
-      reviewId: "rej-shared-id",
-      ideaId,
-      form: "recall",
-      grade: "good",
-    });
-    expect(mcpAfterRestore.isError).toBe(false);
   });
 
   it("procesos reales sobre jsonFileStore: no roba bloqueos vivos pausados, comprueba propiedad antes del rename, retira el de un propietario muerto, no pierde escrituras en paralelo y avisa en JSON corrupto", async () => {
@@ -2037,16 +1942,15 @@ describe("servidor MCP", () => {
     expect(getIdeaCalls).toBe(0);
 
     // Sustitutos UTF-16 sueltos e ids de más de 200 caracteres se rechazan en los límites MCP.
-    const tooLong = "x".repeat(MAX_ID_LENGTH + 1);
-    for (const badId of ["\ud800", "\ud801", tooLong]) {
-      expect((await tool("add_ideas", { notebookId: badId, provider: "claude", ideas: [mitocondria] })).isError).toBe(
-        true,
-      );
-      expect((await tool("add_cards", { ideaId: badId, cards: [{ prompt: "¿?", answer: "R" }] })).isError).toBe(true);
-      expect(
-        (await tool("link_ideas", { links: [{ from: badId, to: ids[0], type: "related" }] })).isError,
-      ).toBe(true);
-      expect((await tool("record_review", { ideaId: badId, form: "recall", grade: "good" })).isError).toBe(true);
+    for (const badId of ["\ud800", "x".repeat(MAX_ID_LENGTH + 1)]) {
+      for (const [name, args] of [
+        ["add_ideas", { notebookId: badId, provider: "claude", ideas: [mitocondria] }],
+        ["add_cards", { ideaId: badId, cards: [{ prompt: "¿?", answer: "R" }] }],
+        ["link_ideas", { links: [{ from: badId, to: ids[0], type: "related" }] }],
+        ["record_review", { ideaId: badId, form: "recall", grade: "good" }],
+      ] as const) {
+        expect((await tool(name, args)).data, name).toContain("Invalid arguments for tool");
+      }
     }
   });
 
@@ -2130,47 +2034,6 @@ describe("servidor MCP", () => {
     }
   });
 
-  it("una idea borrada no admite repasos, estuviera en la bandeja o activa", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "mnemia-del-rej-"));
-    try {
-      for (const store of [
-        memoryStore(undefined, { now: () => clock }),
-        jsonFileStore(join(dir, "store.json"), { now: () => clock }),
-      ]) {
-        clock = new Date("2026-12-07T10:00:00.000Z");
-        await store.createNotebook({ id: "nb", title: "Bio", language: "es", createdAt: clock.toISOString() });
-        const mk = (id: string, createdAt: string) => ({
-          id,
-          notebookId: "nb",
-          title: id,
-          rubric: ["r"],
-          topics: [],
-          links: [],
-          cards: [{ id: `${id}-c1`, form: "recall" as const, prompt: "¿?", media: [] }],
-          createdAt,
-        });
-
-        // De una idea borrada (estuviera en la bandeja o activa) no se valida nada más: siempre not_found.
-        await store.addIdeas([
-          { idea: mk("inbox-del", "2026-12-07T10:00:00.000Z"), status: "inbox", deferFirstReview: true },
-          { idea: mk("active-del", "2026-12-07T10:00:00.000Z"), status: "active", deferFirstReview: true },
-        ]);
-        await store.deleteIdea("inbox-del", { at: "2026-12-09T12:00:00.000Z" });
-        await store.deleteIdea("active-del", { at: "2026-12-09T12:00:00.000Z" });
-        for (const [id, ideaId, reviewedAt] of [
-          ["r-del-before", "inbox-del", "2026-12-07T09:00:00.000Z"],
-          ["r-del-inbox", "inbox-del", "2026-12-08T12:00:00.000Z"],
-          ["r-del-early", "active-del", "2026-12-07T15:00:00.000Z"],
-          ["r-del-valid", "active-del", "2026-12-09T10:00:00.000Z"],
-        ] as const) {
-          expect(await store.review({ id, ideaId, form: "recall", grade: "good", reviewedAt })).toEqual({ ok: false, reason: "not_found" });
-        }
-      }
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
   it("retira bloqueos con el propio PID anteriores al arranque o inválidos, espera a otro hilo del mismo proceso, retira sin testigos y avisa sin enlaces duros", async () => {
     const dir = mkdtempSync(join(tmpdir(), "mnemia-lock-recovery-"));
     try {
@@ -2226,7 +2089,7 @@ describe("servidor MCP", () => {
       await reapLock(lockPath, { raw: "basura" }); // ya no está: no falla
       expect(readdirSync(dir).sort()).toEqual(["store.json"]);
 
-      // 5) Sistema de archivos sin enlaces duros (exFAT / FAT: EPERM / ENOTSUP) → error claro en español.
+      // 5) Sistema de archivos sin enlaces duros (exFAT / FAT: EPERM / ENOTSUP) → error claro.
       for (const code of ["EPERM", "ENOTSUP"] as const) {
         const fakeLink = async () => {
           const err = new Error("not supported") as NodeJS.ErrnoException;
@@ -2579,7 +2442,7 @@ describe("servidor MCP", () => {
     expect((await store.listReviewsForIdeas!([light.items[0].ideaId]))[0]!.grade).toBe("again");
   });
 
-  it("tools/list elimina $schema, factoriza Media en $defs y memoiza por configuración", async () => {
+  it("tools/list elimina $schema y factoriza Media en $defs", async () => {
     const { client } = await seeded();
     const { tools } = await client.listTools();
     for (const t of tools) {

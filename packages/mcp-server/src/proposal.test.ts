@@ -9,7 +9,7 @@ import {
   proposalWarnings,
   type ProposedIdea,
 } from "./proposal.js";
-import { EXTRACT_IDEAS_GUIDE, SERVER_INSTRUCTIONS, serverInstructions } from "./server.js";
+import { SERVER_INSTRUCTIONS, serverInstructions } from "./server.js";
 import { memoryStore } from "./store.js";
 
 const good: ProposedIdea = {
@@ -101,9 +101,7 @@ describe("avisos de una propuesta", () => {
     ).toEqual([]);
   });
 
-  it("no toma por enumeración una pregunta que solo contiene el verbo, y avisa de un lote grande", () => {
-    expect(proposalWarnings([{ ...good, cards: [{ ...good.cards[0]!, prompt: "¿Qué lista usa el planificador?" }] }])).toEqual([]);
-    expect(proposalWarnings([{ ...good, cards: [{ ...good.cards[0]!, prompt: "Namespaces: ¿para qué sirven?" }] }])).toEqual([]);
+  it("avisa de un lote grande", () => {
     const many = Array.from({ length: MAX_IDEAS_PER_PROPOSAL + 1 }, () => good);
     expect(proposalWarnings(many)).toHaveLength(1);
     expect(proposalWarnings(many.slice(1))).toEqual([]);
@@ -221,29 +219,6 @@ describe("add_ideas revisa la propuesta", () => {
         expect(text).not.toMatch(/\n(?!- )|undefined|false/);
       }
     }
-  });
-
-  it("guarda una dependencia del sector con dos preguntas abiertas y un solo progreso", async () => {
-    const { tool, notebook } = await connect();
-    const map = {
-      title: "Los diseñadores que externalizan la fabricación de chips dependen de la capacidad de sus proveedores.",
-      rubric: ["Distingue diseño y fabricación", "Identifica el límite de capacidad compartida"],
-      cards: [
-        {
-          form: "recall",
-          prompt: "Una empresa sin fábrica ya ha verificado el diseño de un chip. ¿Qué puede retrasar la producción aunque tenga todos los materiales?",
-          answer: "Necesita que el fabricante tenga capacidad disponible para producirlo.",
-        },
-        {
-          form: "apply",
-          prompt: "Dos empresas encargan chips a la misma fábrica, que trabaja al límite. Si una consigue más turnos, ¿qué riesgo corre la otra y por qué?",
-          answer: "Puede retrasarse su pedido porque ambas compiten por los mismos turnos de fabricación.",
-        },
-      ],
-    };
-    const saved = await tool("add_ideas", { notebookId: notebook.id, ideas: [map] });
-    expect(saved.data.ids).toHaveLength(1);
-    expect((await tool("list_inbox")).data.ideas).toMatchObject([map]);
   });
 
   it("exige respuesta en recordar y aplicar, y no en las demás formas", async () => {

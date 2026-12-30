@@ -179,7 +179,7 @@ function expectNoCards(text: string) {
 
 describe("memoria pedagógica en get_learning_context", () => {
   it("separa lo demostrado de lo estimado en prerrequisitos, huecos, confusiones y explicación, sobre dos cuadernos", async () => {
-    const { tool, id, store, client, close, ml, math } = await seeded();
+    const { tool, id, store, close, ml, math } = await seeded();
     const before = { ideas: await store.listIdeas(), reviews: await store.listReviews() };
     const call = async (args: Record<string, unknown>) => {
       const r = await tool("get_learning_context", args);
@@ -257,7 +257,7 @@ describe("memoria pedagógica en get_learning_context", () => {
   });
 
   it("la probabilidad de recuerdo baja es una estimación y los fallos viejos salen de la ventana", async () => {
-    const { tool, id, store, client, close } = await seeded();
+    const { tool, id, store, close } = await seeded();
     at("2027-08-01T09:00:00.000Z");
     const gaps = (await tool("get_learning_context", { goal: "gaps" })).data;
     const gd = gaps.items.find((i: Item) => i.id === id.gd);
@@ -274,7 +274,7 @@ describe("memoria pedagógica en get_learning_context", () => {
   it("con las explicaciones personalizadas apagadas no lee ideas ni repasos", async () => {
     const base = memoryStore(undefined, { now: () => clock });
     const { wrapped, reads } = counting(base);
-    const { tool, client, close } = await seeded(wrapped);
+    const { tool, close } = await seeded(wrapped);
     await base.updateSettings({ personalizedExplanations: false });
     reads.ideas = 0;
     reads.reviews = 0;
@@ -326,7 +326,7 @@ describe("memoria pedagógica en get_learning_context", () => {
   });
 
   it("valida los argumentos y pagina", async () => {
-    const { tool, id, client, close } = await seeded();
+    const { tool, id, close } = await seeded();
     const error = async (args: Record<string, unknown>) => {
       const r = await tool("get_learning_context", args);
       expect(r.isError, JSON.stringify(args)).toBe(true);
