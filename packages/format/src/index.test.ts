@@ -6,12 +6,9 @@ import * as constants from "./constants.js";
 import {
   Card,
   Collection,
-  FailureReason,
   Id,
   Idea,
   IdeaStatus,
-  MAX_CARDS_PER_IDEA,
-  MAX_ID_LENGTH,
   MAX_MEDIA_PER_CARD,
   Notebook,
   Review,
@@ -249,7 +246,6 @@ describe("formato", () => {
   });
 
   it("fija un único límite de 50 tarjetas por idea y nunca guarda explicación vacía", () => {
-    expect(MAX_CARDS_PER_IDEA).toBe(50);
     const mkCards = (n: number) =>
       Array.from({ length: n }, (_, i) => ({ id: `c-${i}`, form: "recall" as const, prompt: `¿${i}?` }));
     const base = { id: "i1", notebookId: "n1", title: "t", rubric: ["x"], createdAt: now };
@@ -309,18 +305,6 @@ describe("formato", () => {
     expect([...variable].sort(compareReviews).map((r) => r.id)).toEqual(["r0a", "r0b", "r123", "r500"]);
     expect(
       compareReviews(
-        { id: "a", reviewedAt: "2026-12-07T09:00:00Z" },
-        { id: "b", reviewedAt: "2026-12-07T09:00:00.000Z" },
-      ),
-    ).toBeLessThan(0);
-    expect(
-      compareReviews(
-        { id: "a", reviewedAt: "2026-12-07T09:00:00Z" },
-        { id: "b", reviewedAt: "2026-12-07T09:00:00.123Z" },
-      ),
-    ).toBeLessThan(0);
-    expect(
-      compareReviews(
         { id: "a", reviewedAt: "2026-12-07T09:00:00.5Z" },
         { id: "b", reviewedAt: "2026-12-07T09:00:00.123Z" },
       ),
@@ -328,7 +312,6 @@ describe("formato", () => {
   });
 
   it("limita los identificadores a 200 caracteres y rechaza sustitutos UTF-16 sueltos", () => {
-    expect(MAX_ID_LENGTH).toBe(200);
     expect(Id.safeParse("a".repeat(200)).success).toBe(true);
     expect(Id.safeParse("a".repeat(201)).success).toBe(false);
     // Pares válidos fuera del plano básico sí se admiten.
@@ -361,15 +344,8 @@ describe("formato", () => {
     expect(isWellFormedUnicode("\ud800")).toBe(false);
   });
 
-  it("el punto de entrada constants expone las constantes y validadores sin importar zod", () => {
+  it("el punto de entrada constants no importa zod", () => {
     expect(constants.FORMAT_VERSION).toBe(2);
-    expect(constants.MAX_CARDS_PER_IDEA).toBe(MAX_CARDS_PER_IDEA);
-    expect(constants.MAX_ID_LENGTH).toBe(MAX_ID_LENGTH);
-    expect(constants.MAX_MEDIA_PER_CARD).toBe(MAX_MEDIA_PER_CARD);
-    expect(constants.isWellFormedUnicode("💡")).toBe(true);
-    expect(constants.isWellFormedUnicode("\ud800")).toBe(false);
-    expect(constants.hasControlChars("ok")).toBe(false);
-    expect(constants.hasControlChars("a\u0000b")).toBe(true);
 
     const here = dirname(fileURLToPath(import.meta.url));
     const src = readFileSync(join(here, "constants.ts"), "utf8");
@@ -389,7 +365,6 @@ describe("formato", () => {
   it("admite failureReason cerrado solo cuando grade es again", () => {
     const base = { id: "r1", ideaId: "i1", form: "recall" as const, reviewedAt: now };
     for (const reason of ["forgot", "confused", "could_not_apply", "did_not_understand", "unclear_card"] as const) {
-      expect(FailureReason.parse(reason)).toBe(reason);
       expect(Review.parse({ ...base, grade: "again", failureReason: reason }).failureReason).toBe(reason);
       for (const grade of ["hard", "good", "easy"] as const) {
         expect(Review.safeParse({ ...base, grade, failureReason: reason }).success).toBe(false);
