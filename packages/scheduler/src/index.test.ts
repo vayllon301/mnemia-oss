@@ -34,6 +34,12 @@ const idea = (id: string, topic: string, forms: Idea["cards"][number]["form"][] 
 
 describe("planificador", () => {
   const scheduler = createScheduler({ fuzz: false });
+  const hardState = {
+    ...scheduler.review(scheduler.review(newSchedulingState(now), "easy", now), "again", new Date(now.getTime() + 60_000)),
+    due: now.toISOString(),
+    phase: "relearning" as const,
+    lapses: 2,
+  };
 
   it("una idea nueva contestada 'good' avanza y se programa en el futuro", () => {
     const next = scheduler.review(newSchedulingState(now), "good", now);
@@ -288,12 +294,6 @@ describe("planificador", () => {
 
   it("en ritmo profundo retrocede a prerrequisitos en ideas que se resisten y empareja contrastes", () => {
     const baseState = scheduler.review(newSchedulingState(now), "easy", now); // aún no vence
-    const hardState = {
-      ...scheduler.review(scheduler.review(newSchedulingState(now), "easy", now), "again", new Date(now.getTime() + 60_000)),
-      due: now.toISOString(),
-      phase: "relearning" as const,
-      lapses: 2,
-    };
     const dueState = { ...baseState, due: now.toISOString(), phase: "review" as const, lapses: 0 };
 
     const base = idea("base", "fundamentos");
@@ -330,12 +330,6 @@ describe("planificador", () => {
     const hard: Idea = { ...idea("dificil", "cache"), links: [{ type: "prerequisite", ideaId: "base-nueva" }] };
     const settled = idea("asentada", "redes", ["recall", "explain"]);
     const extraNew = idea("otra-nueva", "algoritmos");
-    const hardState = {
-      ...scheduler.review(scheduler.review(newSchedulingState(now), "easy", now), "again", new Date(now.getTime() + 60_000)),
-      due: now.toISOString(),
-      phase: "relearning" as const,
-      lapses: 2,
-    };
     const settledState = {
       ...scheduler.review(newSchedulingState(new Date("2026-12-01T09:00:00.000Z")), "easy", new Date("2026-12-01T09:00:00.000Z")),
       due: now.toISOString(),
