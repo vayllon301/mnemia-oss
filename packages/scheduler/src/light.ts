@@ -8,7 +8,6 @@ import type { Grade } from "@mnemia/format";
 export const LIGHT_PRIMARY_GRADES: readonly Grade[] = ["again", "good"];
 export const LIGHT_SECONDARY_GRADES: readonly Grade[] = ["hard", "easy"];
 
-/** Texto de cada calificación. */
 export const GRADE_LABELS: Record<Grade, string> = {
   again: "Otra vez",
   hard: "Difícil",
@@ -55,10 +54,7 @@ export const LIGHT_SESSION_SIZE = 15;
  */
 export const DEFAULT_NEW_LIMIT = 10;
 
-/**
- * Presupuestos diarios de referencia para ritmo ligero (~20 s por idea):
- * 5 min (15 ideas), 10 min (30 ideas) y 20 min (60 ideas).
- */
+/** Presupuestos diarios de referencia para ritmo ligero (~20 s por idea). */
 export const DAILY_BUDGET_PRESETS = [
   { minutes: 5, sessionSize: 15 },
   { minutes: 10, sessionSize: 30 },
