@@ -100,7 +100,7 @@ export function createReviewSessions(store: Store, now: () => Date) {
     },
 
     /** La sesión sin terminar más reciente de la cuenta, si no lleva más de un día sin cambios. */
-    async latestOpen(): Promise<{ state: ReviewSessionState; handle: SessionHandle } | undefined> {
+    async latestOpen(): Promise<{ state: ReviewSessionState; handle: Extract<SessionHandle, { mode: "stored" }> } | undefined> {
       if (!persistent) return undefined;
       const row = await store.latestOpenReviewSession!(new Date(now().getTime() - REVIEW_SESSION_TTL_MS).toISOString());
       const state = row ? fromRow(row) : undefined;
@@ -109,8 +109,6 @@ export function createReviewSessions(store: Store, now: () => Date) {
     },
   };
 }
-
-export type ReviewSessions = ReturnType<typeof createReviewSessions>;
 
 /**
  * Pone al día una sesión que se retoma: quita las ideas que ya no están activas y las que, sin haberse
@@ -162,8 +160,6 @@ export async function reconcileForResume(
       ...state,
       q: { ...state.q, pending },
       b: bridge,
-      // Lo que se enseñó era de una pregunta que quizá ya no toca.
-      r: state.r && pending[0] === state.q.pending[0],
     },
     removed,
   };

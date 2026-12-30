@@ -13,14 +13,14 @@ const jsonRpcError = (status: number, message: string, headers: Record<string, s
   });
 
 /** Tope del cuerpo de una petición MCP: el mismo que aplica el SDK. */
-export const MAX_MCP_BODY_BYTES = 4 * 1024 * 1024;
+const MAX_MCP_BODY_BYTES = 4 * 1024 * 1024;
 /**
  * Tope de valores JSON en una petición MCP entera, cuente una llamada o un lote de ellas. Cada
  * elemento que no encaja con el esquema de una herramienta genera varios fallos de validación de
  * cientos de bytes, y un lote los suma todos: sin tope, unos cientos de KB bastan para agotar la
  * memoria. La llamada legítima más grande (una cola de repaso con miles de ids) queda por debajo.
  */
-export const MAX_MCP_BODY_VALUES = 20_000;
+const MAX_MCP_BODY_VALUES = 20_000;
 
 /**
  * Indica si un texto JSON tiene más de `limit` valores, sin decodificarlo: cuenta las comas y las
@@ -64,13 +64,10 @@ async function readText(request: Request, maxBytes: number): Promise<string | un
 
 // `responseMode: "json"` matches stateless JSON-RPC replies; suppress only the SDK's info warning about mid-call notifications.
 const quietLogger = {
-  debug: () => {},
-  info: () => {},
   warn: (msg: string, ...args: unknown[]) => {
     if (msg.includes("responseMode: 'json'")) return;
     console.error(msg, ...args);
   },
-  error: (msg: string, ...args: unknown[]) => console.error(msg, ...args),
 };
 
 const mcpRequestCtx = new AsyncLocalStorage<{ store: Store; options: MnemiaServerOptions }>();
@@ -86,7 +83,6 @@ const newHandler = () =>
     },
     {
       responseMode: "json",
-      maxRequestBodySize: MAX_MCP_BODY_BYTES,
       logger: quietLogger,
     },
   );
@@ -121,21 +117,17 @@ export async function handleMcpRequest(
   if (text === undefined) return jsonRpcError(413, "The request body exceeds the maximum size");
   if (exceedsJsonValues(text, MAX_MCP_BODY_VALUES)) return jsonRpcError(400, "The request has too many elements");
   let parsedBody: unknown;
-  let hasParsedBody = false;
-  if (text.length > 0) {
-    try {
-      parsedBody = JSON.parse(text);
-      hasParsedBody = true;
-    } catch {
-      // Defer malformed JSON handling to the SDK so error codes and formatting stay identical.
-    }
+  try {
+    parsedBody = JSON.parse(text);
+  } catch {
+    // Defer malformed JSON handling to the SDK so error codes and formatting stay identical.
   }
   // Las peticiones 2025 sin sesión solo dicen su versión en esta cabecera (2026-07-28 la lleva en el mensaje).
   // Sin cabecera, la especificación Streamable HTTP manda suponer 2025-03-26.
   const protocolVersion = request.headers.get("mcp-protocol-version")?.trim() || "2025-03-26";
   const serverOptions = { ...options, protocolVersion };
   return mcpRequestCtx.run({ store, options: serverOptions }, async () => {
-    if (!hasParsedBody) {
+    if (parsedBody === undefined) {
       const checked = new Request(request.url, { method: "POST", headers: request.headers, body: text });
       return sharedHandler.fetch(checked, auth);
     }

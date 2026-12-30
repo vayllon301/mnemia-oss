@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import { Id, Pace } from "@mnemia/format";
 
@@ -30,7 +30,7 @@ export interface ReviewSessionState {
   b?: [string, string] | undefined;
   /** Si la respuesta de la pregunta actual ya se enseñó. */
   r: boolean;
-  /** Pasos de calificación de la sesión: numera el id del siguiente repaso. */
+  /** Contador de pasos: sube al calificar y cuando cambia la pregunta actual, y numera el id del siguiente repaso. */
   k: number;
 }
 
@@ -130,10 +130,6 @@ export function decodeSessionRef(token: string): { id: string; step: number } | 
   return match ? { id: match[1]!, step: Number(match[2]) } : undefined;
 }
 
-export function newSessionId(): string {
-  return randomUUID();
-}
-
 /**
  * Id del repaso número `attempt` de la sesión, con forma de UUID. Lo calcula el servidor: un reintento de la
  * misma calificación por un fallo de red da el mismo id y el almacén no lo guarda dos veces.
@@ -154,13 +150,5 @@ export function sessionFailures(state: ReviewSessionState, ideaId: string): numb
 }
 
 export function failuresRecord(state: ReviewSessionState): Record<string, number> {
-  const out: Record<string, number> = {};
-  for (const [k, v] of state.q.failures) {
-    Object.defineProperty(out, k, { value: v, enumerable: true, writable: true, configurable: true });
-  }
-  return out;
-}
-
-export function failuresPairs(failures: Readonly<Record<string, number>>): [string, number][] {
-  return Object.entries(failures);
+  return Object.fromEntries(state.q.failures);
 }
