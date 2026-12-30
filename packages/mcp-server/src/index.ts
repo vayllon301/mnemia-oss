@@ -37,7 +37,6 @@ export {
   normalizeReviewedAt,
   recalculatedFirstDue,
   RETIRED_CARD_TTL_MS,
-  shouldRecalculateFirstDue,
   STORE_VERSION,
   type AddIdeaInput,
   type JsonFileStoreOptions,

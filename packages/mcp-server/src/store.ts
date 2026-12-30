@@ -741,20 +741,6 @@ export function applySettingsPatch(current: Settings, patch: Partial<Settings>):
 }
 
 /**
- * Comprueba si una idea nueva y aplazada debe recalcular su primera fecha al
- * cambiar de zona horaria: solo si todavía NO ha llegado a estar disponible en
- * `now`. Una idea que ya estaba disponible nunca vuelve a esconderse.
- */
-export function shouldRecalculateFirstDue(
-  state: SchedulingState,
-  firstReviewFrom: string | undefined,
-  now: Date,
-): boolean {
-  if (state.phase !== "new" || !firstReviewFrom) return false;
-  return new Date(firstReviewFrom).getTime() > now.getTime();
-}
-
-/**
  * Calcula la nueva primera fecha admisible de una idea nueva y aplazada al
  * cambiar de zona horaria, o `undefined` si no debe cambiar.
  *
@@ -769,8 +755,9 @@ export function recalculatedFirstDue(
   nextTimeZone: string | null,
   now: Date,
 ): string | undefined {
-  if (!shouldRecalculateFirstDue(state, firstReviewFrom, now)) return undefined;
-  const prevMs = new Date(firstReviewFrom!).getTime();
+  if (state.phase !== "new" || !firstReviewFrom) return undefined;
+  const prevMs = new Date(firstReviewFrom).getTime();
+  if (!(prevMs > now.getTime())) return undefined; // ya estaba disponible
   const candidate = firstReviewAt(new Date(createdAt), nextTimeZone);
   if (candidate.getTime() >= prevMs) return undefined;
   return candidate.toISOString();
