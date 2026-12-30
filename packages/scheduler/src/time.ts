@@ -118,35 +118,12 @@ export function calendarDayMs(timeZone: string): (ms: number) => number {
     if (ms >= cache.lastStartMs && ms < cache.lastEndMs) return cache.lastDay;
     if (cache.windows.size > 0) {
       const estDay = Math.floor((ms + cache.lastOffsetMs) / MS_PER_DAY);
-      let startMs = cache.windows.get(estDay);
+      const startMs = cache.windows.get(estDay);
       if (startMs !== undefined && ms >= startMs && ms < startMs + MS_PER_DAY) {
         cache.lastStartMs = startMs;
         cache.lastEndMs = startMs + MS_PER_DAY;
         cache.lastDay = estDay;
         return estDay;
-      }
-      // Tras cruzar un cambio de hora (DST), `estDay` puede desviarse en ±1 cerca de medianoche.
-      if (startMs !== undefined) {
-        const adjDay = ms < startMs ? estDay - 1 : estDay + 1;
-        startMs = cache.windows.get(adjDay);
-        if (startMs !== undefined && ms >= startMs && ms < startMs + MS_PER_DAY) {
-          cache.lastStartMs = startMs;
-          cache.lastEndMs = startMs + MS_PER_DAY;
-          cache.lastDay = adjDay;
-          cache.lastOffsetMs = adjDay * MS_PER_DAY - startMs;
-          return adjDay;
-        }
-      } else {
-        for (const adjDay of [estDay - 1, estDay + 1]) {
-          startMs = cache.windows.get(adjDay);
-          if (startMs !== undefined && ms >= startMs && ms < startMs + MS_PER_DAY) {
-            cache.lastStartMs = startMs;
-            cache.lastEndMs = startMs + MS_PER_DAY;
-            cache.lastDay = adjDay;
-            cache.lastOffsetMs = adjDay * MS_PER_DAY - startMs;
-            return adjDay;
-          }
-        }
       }
     }
     const { day, secsOfDay } = localOfMs(format, ms);
@@ -194,25 +171,6 @@ export function startOfNextCalendarDay(date: Date, timeZone: string): Date {
   const ms = date.getTime();
   if (!Number.isFinite(ms)) throw new RangeError("Invalid time value");
   if (UTC_ZONES.has(timeZone)) return new Date((Math.floor(ms / MS_PER_DAY) + 1) * MS_PER_DAY);
-  const cache = dayWindowCache.get(timeZone);
-  if (cache) {
-    let hitDay: number | undefined;
-    let hitStart: number | undefined;
-    if (ms >= cache.lastStartMs && ms < cache.lastEndMs) {
-      hitDay = cache.lastDay;
-      hitStart = cache.lastStartMs;
-    } else if (cache.windows.size > 0) {
-      const estDay = Math.floor((ms + cache.lastOffsetMs) / MS_PER_DAY);
-      const startMs = cache.windows.get(estDay);
-      if (startMs !== undefined && ms >= startMs && ms < startMs + MS_PER_DAY) {
-        hitDay = estDay;
-        hitStart = startMs;
-      }
-    }
-    if (hitDay !== undefined && hitStart !== undefined && cache.windows.get(hitDay + 1) === hitStart + MS_PER_DAY) {
-      return new Date(hitStart + MS_PER_DAY);
-    }
-  }
   const format = getDateTimeFormat(timeZone);
   const local = (sec: number) => localOfMs(format, sec * 1000);
 
