@@ -8,7 +8,6 @@
     "test": { "dependsOn": ["^build"] },
     "@mnemia/format#test": { "dependsOn": ["build"] },
     "@mnemia/scheduler#test": { "dependsOn": ["build"] },
-    "lint": {},
     "dev": { "cache": false, "persistent": true }
   }
 }
