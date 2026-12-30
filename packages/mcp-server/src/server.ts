@@ -38,10 +38,12 @@ import {
   currentIdeaId,
   isFinished,
   isValidTimeZone,
+  lastReviewedAt,
   learningProgress,
   lightFeedback,
   planSession,
   RECENT_DURATION_SAMPLE_LIMIT,
+  recalledIdeaIds,
   reconcileQueue,
   streak,
   weeklySummary,
@@ -71,8 +73,8 @@ import {
   newSessionId,
   type ReviewSessionState,
 } from "./review-session.js";
-import { goals, learningContextSteps } from "./learning-context.js";
-import { AFTER_ADD_GUIDANCE, CAPTURE_INVITATION, CAPTURE_QUALITY, INBOX_RULE, SAVING_GUIDANCE, UNPERSONALIZED_GOALS } from "./pedagogy.js";
+import { learningContextSteps } from "./learning-context.js";
+import { AFTER_ADD_GUIDANCE, CAPTURE_INVITATION, CAPTURE_QUALITY, goals, INBOX_RULE, SAVING_GUIDANCE, UNPERSONALIZED_GOALS } from "./pedagogy.js";
 import { isMemoryGoal, learningMemory } from "./learning-memory.js";
 import { attachPedagogy } from "./skills.js";
 import { createReviewSessions, isSessionFinished, reconcileForResume, sameSessionState, type SessionHandle } from "./review-store.js";
@@ -82,7 +84,7 @@ import { setupApps, type MnemiaAppsOptions } from "./apps/index.js";
 import { cardTextCheck, duplicateResultWarnings, proposalDuplicateSearch, repeatedPromptWarnings, type CardTextCheck } from "./health.js";
 import { registerVocabularyTools, VOCABULARY_TOOLS } from "./vocabulary.js";
 import { cardWarnings, FORMS_NEEDING_ANSWER, proposalWarnings } from "./proposal.js";
-import { canOutline, listOutlines, matchesExpectedUpdatedAt, nextUpdatedAt, type Settings, type Store, type StoredIdea, type StoreReviewInput } from "./store.js";
+import { canOutline, countInNotebook, listOutlines, matchesExpectedUpdatedAt, nextUpdatedAt, reviewsFor, type NotebookCounts, type Settings, type Store, type StoredIdea, type StoreReviewInput } from "./store.js";
 
 export const SERVER_NAME = "mnemia";
 /** La misma versión que `package.json` (lo comprueba una prueba). */
@@ -340,7 +342,8 @@ function countBy<T>(items: readonly T[] | undefined, key: (item: T) => string): 
   return counts;
 }
 
-/** Los cuadernos que la persona tiene en pausa. */
+const countFailures = (reviews: readonly Review[]) => countBy(reviews.filter((r) => r.grade === "again"), (r) => r.ideaId);
+
 const pausedNotebooks = async (store: Store): Promise<Set<string>> => new Set(await store.listPausedNotebooks?.());
 
 /** Los requisitos que las ideas activas de un cuaderno tienen en otros. */
@@ -1208,7 +1211,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       }
       if (goal === "teach") {
         if (!topic || focusId || offset) return fail("Use teach with topic and optional terms, without focusId or offset.");
-        const result = await teachingContext(store, now(), topic, terms ?? [], Math.min(limit, 5), notebookId, run);
+        const result = await teachingContext(store, now(), topic, terms ?? [], limit, notebookId, run);
         return json(result);
       }
       if (topic || terms) return fail("topic and terms are only available for teach, prerequisites, gaps, confusions and explain.");
@@ -1288,31 +1291,14 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     async () => {
       const at = now();
       let notebooks: Notebook[];
-      let counts: Map<string, { ideas: number; due: number; fresh: number; inbox: number }>;
+      let counts: NotebookCounts;
       if (store.listNotebookCounts) {
         [notebooks, counts] = await Promise.all([store.listNotebooks(), store.listNotebookCounts(at.toISOString())]);
       } else {
         const [nbs, ideas] = await Promise.all([store.listNotebooks(), store.listIdeas()]);
         notebooks = nbs;
-        const t = at.getTime();
         counts = new Map();
-        for (const item of ideas) {
-          const nbId = item.idea.notebookId;
-          let c = counts.get(nbId);
-          if (!c) {
-            c = { ideas: 0, due: 0, fresh: 0, inbox: 0 };
-            counts.set(nbId, c);
-          }
-          if (item.status === "active") {
-            c.ideas += 1;
-            if (Date.parse(item.state.due) <= t) {
-              if (item.state.phase === "new") c.fresh += 1;
-              else c.due += 1;
-            }
-          } else if (item.status === "inbox") {
-            c.inbox += 1;
-          }
-        }
+        for (const { idea, status, state } of ideas) countInNotebook(counts, idea.notebookId, status, state, at.getTime());
       }
       const withVocabulary = new Set(await store.vocabulary?.listVocabularyNotebooks());
       const paused = await pausedNotebooks(store);
@@ -2016,14 +2002,10 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     },
   );
 
-  /** Fallos («Otra vez») que lleva una idea en total. */
-  async function ideaFailures(ideaId: string): Promise<number> {
-    if (store.countIdeaFailures) return (await store.countIdeaFailures([ideaId])).get(ideaId) ?? 0;
-    const reviews = store.listReviewsForIdeas
-      ? await store.listReviewsForIdeas([ideaId])
-      : (await store.listReviews()).filter((r) => r.ideaId === ideaId);
-    return reviews.filter((r) => r.ideaId === ideaId && r.grade === "again").length;
-  }
+  /** Fallos («Otra vez») que lleva cada idea en total. */
+  const failuresFor = async (ids: string[]): Promise<Map<string, number>> =>
+    store.countIdeaFailures ? store.countIdeaFailures(ids) : countFailures(await reviewsFor(store, ids));
+  const ideaFailures = async (ideaId: string): Promise<number> => (await failuresFor([ideaId])).get(ideaId) ?? 0;
 
   type PersonGrade =
     | { kind: "model" }
@@ -2115,20 +2097,9 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       ideas = loadedIdeas;
       settings = loadedSettings;
       if (hasExplicitBudget) recentReviews = reviews;
-      const atMs = at.getTime();
-      recalledIds = new Set<string>();
-      let latestMs = -Infinity;
-      for (const r of reviews) {
-        if (r.grade === "again") {
-          failuresByIdea.set(r.ideaId, (failuresByIdea.get(r.ideaId) ?? 0) + 1);
-        }
-        const ms = Date.parse(r.reviewedAt);
-        if (ms <= atMs) {
-          if (ms > latestMs) latestMs = ms;
-          if (r.form === "recall" && r.grade !== "again") recalledIds.add(r.ideaId);
-        }
-      }
-      lastReview = Number.isFinite(latestMs) ? new Date(latestMs) : null;
+      failuresByIdea = countFailures(reviews);
+      recalledIds = recalledIdeaIds(reviews, at);
+      lastReview = lastReviewedAt(reviews, at) ?? null;
     }
 
     const chosen = planSession(ideas, at, {
@@ -2148,15 +2119,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     if (useFastPath) {
       const selectedIds = planned.items.map((s) => s.entry.idea.id);
       if (planned.bridge) selectedIds.push(planned.bridge.entry.idea.id);
-      if (selectedIds.length > 0) {
-        if (store.countIdeaFailures) {
-          failuresByIdea = await store.countIdeaFailures(selectedIds);
-        } else if (store.listReviewsForIdeas) {
-          for (const r of await store.listReviewsForIdeas(selectedIds)) {
-            if (r.grade === "again") failuresByIdea.set(r.ideaId, (failuresByIdea.get(r.ideaId) ?? 0) + 1);
-          }
-        }
-      }
+      if (selectedIds.length > 0) failuresByIdea = await failuresFor(selectedIds);
     }
     return { ideas, planned, failuresByIdea };
   }

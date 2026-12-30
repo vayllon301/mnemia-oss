@@ -22,7 +22,9 @@ import {
   createScheduler,
   firstReviewAt,
   isValidTimeZone,
+  lastReviewedAt,
   newSchedulingState,
+  recalledIdeaIds,
   stateAfterReview,
   type ScheduledIdea,
   type SchedulingState,
@@ -99,21 +101,14 @@ export interface VocabularyData {
   reviews: TermReview[];
 }
 
-interface VocabularyDocument {
-  notebooks: { id: string }[];
-  ideas: { id: string }[];
-  settings: { timeZone: string | null };
-  vocabulary?: VocabularyData;
-}
-
 /** El vocabulario sobre el documento JSON de la versión autoalojada. */
-export function documentVocabulary<D extends VocabularyDocument>(
-  read: <T>(fn: (data: D) => T) => Promise<T>,
-  write: <T>(fn: (data: D) => [T, boolean]) => Promise<T>,
+function documentVocabulary(
+  read: <T>(fn: (data: StoreData) => T) => Promise<T>,
+  write: <T>(fn: (data: StoreData) => [T, boolean]) => Promise<T>,
 ): VocabularyStore {
   const scheduler = createScheduler();
-  const of = (d: D): VocabularyData => (d.vocabulary ??= { notebooks: [], terms: [], reviews: [] });
-  const peek = (d: D): VocabularyData => d.vocabulary ?? { notebooks: [], terms: [], reviews: [] };
+  const of = (d: StoreData): VocabularyData => (d.vocabulary ??= { notebooks: [], terms: [], reviews: [] });
+  const peek = (d: StoreData): VocabularyData => d.vocabulary ?? { notebooks: [], terms: [], reviews: [] };
   return {
     listVocabularyNotebooks: () => read((d) => [...peek(d).notebooks]),
     setVocabulary: (notebookId, enabled) =>
@@ -194,7 +189,7 @@ export function documentVocabulary<D extends VocabularyDocument>(
 }
 
 /** Quita del documento el vocabulario de un cuaderno borrado. Los repasos se quedan: cuentan para la racha. */
-export function removeNotebookVocabulary(d: VocabularyDocument, notebookId: string): void {
+function removeNotebookVocabulary(d: StoreData, notebookId: string): void {
   if (!d.vocabulary) return;
   d.vocabulary.notebooks = d.vocabulary.notebooks.filter((id) => id !== notebookId);
   d.vocabulary.terms = d.vocabulary.terms.filter((t) => t.term.notebookId !== notebookId);
@@ -293,7 +288,7 @@ export interface SetIdeaStatusResult {
  */
 export interface StoredReviewSession {
   id: string;
-  /** Pasos de calificación ya dados (`k` del estado): la versión optimista de la sesión. */
+  /** Contador de pasos (`k` del estado), que sube al calificar y al cambiar la pregunta: la versión optimista de la sesión. */
   step: number;
   /** Estado compacto de `review-session.ts`; el almacén lo guarda tal cual, sin interpretarlo. */
   state: Record<string, unknown>;
@@ -320,12 +315,6 @@ export interface JsonFileStoreOptions extends StoreClockOptions {
   lockRetryMs?: number;
 }
 
-/**
- * Almacenamiento del servidor MCP. Las operaciones son pequeñas a propósito
- * para que una base de datos las implemente sin cargarlo todo en memoria.
- * La versión autoalojada guarda un JSON local; la nube de Mnemia implementa
- * esta misma interfaz sobre una base de datos.
- */
 export interface CardFlagFilter {
   notebookId?: string | undefined;
   ideaIds?: readonly string[] | undefined;
@@ -343,6 +332,12 @@ export interface CardFlag {
   flaggedAt: string;
 }
 
+/**
+ * Almacenamiento del servidor MCP. Las operaciones son pequeñas a propósito
+ * para que una base de datos las implemente sin cargarlo todo en memoria.
+ * La versión autoalojada guarda un JSON local; la nube de Mnemia implementa
+ * esta misma interfaz sobre una base de datos.
+ */
 export interface Store {
   listNotebooks(): Promise<Notebook[]>;
   getNotebook(id: string): Promise<Notebook | undefined>;
@@ -350,7 +345,7 @@ export interface Store {
   /** Borra un cuaderno y sus ideas, conservando sus repasos para racha y totales. */
   deleteNotebook(id: string, options?: { at?: string }): Promise<boolean>;
   /** Conteos por cuaderno para `list_notebooks` sin cargar el contenido completo de las ideas. */
-  listNotebookCounts?(nowIso: string): Promise<Map<string, { ideas: number; due: number; fresh: number; inbox: number }>>;
+  listNotebookCounts?(nowIso: string): Promise<NotebookCounts>;
   /** Ideas con su progreso y situación; solo las del cuaderno si se indica. */
   listIdeas(notebookId?: string): Promise<StoredIdea[]>;
   /**
@@ -471,6 +466,33 @@ export const ideaOutline = (idea: Idea): Idea => ({
 
 /** Con estas dos lecturas se elige entre los resúmenes y se piden enteras solo las ideas elegidas. */
 export const canOutline = (store: Store): boolean => Boolean(store.listIdeaOutlines && store.getIdeas);
+
+/** Por cuaderno: ideas activas, repasos y nuevas que ya tocan, y las que esperan en la bandeja. */
+export type NotebookCounts = Map<string, { ideas: number; due: number; fresh: number; inbox: number }>;
+
+/** Suma una idea a los conteos de su cuaderno. */
+export function countInNotebook(
+  counts: NotebookCounts,
+  notebookId: string,
+  status: IdeaStatus,
+  state: Pick<SchedulingState, "phase" | "due">,
+  nowMs: number,
+): void {
+  let c = counts.get(notebookId);
+  if (!c) counts.set(notebookId, (c = { ideas: 0, due: 0, fresh: 0, inbox: 0 }));
+  if (status === "inbox") c.inbox += 1;
+  if (status !== "active") return;
+  c.ideas += 1;
+  if (Date.parse(state.due) <= nowMs) c[state.phase === "new" ? "fresh" : "due"] += 1;
+}
+
+/** Los repasos de estas ideas, con la lectura barata si el almacén la tiene. */
+export async function reviewsFor(store: Store, ids: string[]): Promise<Review[]> {
+  if (ids.length === 0) return [];
+  if (store.listReviewsForIdeas) return store.listReviewsForIdeas(ids);
+  const wanted = new Set(ids);
+  return (await store.listReviews()).filter((r) => wanted.has(r.ideaId));
+}
 
 /** Las ideas para planificar, medir o buscar por tema: resumidas si el almacén sabe hacerlo (`listIdeaOutlines`). */
 export async function listOutlines(store: Store, notebookId?: string, visit?: (whole: StoredIdea) => void): Promise<StoredIdea[]> {
@@ -671,7 +693,7 @@ export function isSameReviewRetry(
 ): boolean {
   if (existing.ideaId !== incoming.ideaId) return false;
   if (existing.grade !== incoming.grade) return false;
-  if ((existing.cardId ?? undefined) !== (incoming.cardId ?? undefined)) return false;
+  if (existing.cardId !== incoming.cardId) return false;
   if (existing.cardId === undefined && existing.form !== incoming.form) return false;
   return true;
 }
@@ -874,13 +896,7 @@ function documentStore(
       return [{ changed, stale }, changed.length > 0];
     });
 
-  const ensureReviewsSorted = (reviews: Review[]): boolean => {
-    for (let i = 1; i < reviews.length; i += 1) {
-      if (compareReviews(reviews[i - 1]!, reviews[i]!) > 0) return false;
-    }
-    return true;
-  };
-
+  /** `reviews` está siempre en orden: se ordena al cargar el documento y cada repaso entra en su sitio. */
   const insertReviewSorted = (reviews: Review[], saved: Review): void => {
     if (reviews.length === 0 || compareReviews(reviews[reviews.length - 1]!, saved) <= 0) {
       reviews.push(saved);
@@ -925,25 +941,10 @@ function documentStore(
     listNotebookCounts: (nowIso) =>
       read((d) => {
         const t = Date.parse(nowIso);
-        const counts = new Map<string, { ideas: number; due: number; fresh: number; inbox: number }>();
+        const counts: NotebookCounts = new Map();
         for (const idea of d.ideas) {
-          let c = counts.get(idea.notebookId);
-          if (!c) {
-            c = { ideas: 0, due: 0, fresh: 0, inbox: 0 };
-            counts.set(idea.notebookId, c);
-          }
-          const status = getOwn(d.status, idea.id) ?? "active";
-          if (status === "active") {
-            c.ideas += 1;
-            const rawState = getOwn(d.states, idea.id);
-            const dueMs = Date.parse(rawState ? rawState.due : idea.createdAt);
-            if (dueMs <= t) {
-              if (!rawState || rawState.phase === "new") c.fresh += 1;
-              else c.due += 1;
-            }
-          } else if (status === "inbox") {
-            c.inbox += 1;
-          }
+          const state = getOwn(d.states, idea.id) ?? { phase: "new", due: idea.createdAt };
+          countInNotebook(counts, idea.notebookId, getOwn(d.status, idea.id) ?? "active", state, t);
         }
         return counts;
       }),
@@ -956,12 +957,6 @@ function documentStore(
       }),
     getIdeas: (ids) =>
       read((d) => {
-        if (ids.length <= 4) {
-          return ids.map((id) => {
-            const idea = d.ideas.find((i) => i.id === id);
-            return idea && stored(d, idea, true, true);
-          });
-        }
         const byId = new Map(d.ideas.map((i) => [i.id, i]));
         return ids.map((id) => {
           const idea = byId.get(id);
@@ -1129,56 +1124,30 @@ function documentStore(
         setOwn(d.states, idea.id, state);
         return [{ ok: true, state: { ...state }, failures: failuresOf(d.reviews, idea.id), duplicate: false, review: { ...saved } }, true];
       }),
-    listReviews: () =>
-      read((d) => {
-        const list = ensureReviewsSorted(d.reviews) ? d.reviews : [...d.reviews].sort(compareReviews);
-        return list.map((r) => ({ ...r }));
-      }),
+    listReviews: () => read((d) => d.reviews.map((r) => ({ ...r }))),
     listReviewsSince: (sinceIso, untilIso) =>
       read((d) => {
         const sinceMs = Date.parse(sinceIso);
         const untilMs = untilIso !== undefined ? Date.parse(untilIso) : Infinity;
-        const matched: Review[] = [];
-        let sorted = true;
-        for (const r of d.reviews) {
-          const t = Date.parse(r.reviewedAt);
-          if (t < sinceMs || t > untilMs) continue;
-          if (matched.length > 0 && compareReviews(matched[matched.length - 1]!, r) > 0) sorted = false;
-          matched.push({ ...r });
-        }
-        return sorted ? matched : matched.sort(compareReviews);
+        return d.reviews
+          .filter((r) => {
+            const t = Date.parse(r.reviewedAt);
+            return !(t < sinceMs || t > untilMs);
+          })
+          .map((r) => ({ ...r }));
       }),
     listRecentReviews: (untilIso, limit) =>
       read((d) => {
-        if (limit <= 0 || d.reviews.length === 0) return [];
         const untilMs = Date.parse(untilIso);
-        const list = ensureReviewsSorted(d.reviews) ? d.reviews : [...d.reviews].sort(compareReviews);
         const out: Review[] = [];
-        for (let i = list.length - 1; i >= 0 && out.length < limit; i -= 1) {
-          const r = list[i]!;
+        for (let i = d.reviews.length - 1; i >= 0 && out.length < limit; i -= 1) {
+          const r = d.reviews[i]!;
           if (Date.parse(r.reviewedAt) <= untilMs) out.push({ ...r });
         }
         return out;
       }),
-    getLastReviewAt: (untilIso) =>
-      read((d) => {
-        const untilMs = Date.parse(untilIso);
-        let latest = -Infinity;
-        for (const r of d.reviews) {
-          const t = Date.parse(r.reviewedAt);
-          if (t <= untilMs && t > latest) latest = t;
-        }
-        return Number.isFinite(latest) ? new Date(latest) : null;
-      }),
-    listRecalledIdeaIds: (untilIso) =>
-      read((d) => {
-        const untilMs = Date.parse(untilIso);
-        const ids = new Set<string>();
-        for (const r of d.reviews) {
-          if (r.form === "recall" && r.grade !== "again" && Date.parse(r.reviewedAt) <= untilMs) ids.add(r.ideaId);
-        }
-        return ids;
-      }),
+    getLastReviewAt: (untilIso) => read((d) => lastReviewedAt(d.reviews, new Date(untilIso)) ?? null),
+    listRecalledIdeaIds: (untilIso) => read((d) => recalledIdeaIds(d.reviews, new Date(untilIso))),
     countIdeaFailures: (ids) =>
       read((d) => {
         const out = new Map<string, number>();
@@ -1193,16 +1162,8 @@ function documentStore(
       }),
     listReviewsForIdeas: (ids) =>
       read((d) => {
-        if (ids.length === 0) return [];
         const wanted = new Set(ids);
-        const matched: Review[] = [];
-        let sorted = true;
-        for (const r of d.reviews) {
-          if (!wanted.has(r.ideaId)) continue;
-          if (matched.length > 0 && compareReviews(matched[matched.length - 1]!, r) > 0) sorted = false;
-          matched.push({ ...r });
-        }
-        return sorted ? matched : matched.sort(compareReviews);
+        return d.reviews.filter((r) => wanted.has(r.ideaId)).map((r) => ({ ...r }));
       }),
     getSettings: () => read((d) => ({ ...defaultSettings(), ...d.settings })),
     updateSettings: (patch, options) =>
@@ -1255,7 +1216,7 @@ function documentStore(
         }
         return latest ? structuredClone(latest) : undefined;
       }),
-    vocabulary: documentVocabulary<StoreData>(read, runWrite),
+    vocabulary: documentVocabulary(read, runWrite),
   };
 }
 
@@ -1329,7 +1290,7 @@ function isAbandoned({ meta }: LockFile): boolean {
 /**
  * Enlaza un candidato ya escrito al destino de bloqueo de forma atómica.
  * Convierte errores de sistemas de archivos sin enlaces duros (exFAT, FAT) en
- * un mensaje claro en español.
+ * un mensaje claro.
  */
 export async function linkLockFile(
   candPath: string,
@@ -1474,10 +1435,7 @@ export function jsonFileStore(path: string, opts: JsonFileStoreOptions = {}): St
             return forWrite ? structuredClone(cached.data) : cached.data;
           }
         } catch (err) {
-          if ((err as NodeJS.ErrnoException).code === "ENOENT") {
-            cached = undefined;
-            return empty();
-          }
+          if ((err as NodeJS.ErrnoException).code === "ENOENT") return empty();
           throw err;
         }
       }
@@ -1487,10 +1445,7 @@ export function jsonFileStore(path: string, opts: JsonFileStoreOptions = {}): St
       try {
         fh = await open(path, "r");
       } catch (err) {
-        if ((err as NodeJS.ErrnoException).code === "ENOENT") {
-          cached = undefined;
-          return empty();
-        }
+        if ((err as NodeJS.ErrnoException).code === "ENOENT") return empty();
         throw err;
       }
       try {
@@ -1501,7 +1456,6 @@ export function jsonFileStore(path: string, opts: JsonFileStoreOptions = {}): St
         await fh.close();
       }
       if (!raw.trim()) {
-        cached = undefined;
         throw new Error(
           `The data file ${path} is empty and cannot be read. Restore a copy, or move it away to start over.`,
         );
@@ -1510,13 +1464,11 @@ export function jsonFileStore(path: string, opts: JsonFileStoreOptions = {}): St
       try {
         parsed = JSON.parse(raw);
       } catch {
-        cached = undefined;
         throw new Error(
           `The data file ${path} is truncated or is not valid JSON. Restore a copy, or move it away to start over.`,
         );
       }
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-        cached = undefined;
         throw new Error(
           `The data file ${path} does not have a valid format. Restore a copy, or move it away to start over.`,
         );
@@ -1524,7 +1476,6 @@ export function jsonFileStore(path: string, opts: JsonFileStoreOptions = {}): St
       const saved = parsed as Partial<StoreData> & { version?: number };
       // Los archivos de otra versión (los primeros no llevaban número) no se convierten solos.
       if (saved.version !== STORE_VERSION) {
-        cached = undefined;
         throw new Error(
           `${path} is from another version of Mnemia (${saved.version ?? 1}; this one uses ${STORE_VERSION}). Move it away to start over.`,
         );
@@ -1545,7 +1496,6 @@ export function jsonFileStore(path: string, opts: JsonFileStoreOptions = {}): St
       return forWrite ? structuredClone(data) : data;
     },
     async (data, owned) => {
-      cached = undefined;
       const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`;
       try {
         const fh = await open(tmp, "wx");

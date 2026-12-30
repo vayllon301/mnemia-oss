@@ -1,9 +1,10 @@
 import type { FailureReason, Form, Grade, Notebook, Review } from "@mnemia/format";
 import { createScheduler } from "@mnemia/scheduler";
 import { DISABLED_GUIDE, EVIDENCE_GUIDE, guides, MEMORY_GOALS, type MemoryGoal } from "./pedagogy.js";
-import { runSteps, type RunSteps } from "./steps.js";
-import { listOutlines, type Store, type StoredIdea } from "./store.js";
+import type { RunSteps } from "./steps.js";
+import { listOutlines, reviewsFor, type Store, type StoredIdea } from "./store.js";
 import { matchedTermsOf, matchIdeas } from "./teaching.js";
+import { clip } from "./text.js";
 
 /**
  * Memoria pedagógica para adaptar una explicación (objetivos `prerequisites`, `gaps`, `confusions` y `explain`
@@ -57,7 +58,6 @@ const SIGNAL_EVIDENCE: Record<Signal, Evidence> = {
 };
 
 interface Aggregate {
-  reviews: number;
   successes: number;
   lastSuccess?: { at: string; ms: number; form: Form; grade: Grade };
   misses: number;
@@ -66,7 +66,7 @@ interface Aggregate {
   lastConfused?: { at: string; ms: number };
 }
 
-export interface MemoryArgs {
+interface MemoryArgs {
   topic?: string | undefined;
   terms?: string[] | undefined;
   notebookId?: string | undefined;
@@ -75,9 +75,8 @@ export interface MemoryArgs {
   offset: number;
 }
 
-export type MemoryResult = { ok: true; value: Record<string, unknown> } | { ok: false; error: string };
+type MemoryResult = { ok: true; value: Record<string, unknown> } | { ok: false; error: string };
 
-const clip = (s: string) => Array.from(s.slice(0, 600)).slice(0, 300).join("");
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
 function aggregate(reviews: Review[], now: Date): Map<string, Aggregate> {
@@ -89,10 +88,9 @@ function aggregate(reviews: Review[], now: Date): Map<string, Aggregate> {
     if (!Number.isFinite(ms) || ms > nowMs) continue;
     let agg = out.get(r.ideaId);
     if (!agg) {
-      agg = { reviews: 0, successes: 0, misses: 0, reasons: new Map() };
+      agg = { successes: 0, misses: 0, reasons: new Map() };
       out.set(r.ideaId, agg);
     }
-    agg.reviews += 1;
     if (r.grade !== "again") {
       agg.successes += 1;
       if (!agg.lastSuccess || ms >= agg.lastSuccess.ms) agg.lastSuccess = { at: r.reviewedAt, ms, form: r.form, grade: r.grade };
@@ -109,13 +107,6 @@ function aggregate(reviews: Review[], now: Date): Map<string, Aggregate> {
     }
   }
   return out;
-}
-
-async function reviewsFor(store: Store, ids: string[]): Promise<Review[]> {
-  if (ids.length === 0) return [];
-  if (store.listReviewsForIdeas) return store.listReviewsForIdeas(ids);
-  const wanted = new Set(ids);
-  return (await store.listReviews()).filter((r) => wanted.has(r.ideaId));
 }
 
 interface Assessed {
@@ -146,7 +137,7 @@ function assess(item: StoredIdea, agg: Aggregate | undefined, now: Date): Assess
   for (const reason of ["did_not_understand", "could_not_apply", "confused"] as const) {
     if (agg?.reasons.has(reason)) signals.push(reason);
   }
-  if (!agg || agg.reviews === 0) signals.push("not_yet_reviewed");
+  if (!agg) signals.push("not_yet_reviewed");
   if (phase === "learning" || phase === "relearning") signals.push("still_learning");
   if (low) signals.push("low_retrievability");
   return { item, agg, status, signals, retrievability };
@@ -157,11 +148,6 @@ function present(a: Assessed, titles: Map<string, string>, extra: Record<string,
   const { idea, state } = a.item;
   const notebookTitle = titles.get(idea.notebookId);
   const agg = a.agg;
-  let reasons: Partial<Record<FailureReason, number>> | undefined;
-  if (agg && agg.reasons.size > 0) {
-    reasons = {};
-    for (const [k, v] of agg.reasons) reasons[k] = v;
-  }
   return {
     id: idea.id,
     notebookId: idea.notebookId,
@@ -177,7 +163,7 @@ function present(a: Assessed, titles: Map<string, string>, extra: Record<string,
         : {}),
       ...(agg && agg.misses > 0 ? { misses30d: agg.misses } : {}),
       ...(agg?.lastMiss ? { lastMiss: { at: agg.lastMiss.at, form: agg.lastMiss.form } } : {}),
-      ...(reasons ? { reasons30d: reasons } : {}),
+      ...(agg && agg.reasons.size > 0 ? { reasons30d: Object.fromEntries(agg.reasons) } : {}),
     },
     estimated: {
       phase: state.phase,
@@ -211,7 +197,7 @@ export async function learningMemory(
   now: Date,
   goal: MemoryGoal,
   args: MemoryArgs,
-  run: RunSteps = async (steps) => runSteps(steps),
+  run: RunSteps,
 ): Promise<MemoryResult> {
   const topic = args.topic?.trim() || undefined;
   const terms = args.terms ?? [];
@@ -326,9 +312,7 @@ export async function learningMemory(
           const a = assess(item, aggs.get(item.idea.id), now);
           const needs = requiredBy.get(item.idea.id);
           const unmastered = needs !== undefined && a.status !== "settled";
-          const gap =
-            unmastered ||
-            a.signals.some((s) => s === "recent_miss" || s === "low_retrievability" || s === "did_not_understand" || s === "could_not_apply");
+          const gap = unmastered || a.signals.includes("recent_miss") || a.signals.includes("low_retrievability");
           return { a, index, gap, score: gapScore(a, unmastered), needs, unmastered };
         })
         .filter((x) => x.gap)

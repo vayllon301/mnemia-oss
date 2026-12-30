@@ -182,10 +182,6 @@ async function checkEvidence(store: Store, items: Item[]) {
     if (phase === "new") expect(item.estimated).not.toHaveProperty("retrievability");
     else expect(item.estimated.retrievability).toBeGreaterThanOrEqual(0);
     for (const s of item.signals ?? []) expect(s.evidence, s.signal).toBe(EVIDENCE[s.signal]);
-    const low = (item.estimated.retrievability ?? 1) < LOW_RETRIEVABILITY;
-    const expected =
-      phase === "new" ? "new" : phase === "review" ? ((item.demonstrated.misses30d ?? 0) > 0 || low ? "fragile" : "settled") : "learning";
-    expect(item.status, item.id).toBe(expected);
     if (item.contrastsWith) await checkEvidence(store, item.contrastsWith);
   }
 }

@@ -107,3 +107,6 @@ export function hasMoreWordsThan(text: string, max: number): boolean {
   for (let words = 0; words <= max; words += 1) if (!FIRST_WORDS.test(text)) return false;
   return true;
 }
+
+/** El texto guardado que lee la IA, como mucho 300 caracteres sin partir ninguno. */
+export const clip = (s: string): string => Array.from(s.slice(0, 600)).slice(0, 300).join("");
