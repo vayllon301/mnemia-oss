@@ -54,6 +54,18 @@ async function seeded() {
   return { ...ctx, notebook, ids: ids as string[] };
 }
 
+/** Repite una prueba con el almacén en memoria y con el de archivo. */
+async function onBothStores(run: (store: Store) => Promise<void>) {
+  const dir = mkdtempSync(join(tmpdir(), "mnemia-both-"));
+  try {
+    for (const store of [memoryStore(undefined, { now: () => clock }), jsonFileStore(join(dir, "store.json"), { now: () => clock })]) {
+      await run(store);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 describe("servidor MCP", () => {
   it("conecta temas dentro y fuera de un cuaderno sin calificar ni exponer tarjetas", async () => {
     const { client, tool, notebook, ids, store } = await seeded();
@@ -1095,256 +1107,246 @@ describe("servidor MCP", () => {
     expect((await tool("get_review_session", { pace: "deep", limit: 80 })).data.items).toHaveLength(80);
   });
 
-  it("paridad entre memoryStore y jsonFileStore: ids únicos, id borrado no reutilizable, tarjetas retiradas, archivado, borrado y orden de repasos", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "mnemia-parity-"));
-    try {
-      const stores: [string, Store][] = [
-        ["memory", memoryStore(undefined, { now: () => clock })],
-        ["file", jsonFileStore(join(dir, "store.json"), { now: () => clock })],
-      ];
-      for (const [, store] of stores) {
-        clock = new Date("2026-12-07T09:00:00.000Z");
-        await store.updateSettings({ timeZone: "Europe/Madrid" }, { at: clock });
-        await store.createNotebook({ id: "n1", title: "N1", language: "es", createdAt: clock.toISOString() });
-        // Id de cuaderno único.
-        await expect(
-          store.createNotebook({ id: "n1", title: "Dup", language: "es", createdAt: clock.toISOString() }),
-        ).rejects.toThrow();
+  it("paridad entre memoryStore y jsonFileStore: ids únicos, id borrado no reutilizable, tarjetas retiradas, archivado, borrado y orden de repasos", () =>
+    onBothStores(async (store) => {
+      clock = new Date("2026-12-07T09:00:00.000Z");
+      await store.updateSettings({ timeZone: "Europe/Madrid" }, { at: clock });
+      await store.createNotebook({ id: "n1", title: "N1", language: "es", createdAt: clock.toISOString() });
+      // Id de cuaderno único.
+      await expect(
+        store.createNotebook({ id: "n1", title: "Dup", language: "es", createdAt: clock.toISOString() }),
+      ).rejects.toThrow();
 
-        const mkIdea = (id: string, cards = [{ id: `${id}-c1`, form: "recall" as const, prompt: "¿?", media: [] }]) => ({
-          id,
-          notebookId: "n1",
-          title: id,
-          rubric: ["r"],
-          topics: [],
-          links: [],
-          cards,
-          createdAt: clock.toISOString(),
-        });
-        await store.addIdeas([{ idea: mkIdea("i1"), state: newSchedulingState(clock), status: "active" }]);
-        // Id de idea único.
-        await expect(
-          store.addIdeas([{ idea: mkIdea("i1"), state: newSchedulingState(clock), status: "active" }]),
-        ).rejects.toThrow();
+      const mkIdea = (id: string, cards = [{ id: `${id}-c1`, form: "recall" as const, prompt: "¿?", media: [] }]) => ({
+        id,
+        notebookId: "n1",
+        title: id,
+        rubric: ["r"],
+        topics: [],
+        links: [],
+        cards,
+        createdAt: clock.toISOString(),
+      });
+      await store.addIdeas([{ idea: mkIdea("i1"), state: newSchedulingState(clock), status: "active" }]);
+      // Id de idea único.
+      await expect(
+        store.addIdeas([{ idea: mkIdea("i1"), state: newSchedulingState(clock), status: "active" }]),
+      ).rejects.toThrow();
 
-        // La forma de una tarjeta nunca cambia; sustituirla retira la anterior con su forma.
-        await expect(
-          store.updateIdeas(["i1"], (found) => {
-            const idea = found.get("i1")!;
-            idea.cards = [{ id: "i1-c1", form: "explain", prompt: "¿?", media: [] }];
-            return { save: new Map([["i1", idea]]), result: undefined };
-          }),
-        ).rejects.toThrow(/the form of card .* cannot change/i);
-        await store.updateIdeas(["i1"], (found) => {
+      // La forma de una tarjeta nunca cambia; sustituirla retira la anterior con su forma.
+      await expect(
+        store.updateIdeas(["i1"], (found) => {
           const idea = found.get("i1")!;
-          idea.cards = [{ id: "i1-c2", form: "explain", prompt: "¿Por qué?", media: [] }];
+          idea.cards = [{ id: "i1-c1", form: "explain", prompt: "¿?", media: [] }];
           return { save: new Map([["i1", idea]]), result: undefined };
-        });
-        // Repaso con la tarjeta retirada conserva su forma original (recall), aunque indique otra.
-        const retiredRes = await store.review({
-          id: "r-late",
-          ideaId: "i1",
-          cardId: "i1-c1",
-          form: "tell",
-          grade: "easy",
-          reviewedAt: "2026-12-10T10:00:00.000Z",
-        });
-        expect(retiredRes).toMatchObject({ ok: true, duplicate: false, review: { id: "r-late", form: "recall" } });
-        // Repetir con mismo reviewId y mismos datos es idempotente; cambiar calificación, tarjeta o idea devuelve duplicate_conflict.
-        const dupRes = await store.review({
+        }),
+      ).rejects.toThrow(/the form of card .* cannot change/i);
+      await store.updateIdeas(["i1"], (found) => {
+        const idea = found.get("i1")!;
+        idea.cards = [{ id: "i1-c2", form: "explain", prompt: "¿Por qué?", media: [] }];
+        return { save: new Map([["i1", idea]]), result: undefined };
+      });
+      // Repaso con la tarjeta retirada conserva su forma original (recall), aunque indique otra.
+      const retiredRes = await store.review({
+        id: "r-late",
+        ideaId: "i1",
+        cardId: "i1-c1",
+        form: "tell",
+        grade: "easy",
+        reviewedAt: "2026-12-10T10:00:00.000Z",
+      });
+      expect(retiredRes).toMatchObject({ ok: true, duplicate: false, review: { id: "r-late", form: "recall" } });
+      // Repetir con mismo reviewId y mismos datos es idempotente; cambiar calificación, tarjeta o idea devuelve duplicate_conflict.
+      const dupRes = await store.review({
+        id: "r-late",
+        ideaId: "i1",
+        cardId: "i1-c1",
+        form: "recall",
+        grade: "easy",
+        reviewedAt: "2026-12-23T10:00:00.000Z",
+      });
+      expect(dupRes).toMatchObject({ ok: true, duplicate: true, review: { id: "r-late", reviewedAt: "2026-12-10T10:00:00.000Z" } });
+      expect(
+        await store.review({
           id: "r-late",
           ideaId: "i1",
           cardId: "i1-c1",
           form: "recall",
-          grade: "easy",
+          grade: "again",
           reviewedAt: "2026-12-23T10:00:00.000Z",
-        });
-        expect(dupRes).toMatchObject({ ok: true, duplicate: true, review: { id: "r-late", reviewedAt: "2026-12-10T10:00:00.000Z" } });
-        expect(
-          await store.review({
-            id: "r-late",
-            ideaId: "i1",
-            cardId: "i1-c1",
-            form: "recall",
-            grade: "again",
-            reviewedAt: "2026-12-23T10:00:00.000Z",
-          }),
-        ).toMatchObject({ ok: false, reason: "duplicate_conflict", existingIdeaId: "i1", existingReviewedAt: "2026-12-10T10:00:00.000Z" });
-        expect(
-          await store.review({
-            id: "r-late",
-            ideaId: "i1",
-            cardId: "i1-c2",
-            form: "explain",
-            grade: "easy",
-            reviewedAt: "2026-12-23T10:00:00.000Z",
-          }),
-        ).toMatchObject({ ok: false, reason: "duplicate_conflict" });
-
-        // listIdeas no devuelve retiredCards; getIdea sí, con fecha de retirada.
-        expect((await store.listIdeas()).every((item) => item.retiredCards === undefined)).toBe(true);
-        expect((await store.getIdea("i1"))?.retiredCards?.["i1-c1"]).toEqual({
-          form: "recall",
-          retiredAt: "2026-12-07T09:00:00.000Z",
-        });
-
-        // Archivar a las 12:00 acepta un repaso anterior (11:00).
-        await store.setIdeaStatus(["i1"], "archived", { at: "2026-12-12T12:00:00.000Z" });
-        const beforeArch = await store.review({
-          id: "r-before-arch",
+        }),
+      ).toMatchObject({ ok: false, reason: "duplicate_conflict", existingIdeaId: "i1", existingReviewedAt: "2026-12-10T10:00:00.000Z" });
+      expect(
+        await store.review({
+          id: "r-late",
           ideaId: "i1",
           cardId: "i1-c2",
           form: "explain",
-          grade: "good",
-          reviewedAt: "2026-12-12T11:00:00.000Z",
-        });
-        expect(beforeArch).toMatchObject({ ok: true, duplicate: false });
+          grade: "easy",
+          reviewedAt: "2026-12-23T10:00:00.000Z",
+        }),
+      ).toMatchObject({ ok: false, reason: "duplicate_conflict" });
 
-        // listReviews siempre ordena por (reviewedAt, id).
-        await store.addIdeas([{ idea: mkIdea("i2"), state: newSchedulingState(clock), status: "active" }]);
+      // listIdeas no devuelve retiredCards; getIdea sí, con fecha de retirada.
+      expect((await store.listIdeas()).every((item) => item.retiredCards === undefined)).toBe(true);
+      expect((await store.getIdea("i1"))?.retiredCards?.["i1-c1"]).toEqual({
+        form: "recall",
+        retiredAt: "2026-12-07T09:00:00.000Z",
+      });
+
+      // Archivar a las 12:00 acepta un repaso anterior (11:00).
+      await store.setIdeaStatus(["i1"], "archived", { at: "2026-12-12T12:00:00.000Z" });
+      const beforeArch = await store.review({
+        id: "r-before-arch",
+        ideaId: "i1",
+        cardId: "i1-c2",
+        form: "explain",
+        grade: "good",
+        reviewedAt: "2026-12-12T11:00:00.000Z",
+      });
+      expect(beforeArch).toMatchObject({ ok: true, duplicate: false });
+
+      // listReviews siempre ordena por (reviewedAt, id).
+      await store.addIdeas([{ idea: mkIdea("i2"), state: newSchedulingState(clock), status: "active" }]);
+      await store.review({
+        id: "r-early",
+        ideaId: "i2",
+        cardId: "i2-c1",
+        form: "recall",
+        grade: "good",
+        reviewedAt: "2026-12-08T10:00:00.000Z",
+      });
+      expect((await store.listReviews()).map((r) => r.id)).toEqual(["r-early", "r-late", "r-before-arch"]);
+
+      // Borrar i1 con fecha explícita conserva sus repasos, bloquea reutilizar el id
+      // y rechaza cualquier repaso nuevo, sea cual sea su fecha.
+      expect(await store.deleteIdea("i1", { at: "2026-12-12T18:00:00.000Z" })).toBe(true);
+      expect((await store.listReviews()).map((r) => r.id)).toEqual(["r-early", "r-late", "r-before-arch"]);
+      for (const [id, reviewedAt] of [
+        ["r-before-del", "2026-12-12T11:30:00.000Z"],
+        ["r-archived-before-del", "2026-12-12T17:00:00.000Z"],
+        ["r-after-del", "2026-12-12T18:00:00.000Z"],
+      ] as const) {
+        expect(await store.review({ id, ideaId: "i1", cardId: "i1-c2", grade: "good", reviewedAt })).toEqual({
+          ok: false,
+          reason: "not_found",
+        });
+      }
+      await expect(
+        store.addIdeas([{ idea: mkIdea("i1"), state: newSchedulingState(clock), status: "active" }]),
+      ).rejects.toThrow(/deleted idea/i);
+
+      // En get_stats: los repasos guardados de i1 cuentan para reviews/racha, no para retención.
+      const { tool } = await connect(store);
+      clock = new Date("2026-12-13T10:00:00.000Z");
+      const stats = (await tool("get_stats")).data;
+      expect(stats.reviews).toBe(3);
+      expect(stats.retention).toBeNull();
+
+      // Idea aplazada (conversación): cambiar la zona hacia el oeste (Madrid → Los Ángeles) NO retrasa firstReviewFrom ni state.due.
+      const [deferred] = await store.addIdeas([
+        { idea: { ...mkIdea("i3"), createdAt: "2026-12-13T10:00:00.000Z" }, status: "active", deferFirstReview: true },
+      ]);
+      expect(deferred?.firstReviewFrom).toBe("2026-12-13T23:00:00.000Z");
+      await store.updateSettings({ timeZone: "America/Los_Angeles" }, { at: new Date("2026-12-13T12:00:00.000Z") });
+      const afterWest = await store.getIdea("i3");
+      expect(afterWest?.firstReviewFrom).toBe("2026-12-13T23:00:00.000Z");
+      expect(afterWest?.state.due).toBe("2026-12-13T23:00:00.000Z");
+      // Repaso sin conexión a las 00:30Z se acepta (no recibe too_early).
+      expect(
         await store.review({
-          id: "r-early",
-          ideaId: "i2",
-          cardId: "i2-c1",
+          id: "r-def-ok",
+          ideaId: "i3",
+          cardId: "i3-c1",
           form: "recall",
           grade: "good",
-          reviewedAt: "2026-12-08T10:00:00.000Z",
-        });
-        expect((await store.listReviews()).map((r) => r.id)).toEqual(["r-early", "r-late", "r-before-arch"]);
+          reviewedAt: "2026-12-14T00:30:00.000Z",
+        }),
+      ).toMatchObject({ ok: true, duplicate: false });
+      // Un repaso tardío anterior a firstReviewFrom sigue rechazándose con too_early.
+      expect(
+        await store.review({
+          id: "r-def-early-late",
+          ideaId: "i3",
+          cardId: "i3-c1",
+          form: "recall",
+          grade: "again",
+          reviewedAt: "2026-12-13T22:00:00.000Z",
+        }),
+      ).toMatchObject({ ok: false, reason: "too_early", firstReviewFrom: "2026-12-13T23:00:00.000Z" });
 
-        // Borrar i1 con fecha explícita conserva sus repasos, bloquea reutilizar el id
-        // y rechaza cualquier repaso nuevo, sea cual sea su fecha.
-        expect(await store.deleteIdea("i1", { at: "2026-12-12T18:00:00.000Z" })).toBe(true);
-        expect((await store.listReviews()).map((r) => r.id)).toEqual(["r-early", "r-late", "r-before-arch"]);
-        for (const [id, reviewedAt] of [
-          ["r-before-del", "2026-12-12T11:30:00.000Z"],
-          ["r-archived-before-del", "2026-12-12T17:00:00.000Z"],
-          ["r-after-del", "2026-12-12T18:00:00.000Z"],
-        ] as const) {
-          expect(await store.review({ id, ideaId: "i1", cardId: "i1-c2", grade: "good", reviewedAt })).toEqual({
-            ok: false,
-            reason: "not_found",
-          });
-        }
-        await expect(
-          store.addIdeas([{ idea: mkIdea("i1"), state: newSchedulingState(clock), status: "active" }]),
-        ).rejects.toThrow(/deleted idea/i);
+      // Tarjetas retiradas: se purgan al volver a escribir la idea pasados más de 90 días.
+      clock = new Date("2026-12-14T10:00:00.000Z");
+      await store.updateIdeas(["i2"], (found) => {
+        const idea = found.get("i2")!;
+        idea.cards = [{ id: "i2-c2", form: "explain", prompt: "¿Dos?", media: [] }];
+        return { save: new Map([["i2", idea]]), result: undefined };
+      });
+      // A los 90 días exactos todavía se conserva.
+      clock = new Date("2027-03-14T10:00:00.000Z");
+      await store.updateIdeas(["i2"], (found) => {
+        const idea = found.get("i2")!;
+        idea.title = "Editada al día 90";
+        return { save: new Map([["i2", idea]]), result: undefined };
+      });
+      expect((await store.getIdea("i2"))?.retiredCards?.["i2-c1"]).toBeDefined();
+      // Pasados más de 90 días (90 días + 1 segundo) al escribir la idea se purga y el repaso con ella falla.
+      clock = new Date("2027-03-14T10:00:01.000Z");
+      await store.updateIdeas(["i2"], (found) => {
+        const idea = found.get("i2")!;
+        idea.title = "Editada tras 90 días";
+        return { save: new Map([["i2", idea]]), result: undefined };
+      });
+      expect((await store.getIdea("i2"))?.retiredCards).toBeUndefined();
+      expect(
+        await store.review({
+          id: "r-purged",
+          ideaId: "i2",
+          cardId: "i2-c1",
+          grade: "good",
+          reviewedAt: "2027-03-14T10:00:01.000Z",
+        }),
+      ).toMatchObject({ ok: false, reason: "card_mismatch" });
 
-        // En get_stats: los repasos guardados de i1 cuentan para reviews/racha, no para retención.
-        const { tool } = await connect(store);
-        clock = new Date("2026-12-13T10:00:00.000Z");
-        const stats = (await tool("get_stats")).data;
-        expect(stats.reviews).toBe(3);
-        expect(stats.retention).toBeNull();
+      // Memoria y archivo rechazan ideas para un cuaderno inexistente o borrado en la misma inserción.
+      await store.createNotebook({ id: "nb-temp", title: "Temp", language: "es", createdAt: clock.toISOString() });
+      expect(await store.deleteNotebook("nb-temp", { at: clock.toISOString() })).toBe(true);
+      await expect(
+        store.addIdeas([
+          { idea: mkIdea("i-ok-batch"), state: newSchedulingState(clock), status: "active" },
+          {
+            idea: { ...mkIdea("i-bad-nb"), notebookId: "nb-temp" },
+            state: newSchedulingState(clock),
+            status: "active",
+          },
+        ]),
+      ).rejects.toThrow(/Notebook nb-temp does not exist/);
+      // Al fallar el lote no queda insertada la primera idea.
+      expect(await store.getIdea("i-ok-batch")).toBeUndefined();
 
-        // Idea aplazada (conversación): cambiar la zona hacia el oeste (Madrid → Los Ángeles) NO retrasa firstReviewFrom ni state.due.
-        const [deferred] = await store.addIdeas([
-          { idea: { ...mkIdea("i3"), createdAt: "2026-12-13T10:00:00.000Z" }, status: "active", deferFirstReview: true },
-        ]);
-        expect(deferred?.firstReviewFrom).toBe("2026-12-13T23:00:00.000Z");
-        await store.updateSettings({ timeZone: "America/Los_Angeles" }, { at: new Date("2026-12-13T12:00:00.000Z") });
-        const afterWest = await store.getIdea("i3");
-        expect(afterWest?.firstReviewFrom).toBe("2026-12-13T23:00:00.000Z");
-        expect(afterWest?.state.due).toBe("2026-12-13T23:00:00.000Z");
-        // Repaso sin conexión a las 00:30Z se acepta (no recibe too_early).
-        expect(
-          await store.review({
-            id: "r-def-ok",
-            ideaId: "i3",
-            cardId: "i3-c1",
-            form: "recall",
-            grade: "good",
-            reviewedAt: "2026-12-14T00:30:00.000Z",
-          }),
-        ).toMatchObject({ ok: true, duplicate: false });
-        // Un repaso tardío anterior a firstReviewFrom sigue rechazándose con too_early.
-        expect(
-          await store.review({
-            id: "r-def-early-late",
-            ideaId: "i3",
-            cardId: "i3-c1",
-            form: "recall",
-            grade: "again",
-            reviewedAt: "2026-12-13T22:00:00.000Z",
-          }),
-        ).toMatchObject({ ok: false, reason: "too_early", firstReviewFrom: "2026-12-13T23:00:00.000Z" });
-
-        // Tarjetas retiradas: se purgan al volver a escribir la idea pasados más de 90 días.
-        clock = new Date("2026-12-14T10:00:00.000Z");
-        await store.updateIdeas(["i2"], (found) => {
-          const idea = found.get("i2")!;
-          idea.cards = [{ id: "i2-c2", form: "explain", prompt: "¿Dos?", media: [] }];
-          return { save: new Map([["i2", idea]]), result: undefined };
-        });
-        // A los 90 días exactos todavía se conserva.
-        clock = new Date("2027-03-14T10:00:00.000Z");
-        await store.updateIdeas(["i2"], (found) => {
-          const idea = found.get("i2")!;
-          idea.title = "Editada al día 90";
-          return { save: new Map([["i2", idea]]), result: undefined };
-        });
-        expect((await store.getIdea("i2"))?.retiredCards?.["i2-c1"]).toBeDefined();
-        // Pasados más de 90 días (90 días + 1 segundo) al escribir la idea se purga y el repaso con ella falla.
-        clock = new Date("2027-03-14T10:00:01.000Z");
-        await store.updateIdeas(["i2"], (found) => {
-          const idea = found.get("i2")!;
-          idea.title = "Editada tras 90 días";
-          return { save: new Map([["i2", idea]]), result: undefined };
-        });
-        expect((await store.getIdea("i2"))?.retiredCards).toBeUndefined();
-        expect(
-          await store.review({
-            id: "r-purged",
-            ideaId: "i2",
-            cardId: "i2-c1",
-            grade: "good",
-            reviewedAt: "2027-03-14T10:00:01.000Z",
-          }),
-        ).toMatchObject({ ok: false, reason: "card_mismatch" });
-
-        // Memoria y archivo rechazan ideas para un cuaderno inexistente o borrado en la misma inserción.
-        await store.createNotebook({ id: "nb-temp", title: "Temp", language: "es", createdAt: clock.toISOString() });
-        expect(await store.deleteNotebook("nb-temp", { at: clock.toISOString() })).toBe(true);
-        await expect(
-          store.addIdeas([
-            { idea: mkIdea("i-ok-batch"), state: newSchedulingState(clock), status: "active" },
-            {
-              idea: { ...mkIdea("i-bad-nb"), notebookId: "nb-temp" },
-              state: newSchedulingState(clock),
-              status: "active",
-            },
-          ]),
-        ).rejects.toThrow(/Notebook nb-temp does not exist/);
-        // Al fallar el lote no queda insertada la primera idea.
-        expect(await store.getIdea("i-ok-batch")).toBeUndefined();
-
-        // listReviews desempata por punto de código Unicode (`Ｚ` antes que `💡`), igual que SQLite.
-        const tieTs = "2027-04-01T10:00:00.000Z";
-        expect(
-          await store.review({
-            id: "💡",
-            ideaId: "i2",
-            cardId: "i2-c2",
-            grade: "good",
-            reviewedAt: tieTs,
-          }),
-        ).toMatchObject({ ok: true });
-        expect(
-          await store.review({
-            id: "Ｚ",
-            ideaId: "i2",
-            cardId: "i2-c2",
-            grade: "good",
-            reviewedAt: tieTs,
-          }),
-        ).toMatchObject({ ok: true });
-        const tiedIds = (await store.listReviews()).filter((r) => r.reviewedAt === tieTs).map((r) => r.id);
-        expect(tiedIds).toEqual(["Ｚ", "💡"]);
-      }
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
+      // listReviews desempata por punto de código Unicode (`Ｚ` antes que `💡`), igual que SQLite.
+      const tieTs = "2027-04-01T10:00:00.000Z";
+      expect(
+        await store.review({
+          id: "💡",
+          ideaId: "i2",
+          cardId: "i2-c2",
+          grade: "good",
+          reviewedAt: tieTs,
+        }),
+      ).toMatchObject({ ok: true });
+      expect(
+        await store.review({
+          id: "Ｚ",
+          ideaId: "i2",
+          cardId: "i2-c2",
+          grade: "good",
+          reviewedAt: tieTs,
+        }),
+      ).toMatchObject({ ok: true });
+      const tiedIds = (await store.listReviews()).filter((r) => r.reviewedAt === tieTs).map((r) => r.id);
+      expect(tiedIds).toEqual(["Ｚ", "💡"]);
+    }));
 
   it("varias instancias en el mismo proceso sobre el mismo archivo JSON no pierden escrituras confirmadas y ven cambios ajenos", async () => {
     const dir = mkdtempSync(join(tmpdir(), "mnemia-lock-"));
@@ -1379,86 +1381,77 @@ describe("servidor MCP", () => {
     }
   });
 
-  it("un repaso se admite por la situación actual: archivada solo si se archivó desde activa y es anterior al archivado; restore_ideas devuelve cada idea a su origen", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "mnemia-status-"));
-    try {
-      for (const store of [
-        memoryStore(undefined, { now: () => clock }),
-        jsonFileStore(join(dir, "store.json"), { now: () => clock }),
-      ]) {
-        const { tool, client } = await connect(store);
-        clock = new Date("2026-12-07T10:00:00.000Z");
-        const nb = (await tool("create_notebook", { title: "Física", language: "es" })).data;
-        const { ids } = (
-          await tool("add_ideas", { notebookId: nb.id, provider: "claude", ideas: [mitocondria, cloroplasto] })
-        ).data;
-        const [ideaA, ideaB] = ids as [string, string];
-        const at = (id: string, ideaId: string, reviewedAt: string) =>
-          store.review({ id, ideaId, form: "recall", grade: "good", reviewedAt });
+  it("un repaso se admite por la situación actual: archivada solo si se archivó desde activa y es anterior al archivado; restore_ideas devuelve cada idea a su origen", () =>
+    onBothStores(async (store) => {
+      const { tool, client } = await connect(store);
+      clock = new Date("2026-12-07T10:00:00.000Z");
+      const nb = (await tool("create_notebook", { title: "Física", language: "es" })).data;
+      const { ids } = (
+        await tool("add_ideas", { notebookId: nb.id, provider: "claude", ideas: [mitocondria, cloroplasto] })
+      ).data;
+      const [ideaA, ideaB] = ids as [string, string];
+      const at = (id: string, ideaId: string, reviewedAt: string) =>
+        store.review({ id, ideaId, form: "recall", grade: "good", reviewedAt });
 
-        // Aceptamos A a las 10:30; B sigue en bandeja y no admite repasos.
-        clock = new Date("2026-12-07T10:30:00.000Z");
-        await tool("accept_ideas", { ideaIds: [ideaA] });
-        expect(await at("rev-b-bandeja", ideaB, "2026-12-09T10:00:00.000Z")).toEqual({ ok: false, reason: "not_active", status: "inbox" });
+      // Aceptamos A a las 10:30; B sigue en bandeja y no admite repasos.
+      clock = new Date("2026-12-07T10:30:00.000Z");
+      await tool("accept_ideas", { ideaIds: [ideaA] });
+      expect(await at("rev-b-bandeja", ideaB, "2026-12-09T10:00:00.000Z")).toEqual({ ok: false, reason: "not_active", status: "inbox" });
 
-        // El 9 dic a las 11:00 archivamos A (desde active) y B (desde inbox).
-        clock = new Date("2026-12-09T11:00:00.000Z");
-        await tool("archive_ideas", { ideaIds: [ideaA, ideaB] });
-        const listed = (await tool("list_ideas")).data as { id: string; status: string; archivedFrom?: string }[];
-        expect(listed.find((i) => i.id === ideaA)).toMatchObject({ status: "archived", archivedFrom: "active" });
-        expect(listed.find((i) => i.id === ideaB)).toMatchObject({ status: "archived", archivedFrom: "inbox" });
-        expect(await store.getIdea(ideaA)).toMatchObject({ archivedFrom: "active", archivedAt: "2026-12-09T11:00:00.000Z" });
+      // El 9 dic a las 11:00 archivamos A (desde active) y B (desde inbox).
+      clock = new Date("2026-12-09T11:00:00.000Z");
+      await tool("archive_ideas", { ideaIds: [ideaA, ideaB] });
+      const listed = (await tool("list_ideas")).data as { id: string; status: string; archivedFrom?: string }[];
+      expect(listed.find((i) => i.id === ideaA)).toMatchObject({ status: "archived", archivedFrom: "active" });
+      expect(listed.find((i) => i.id === ideaB)).toMatchObject({ status: "archived", archivedFrom: "inbox" });
+      expect(await store.getIdea(ideaA)).toMatchObject({ archivedFrom: "active", archivedAt: "2026-12-09T11:00:00.000Z" });
 
-        // Archivada desde activa: entra un repaso anterior al archivado, no uno en el mismo instante ni posterior.
-        expect(await at("rev-a-antes", ideaA, "2026-12-09T10:59:59.999Z")).toMatchObject({ ok: true, duplicate: false });
-        expect(await at("rev-a-justo", ideaA, "2026-12-09T11:00:00.000Z")).toEqual({ ok: false, reason: "not_active", status: "archived" });
-        expect(await at("rev-a-durante", ideaA, "2026-12-09T12:00:00.000Z")).toEqual({ ok: false, reason: "not_active", status: "archived" });
-        // Archivada desde la bandeja: nunca, aunque el repaso sea anterior al archivado.
-        expect(await at("rev-b-antes", ideaB, "2026-12-09T10:30:00.000Z")).toEqual({ ok: false, reason: "not_active", status: "archived" });
-        // Por MCP la fecha la pone el servidor: ahora la idea está archivada.
-        clock = new Date("2026-12-09T12:00:00.000Z");
-        expect(await tool("record_review", { ideaId: ideaA, form: "recall", grade: "good" })).toMatchObject({
-          isError: true,
-          data: `Idea ${ideaA} is archived: it has to be restored before it can be reviewed.`,
-        });
+      // Archivada desde activa: entra un repaso anterior al archivado, no uno en el mismo instante ni posterior.
+      expect(await at("rev-a-antes", ideaA, "2026-12-09T10:59:59.999Z")).toMatchObject({ ok: true, duplicate: false });
+      expect(await at("rev-a-justo", ideaA, "2026-12-09T11:00:00.000Z")).toEqual({ ok: false, reason: "not_active", status: "archived" });
+      expect(await at("rev-a-durante", ideaA, "2026-12-09T12:00:00.000Z")).toEqual({ ok: false, reason: "not_active", status: "archived" });
+      // Archivada desde la bandeja: nunca, aunque el repaso sea anterior al archivado.
+      expect(await at("rev-b-antes", ideaB, "2026-12-09T10:30:00.000Z")).toEqual({ ok: false, reason: "not_active", status: "archived" });
+      // Por MCP la fecha la pone el servidor: ahora la idea está archivada.
+      clock = new Date("2026-12-09T12:00:00.000Z");
+      expect(await tool("record_review", { ideaId: ideaA, form: "recall", grade: "good" })).toMatchObject({
+        isError: true,
+        data: `Idea ${ideaA} is archived: it has to be restored before it can be reviewed.`,
+      });
 
-        // A las 13:00 restauramos ambas: A vuelve a active, B vuelve a inbox (nunca se aceptó).
-        clock = new Date("2026-12-09T13:00:00.000Z");
-        const restored = (await tool("restore_ideas", { ideaIds: [ideaA, ideaB] })).data;
-        expect(restored).toEqual({
-          restored: [ideaA, ideaB],
-          status: { [ideaA]: "active", [ideaB]: "inbox" },
-        });
-        for (const id of [ideaA, ideaB]) {
-          const item = await store.getIdea(id);
-          expect(item).not.toHaveProperty("archivedFrom");
-          expect(item).not.toHaveProperty("archivedAt");
-        }
-        expect((await store.getIdea(ideaA))?.status).toBe("active");
-        expect((await store.getIdea(ideaB))?.status).toBe("inbox");
-        expect(await tool("record_review", { ideaId: ideaB, form: "recall", grade: "good" })).toMatchObject({
-          isError: true,
-          data: `Idea ${ideaB} is in the inbox: it has to be accepted before it can be reviewed.`,
-        });
-
-        // Aceptado a propósito: ya activa, entra un repaso fechado mientras estuvo archivada.
-        expect(await at("rev-a-tras-restaurar", ideaA, "2026-12-09T12:00:00.000Z")).toMatchObject({ ok: true, duplicate: false });
-        // Lo mismo con B al aceptarla: entra un repaso fechado mientras estaba en la bandeja.
-        clock = new Date("2026-12-09T14:00:00.000Z");
-        await tool("accept_ideas", { ideaIds: [ideaB] });
-        expect(await at("rev-b-tras-aceptar", ideaB, "2026-12-09T10:00:00.000Z")).toMatchObject({ ok: true, duplicate: false });
-
-        // Archivada de nuevo desde activa, B vuelve a active al recuperarla.
-        await store.setIdeaStatus([ideaB], "archived", { at: "2026-12-09T15:00:00.000Z" });
-        expect(await store.getIdea(ideaB)).toMatchObject({ archivedFrom: "active", archivedAt: "2026-12-09T15:00:00.000Z" });
-        expect(await store.restoreIdeas([ideaB, "no-existe", ideaA])).toEqual([{ id: ideaB, status: "active" }]);
-        expect((await store.listReviews()).map((r) => r.id)).toEqual(["rev-b-tras-aceptar", "rev-a-antes", "rev-a-tras-restaurar"]);
-        await client.close();
+      // A las 13:00 restauramos ambas: A vuelve a active, B vuelve a inbox (nunca se aceptó).
+      clock = new Date("2026-12-09T13:00:00.000Z");
+      const restored = (await tool("restore_ideas", { ideaIds: [ideaA, ideaB] })).data;
+      expect(restored).toEqual({
+        restored: [ideaA, ideaB],
+        status: { [ideaA]: "active", [ideaB]: "inbox" },
+      });
+      for (const id of [ideaA, ideaB]) {
+        const item = await store.getIdea(id);
+        expect(item).not.toHaveProperty("archivedFrom");
+        expect(item).not.toHaveProperty("archivedAt");
       }
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
+      expect((await store.getIdea(ideaA))?.status).toBe("active");
+      expect((await store.getIdea(ideaB))?.status).toBe("inbox");
+      expect(await tool("record_review", { ideaId: ideaB, form: "recall", grade: "good" })).toMatchObject({
+        isError: true,
+        data: `Idea ${ideaB} is in the inbox: it has to be accepted before it can be reviewed.`,
+      });
+
+      // Aceptado a propósito: ya activa, entra un repaso fechado mientras estuvo archivada.
+      expect(await at("rev-a-tras-restaurar", ideaA, "2026-12-09T12:00:00.000Z")).toMatchObject({ ok: true, duplicate: false });
+      // Lo mismo con B al aceptarla: entra un repaso fechado mientras estaba en la bandeja.
+      clock = new Date("2026-12-09T14:00:00.000Z");
+      await tool("accept_ideas", { ideaIds: [ideaB] });
+      expect(await at("rev-b-tras-aceptar", ideaB, "2026-12-09T10:00:00.000Z")).toMatchObject({ ok: true, duplicate: false });
+
+      // Archivada de nuevo desde activa, B vuelve a active al recuperarla.
+      await store.setIdeaStatus([ideaB], "archived", { at: "2026-12-09T15:00:00.000Z" });
+      expect(await store.getIdea(ideaB)).toMatchObject({ archivedFrom: "active", archivedAt: "2026-12-09T15:00:00.000Z" });
+      expect(await store.restoreIdeas([ideaB, "no-existe", ideaA])).toEqual([{ id: ideaB, status: "active" }]);
+      expect((await store.listReviews()).map((r) => r.id)).toEqual(["rev-b-tras-aceptar", "rev-a-antes", "rev-a-tras-restaurar"]);
+      await client.close();
+    }));
 
   it("reconcilia la cola de sesión en record_review si una idea se archiva o borra a mitad de sesión (también en cabeza)", async () => {
     const store = memoryStore(undefined, { now: () => clock });
@@ -1954,85 +1947,76 @@ describe("servidor MCP", () => {
     }
   });
 
-  it("updatedAt crece estrictamente en el mismo milisegundo y con reloj atrasado (también en propuestas de bandeja), y el feedback de un reintento cuenta los repasos que entraron después", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "mnemia-mono-"));
-    try {
-      for (const store of [
-        memoryStore(undefined, { now: () => clock }),
-        jsonFileStore(join(dir, "store.json"), { now: () => clock }),
-      ]) {
-        const { tool, client } = await connect(store);
-        clock = new Date("2026-12-07T10:00:00.000Z");
-        const nb = (await tool("create_notebook", { title: "Física", language: "es" })).data;
-        const { ids } = (
-          await tool("add_ideas", { notebookId: nb.id, provider: "claude", ideas: [mitocondria, cloroplasto] })
-        ).data;
-        const [a, b] = ids as [string, string];
+  it("updatedAt crece estrictamente en el mismo milisegundo y con reloj atrasado (también en propuestas de bandeja), y el feedback de un reintento cuenta los repasos que entraron después", () =>
+    onBothStores(async (store) => {
+      const { tool, client } = await connect(store);
+      clock = new Date("2026-12-07T10:00:00.000Z");
+      const nb = (await tool("create_notebook", { title: "Física", language: "es" })).data;
+      const { ids } = (
+        await tool("add_ideas", { notebookId: nb.id, provider: "claude", ideas: [mitocondria, cloroplasto] })
+      ).data;
+      const [a, b] = ids as [string, string];
 
-        // Propuestas en bandeja: add_cards, link_ideas y poda al borrar avanzan updatedAt estrictamente aunque el reloj no avance o retroceda.
-        expect((await store.getIdea(a))?.idea.updatedAt).toBeUndefined();
-        await tool("add_cards", { ideaId: a, cards: [{ form: "apply", prompt: "¿Aplicación 1?", answer: "R" }] });
-        const u1 = (await store.getIdea(a))!.idea.updatedAt!;
-        expect(new Date(u1).getTime()).toBeGreaterThan(new Date("2026-12-07T10:00:00.000Z").getTime());
+      // Propuestas en bandeja: add_cards, link_ideas y poda al borrar avanzan updatedAt estrictamente aunque el reloj no avance o retroceda.
+      expect((await store.getIdea(a))?.idea.updatedAt).toBeUndefined();
+      await tool("add_cards", { ideaId: a, cards: [{ form: "apply", prompt: "¿Aplicación 1?", answer: "R" }] });
+      const u1 = (await store.getIdea(a))!.idea.updatedAt!;
+      expect(new Date(u1).getTime()).toBeGreaterThan(new Date("2026-12-07T10:00:00.000Z").getTime());
 
-        // Mismo milisegundo: segundo add_cards sube +1 ms.
-        await tool("add_cards", { ideaId: a, cards: [{ form: "apply", prompt: "¿Aplicación 2?", answer: "R" }] });
-        const u2 = (await store.getIdea(a))!.idea.updatedAt!;
-        expect(new Date(u2).getTime()).toBeGreaterThan(new Date(u1).getTime());
+      // Mismo milisegundo: segundo add_cards sube +1 ms.
+      await tool("add_cards", { ideaId: a, cards: [{ form: "apply", prompt: "¿Aplicación 2?", answer: "R" }] });
+      const u2 = (await store.getIdea(a))!.idea.updatedAt!;
+      expect(new Date(u2).getTime()).toBeGreaterThan(new Date(u1).getTime());
 
-        // Reloj retrocede: link_ideas simétrico avanza updatedAt en ambas propuestas de bandeja.
-        clock = new Date("2026-12-07T09:00:00.000Z");
-        await tool("link_ideas", { links: [{ from: a, to: b, type: "contrast" }] });
-        const u3 = (await store.getIdea(a))!.idea.updatedAt!;
-        const ub1 = (await store.getIdea(b))!.idea.updatedAt!;
-        expect(new Date(u3).getTime()).toBeGreaterThan(new Date(u2).getTime());
-        expect(new Date(ub1).getTime()).toBeGreaterThan(new Date("2026-12-07T10:00:00.000Z").getTime());
+      // Reloj retrocede: link_ideas simétrico avanza updatedAt en ambas propuestas de bandeja.
+      clock = new Date("2026-12-07T09:00:00.000Z");
+      await tool("link_ideas", { links: [{ from: a, to: b, type: "contrast" }] });
+      const u3 = (await store.getIdea(a))!.idea.updatedAt!;
+      const ub1 = (await store.getIdea(b))!.idea.updatedAt!;
+      expect(new Date(u3).getTime()).toBeGreaterThan(new Date(u2).getTime());
+      expect(new Date(ub1).getTime()).toBeGreaterThan(new Date("2026-12-07T10:00:00.000Z").getTime());
 
-        // Borrar b poda el enlace en a y vuelve a subir updatedAt de a incluso con reloj atrasado.
-        await store.deleteIdea(b, { at: "2026-12-07T09:00:00.000Z" });
-        const u4 = (await store.getIdea(a))!.idea.updatedAt!;
-        expect(new Date(u4).getTime()).toBeGreaterThan(new Date(u3).getTime());
+      // Borrar b poda el enlace en a y vuelve a subir updatedAt de a incluso con reloj atrasado.
+      await store.deleteIdea(b, { at: "2026-12-07T09:00:00.000Z" });
+      const u4 = (await store.getIdea(a))!.idea.updatedAt!;
+      expect(new Date(u4).getTime()).toBeGreaterThan(new Date(u3).getTime());
 
-        // Aceptar, archivar, restaurar y repasar NO cambian updatedAt.
-        clock = new Date("2026-12-09T09:00:00.000Z");
-        await tool("accept_ideas", { ideaIds: [a] });
-        expect((await store.getIdea(a))!.idea.updatedAt).toBe(u4);
-        await tool("archive_ideas", { ideaIds: [a] });
-        expect((await store.getIdea(a))!.idea.updatedAt).toBe(u4);
-        await tool("restore_ideas", { ideaIds: [a] });
-        expect((await store.getIdea(a))!.idea.updatedAt).toBe(u4);
+      // Aceptar, archivar, restaurar y repasar NO cambian updatedAt.
+      clock = new Date("2026-12-09T09:00:00.000Z");
+      await tool("accept_ideas", { ideaIds: [a] });
+      expect((await store.getIdea(a))!.idea.updatedAt).toBe(u4);
+      await tool("archive_ideas", { ideaIds: [a] });
+      expect((await store.getIdea(a))!.idea.updatedAt).toBe(u4);
+      await tool("restore_ideas", { ideaIds: [a] });
+      expect((await store.getIdea(a))!.idea.updatedAt).toBe(u4);
 
-        // Primer repaso fallado a las 10:00 → failures = 1 (askWhy: false).
-        clock = new Date("2026-12-09T10:00:00.000Z");
-        const first = (await tool("record_review", { reviewId: "r-orig", ideaId: a, form: "recall", grade: "again" })).data;
-        expect(first.feedback.askWhy).toBe(false);
-        expect((await store.getIdea(a))!.idea.updatedAt).toBe(u4);
+      // Primer repaso fallado a las 10:00 → failures = 1 (askWhy: false).
+      clock = new Date("2026-12-09T10:00:00.000Z");
+      const first = (await tool("record_review", { reviewId: "r-orig", ideaId: a, form: "recall", grade: "again" })).data;
+      expect(first.feedback.askWhy).toBe(false);
+      expect((await store.getIdea(a))!.idea.updatedAt).toBe(u4);
 
-        // Llega tarde un repaso `again` fechado ANTES (09:30) que r-orig (10:00).
-        const lateEarlier = await store.review({
-          id: "r-earlier",
-          ideaId: a,
-          form: "recall",
-          grade: "again",
-          reviewedAt: "2026-12-09T09:30:00.000Z",
-        });
-        expect(lateEarlier.ok).toBe(true);
+      // Llega tarde un repaso `again` fechado ANTES (09:30) que r-orig (10:00).
+      const lateEarlier = await store.review({
+        id: "r-earlier",
+        ideaId: a,
+        form: "recall",
+        grade: "again",
+        reviewedAt: "2026-12-09T09:30:00.000Z",
+      });
+      expect(lateEarlier.ok).toBe(true);
 
-        // Reintentar r-orig no guarda nada y calcula el feedback con el estado actual: ya cuenta r-earlier.
-        const retry = (await tool("record_review", { reviewId: "r-orig", ideaId: a, form: "recall", grade: "again" })).data;
-        expect(retry).toMatchObject({ duplicate: true, reviewedAt: first.reviewedAt });
-        expect(retry.feedback.askWhy).toBe(true);
-        expect((await store.listReviews()).map((r) => r.id)).toEqual(["r-earlier", "r-orig"]);
+      // Reintentar r-orig no guarda nada y calcula el feedback con el estado actual: ya cuenta r-earlier.
+      const retry = (await tool("record_review", { reviewId: "r-orig", ideaId: a, form: "recall", grade: "again" })).data;
+      expect(retry).toMatchObject({ duplicate: true, reviewedAt: first.reviewedAt });
+      expect(retry.feedback.askWhy).toBe(true);
+      expect((await store.listReviews()).map((r) => r.id)).toEqual(["r-earlier", "r-orig"]);
 
-        expect(nextUpdatedAt({ createdAt: "2026-12-07T10:00:00.000Z", updatedAt: "2026-12-07T10:00:00.005Z" }, new Date("2026-12-07T09:00:00.000Z"))).toBe(
-          "2026-12-07T10:00:00.006Z",
-        );
-        await client.close();
-      }
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
+      expect(nextUpdatedAt({ createdAt: "2026-12-07T10:00:00.000Z", updatedAt: "2026-12-07T10:00:00.005Z" }, new Date("2026-12-07T09:00:00.000Z"))).toBe(
+        "2026-12-07T10:00:00.006Z",
+      );
+      await client.close();
+    }));
 
   it("retira bloqueos con el propio PID anteriores al arranque o inválidos, espera a otro hilo del mismo proceso, retira sin testigos y avisa sin enlaces duros", async () => {
     const dir = mkdtempSync(join(tmpdir(), "mnemia-lock-recovery-"));
@@ -2103,101 +2087,92 @@ describe("servidor MCP", () => {
     }
   });
 
-  it("bandeja por MCP expone updatedAt y protege accept_ideas/archive_ideas con expectedUpdatedAt y expectedStatus, y el feedback de reintentar una puente sale del bridge de la llamada", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "mnemia-mcp-inbox-bridge-"));
-    try {
-      for (const store of [
-        memoryStore(undefined, { now: () => clock }),
-        jsonFileStore(join(dir, "store.json"), { now: () => clock }),
-      ]) {
-        const { tool, client } = await connect(store);
-        clock = new Date("2026-12-07T10:00:00.000Z");
-        const nb = (await tool("create_notebook", { title: "Historia", language: "es" })).data;
-        const { ids } = (
-          await tool("add_ideas", {
-            notebookId: nb.id,
-            provider: "claude",
-            ideas: [mitocondria, cloroplasto],
-          })
-        ).data as { ids: [string, string] };
-        const [a, b] = ids;
+  it("bandeja por MCP expone updatedAt y protege accept_ideas/archive_ideas con expectedUpdatedAt y expectedStatus, y el feedback de reintentar una puente sale del bridge de la llamada", () =>
+    onBothStores(async (store) => {
+      const { tool, client } = await connect(store);
+      clock = new Date("2026-12-07T10:00:00.000Z");
+      const nb = (await tool("create_notebook", { title: "Historia", language: "es" })).data;
+      const { ids } = (
+        await tool("add_ideas", {
+          notebookId: nb.id,
+          provider: "claude",
+          ideas: [mitocondria, cloroplasto],
+        })
+      ).data as { ids: [string, string] };
+      const [a, b] = ids;
 
-        // list_inbox devuelve updatedAt: null en propuestas nuevas.
-        const inbox1 = (await tool("list_inbox")).data;
-        expect(inbox1.ideas.find((i: { id: string }) => i.id === a)?.updatedAt).toBeNull();
-        expect(inbox1.ideas.find((i: { id: string }) => i.id === b)?.updatedAt).toBeNull();
+      // list_inbox devuelve updatedAt: null en propuestas nuevas.
+      const inbox1 = (await tool("list_inbox")).data;
+      expect(inbox1.ideas.find((i: { id: string }) => i.id === a)?.updatedAt).toBeNull();
+      expect(inbox1.ideas.find((i: { id: string }) => i.id === b)?.updatedAt).toBeNull();
 
-        // Mapa incompleto en accept_ideas o archive_ideas falla sin cambiar nada.
-        const incompleteAccept = await tool("accept_ideas", {
+      // Mapa incompleto en accept_ideas o archive_ideas falla sin cambiar nada.
+      const incompleteAccept = await tool("accept_ideas", {
+        ideaIds: [a, b],
+        expectedUpdatedAt: { [a]: null },
+      });
+      expect(incompleteAccept.isError).toBe(true);
+      expect((await store.getIdea(a))?.status).toBe("inbox");
+      expect((await store.getIdea(b))?.status).toBe("inbox");
+
+      // Otra sesión modifica `a` añadiendo una tarjeta: accept_ideas con versiones vistas acepta `b` y deja `a` en stale.
+      await tool("add_cards", { ideaId: a, cards: [{ form: "apply", prompt: "¿Caso?", answer: "R" }] });
+      const acc = (
+        await tool("accept_ideas", {
           ideaIds: [a, b],
-          expectedUpdatedAt: { [a]: null },
-        });
-        expect(incompleteAccept.isError).toBe(true);
-        expect((await store.getIdea(a))?.status).toBe("inbox");
-        expect((await store.getIdea(b))?.status).toBe("inbox");
+          expectedUpdatedAt: { [a]: null, [b]: null },
+        })
+      ).data;
+      expect(acc).toEqual({ accepted: [b], stale: [a] });
+      expect((await store.getIdea(a))?.status).toBe("inbox");
+      expect((await store.getIdea(b))?.status).toBe("active");
 
-        // Otra sesión modifica `a` añadiendo una tarjeta: accept_ideas con versiones vistas acepta `b` y deja `a` en stale.
-        await tool("add_cards", { ideaId: a, cards: [{ form: "apply", prompt: "¿Caso?", answer: "R" }] });
-        const acc = (
-          await tool("accept_ideas", {
-            ideaIds: [a, b],
-            expectedUpdatedAt: { [a]: null, [b]: null },
-          })
-        ).data;
-        expect(acc).toEqual({ accepted: [b], stale: [a] });
-        expect((await store.getIdea(a))?.status).toBe("inbox");
-        expect((await store.getIdea(b))?.status).toBe("active");
+      // `list_inbox` ya enseña la nueva `updatedAt` de `a`.
+      const inbox2 = (await tool("list_inbox")).data;
+      const freshA = inbox2.ideas.find((i: { id: string }) => i.id === a);
+      expect(typeof freshA.updatedAt).toBe("string");
 
-        // `list_inbox` ya enseña la nueva `updatedAt` de `a`.
-        const inbox2 = (await tool("list_inbox")).data;
-        const freshA = inbox2.ideas.find((i: { id: string }) => i.id === a);
-        expect(typeof freshA.updatedAt).toBe("string");
+      // Intentar archivar `b` pensando que seguía en bandeja (expectedStatus: "inbox", aunque updatedAt siga siendo null) lo devuelve en stale sin archivarlo.
+      const archStaleStatus = (
+        await tool("archive_ideas", {
+          ideaIds: [b],
+          expectedUpdatedAt: { [b]: null },
+          expectedStatus: "inbox",
+        })
+      ).data;
+      expect(archStaleStatus).toEqual({ archived: [], stale: [b] });
+      expect((await store.getIdea(b))?.status).toBe("active");
 
-        // Intentar archivar `b` pensando que seguía en bandeja (expectedStatus: "inbox", aunque updatedAt siga siendo null) lo devuelve en stale sin archivarlo.
-        const archStaleStatus = (
-          await tool("archive_ideas", {
-            ideaIds: [b],
-            expectedUpdatedAt: { [b]: null },
-            expectedStatus: "inbox",
-          })
-        ).data;
-        expect(archStaleStatus).toEqual({ archived: [], stale: [b] });
-        expect((await store.getIdea(b))?.status).toBe("active");
+      // Archivar `a` con su versión fresca y expectedStatus: "inbox" sí la archiva.
+      const archFresh = (
+        await tool("archive_ideas", {
+          ideaIds: [a],
+          expectedUpdatedAt: { [a]: freshA.updatedAt },
+          expectedStatus: "inbox",
+        })
+      ).data;
+      expect(archFresh).toEqual({ archived: [a], stale: [] });
+      expect((await store.getIdea(a))?.status).toBe("archived");
 
-        // Archivar `a` con su versión fresca y expectedStatus: "inbox" sí la archiva.
-        const archFresh = (
-          await tool("archive_ideas", {
-            ideaIds: [a],
-            expectedUpdatedAt: { [a]: freshA.updatedAt },
-            expectedStatus: "inbox",
-          })
-        ).data;
-        expect(archFresh).toEqual({ archived: [a], stale: [] });
-        expect((await store.getIdea(a))?.status).toBe("archived");
+      // El feedback de un reintento de la tarjeta puente sale del `bridge` de esa llamada.
+      clock = new Date("2026-12-09T10:00:00.000Z");
+      const bridgeCall = { reviewId: "bridge-retry-id", ideaId: b, form: "explain", pace: "deep", grade: "again" };
+      const firstBridge = (await tool("record_review", { ...bridgeCall, bridge: true })).data;
+      expect(firstBridge.feedback.repeatInSession).toBe(false);
+      expect(firstBridge.sessionFinished).toBe(true);
 
-        // El feedback de un reintento de la tarjeta puente sale del `bridge` de esa llamada.
-        clock = new Date("2026-12-09T10:00:00.000Z");
-        const bridgeCall = { reviewId: "bridge-retry-id", ideaId: b, form: "explain", pace: "deep", grade: "again" };
-        const firstBridge = (await tool("record_review", { ...bridgeCall, bridge: true })).data;
-        expect(firstBridge.feedback.repeatInSession).toBe(false);
-        expect(firstBridge.sessionFinished).toBe(true);
+      const retryWithBridge = (await tool("record_review", { ...bridgeCall, bridge: true })).data;
+      expect(retryWithBridge).toMatchObject({ duplicate: true, reviewedAt: firstBridge.reviewedAt, nextIdeaId: null, sessionFinished: true });
+      expect(retryWithBridge.feedback.repeatInSession).toBe(false);
 
-        const retryWithBridge = (await tool("record_review", { ...bridgeCall, bridge: true })).data;
-        expect(retryWithBridge).toMatchObject({ duplicate: true, reviewedAt: firstBridge.reviewedAt, nextIdeaId: null, sessionFinished: true });
-        expect(retryWithBridge.feedback.repeatInSession).toBe(false);
+      const retryWithoutBridge = (await tool("record_review", bridgeCall)).data;
+      expect(retryWithoutBridge).toMatchObject({ duplicate: true, reviewedAt: firstBridge.reviewedAt });
+      expect(retryWithoutBridge.feedback.repeatInSession).toBe(true);
+      expect(retryWithoutBridge.sessionFinished).toBeUndefined();
+      expect((await store.listReviews()).filter((r) => r.id === "bridge-retry-id")).toHaveLength(1);
 
-        const retryWithoutBridge = (await tool("record_review", bridgeCall)).data;
-        expect(retryWithoutBridge).toMatchObject({ duplicate: true, reviewedAt: firstBridge.reviewedAt });
-        expect(retryWithoutBridge.feedback.repeatInSession).toBe(true);
-        expect(retryWithoutBridge.sessionFinished).toBeUndefined();
-        expect((await store.listReviews()).filter((r) => r.id === "bridge-retry-id")).toHaveLength(1);
-
-        await client.close();
-      }
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
+      await client.close();
+    }));
 
   it("list_ideas y list_inbox filtran por query (sin distinguir mayúsculas) y paginan con limit y offset", async () => {
     const base = memoryStore(undefined, { now: () => clock });
