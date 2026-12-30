@@ -232,8 +232,6 @@ export interface AddIdeaInput {
   status?: Exclude<IdeaStatus, "archived">;
   /** Si es true (ideas de conversación), calcula `firstReviewFrom` y `state.due` dentro de la operación atómica. */
   deferFirstReview?: boolean;
-  /** Primera fecha admisible ya fijada (ignorada si `deferFirstReview` es true). */
-  firstReviewFrom?: string;
 }
 
 /** Entrada de `Store.review`: admite omitir `form` cuando llega `cardId`. */
@@ -995,7 +993,6 @@ function documentStore(
             state = newSchedulingState(firstDue);
           } else {
             state = item.state ?? newSchedulingState(new Date(item.idea.createdAt));
-            firstReviewFrom = item.firstReviewFrom;
           }
           const storedIdea = structuredClone(item.idea);
           d.ideas.push(storedIdea);
