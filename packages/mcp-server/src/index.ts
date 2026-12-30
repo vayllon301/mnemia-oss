@@ -107,7 +107,6 @@ export {
 } from "./proposal.js";
 export {
   analyzeNotebookHealth,
-  duplicateProposalWarnings,
   cardTextCheck,
   duplicateSearch,
   findDuplicateMatches,

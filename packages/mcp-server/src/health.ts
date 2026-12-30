@@ -450,16 +450,6 @@ export const proposalDuplicateSearch = (proposed: readonly ProposedForDuplicates
  * enrichment guidance so the AI can enrich existing ideas via `add_cards` / `update_idea`
  * (preserving progress) instead of creating duplicates.
  */
-export function duplicateProposalWarnings(
-  proposed: readonly ProposedForDuplicates[],
-  existing: Iterable<HealthIdeaInput>,
-): string[] {
-  const search = proposalDuplicateSearch(proposed);
-  for (const item of existing) search.add(item);
-  return duplicateResultWarnings(proposed, search.results());
-}
-
-/** `duplicateProposalWarnings` for a search that is already done. */
 export function duplicateResultWarnings(
   proposed: readonly ProposedForDuplicates[],
   results: readonly DuplicateCheckResult[],
