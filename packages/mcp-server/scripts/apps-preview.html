@@ -177,7 +177,7 @@ async function open(presetId) {
   iframe.srcdoc = state.opened.html;
   state.iframe = iframe;
   $("frame").className = "frame bordered";
-  $("frame").append(iframe);
+  $("frame").replaceChildren(iframe);
 }
 
 function applyTheme() {
