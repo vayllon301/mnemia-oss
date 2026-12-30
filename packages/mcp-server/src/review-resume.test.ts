@@ -24,7 +24,7 @@ async function seeded(store: Store = memoryStore()) {
   const { ids } = (await setup("add_ideas", { notebookId: notebook.id, provider: "claude", ideas })).data;
   await setup("accept_ideas", { ideaIds: ids });
   clock = new Date("2026-12-08T09:00:00.000Z");
-  return { store, ids: ids as string[] };
+  return { store };
 }
 
 const stateOf = async (store: Store, token: string) =>
@@ -42,7 +42,7 @@ describe("retomar un repaso desde otro asistente", () => {
     const resumed = (await claude("resume_review")).data;
     expect(resumed).toMatchObject({ resumed: true, pace: "light", session: started.session, question: started.question, progress: { answered: 0, remaining: 3 } });
     expect(resumed.startedAt).toBe("2026-12-08T09:00:00.000Z");
-    for (const leak of ["\"answer\"", "\"title\"", "\"rubric\"", "ATP", "El cloroplasto", "En el ribosoma"]) expect(resumed.raw ?? JSON.stringify(resumed)).not.toContain(leak);
+    for (const leak of ["\"answer\"", "\"title\"", "\"rubric\"", "ATP", "El cloroplasto", "En el ribosoma"]) expect(JSON.stringify(resumed)).not.toContain(leak);
 
     // Quien retoma no vio la respuesta que se reveló en el otro chat: no puede calificar sin revelarla.
     const blind = await claude("submit_grade", { session: resumed.session, grade: "good" });
@@ -61,6 +61,7 @@ describe("retomar un repaso desde otro asistente", () => {
     const other = await chatgpt("submit_grade", { session: revealedInChatgpt.session, grade: "easy" });
     expect(other.isError).toBe(true);
     expect(other.data).toContain("already recorded with another grade");
+    expect(other.data).not.toContain("reviewId");
     expect(other.data).toContain(graded.session);
     // Revelar con el token viejo no enseña la respuesta de la pregunta siguiente.
     const late = await chatgpt("reveal_answer", { session: started.session });
@@ -103,7 +104,7 @@ describe("retomar un repaso desde otro asistente", () => {
   });
 
   it("al retomar, quita lo archivado y lo que se repasó en otra parte desde que empezó", async () => {
-    const { store, ids } = await seeded();
+    const { store } = await seeded();
     const a = await assistant(store);
     const started = (await a("start_review")).data;
     const order = (await stateOf(store, started.session)).q.pending;
@@ -124,7 +125,6 @@ describe("retomar un repaso desde otro asistente", () => {
     expect(resumed.progress).toEqual({ answered: 1, remaining: 1 });
     expect(resumed.question.failuresInSession).toBe(1);
     expect((await stateOf(store, resumed.session)).q.pending).toEqual([order[0]]);
-    expect(ids).toContain(order[0]);
     // Retomarla otra vez da lo mismo sin quitar nada más.
     const again = (await (await assistant(store))("resume_review")).data;
     expect(again).toMatchObject({ session: resumed.session, question: resumed.question });
