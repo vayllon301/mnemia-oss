@@ -81,6 +81,7 @@ describe("SVG sanitizer, image sniffing, and pixel-bomb guard", () => {
     expect(sniffImageBytes(new TextEncoder().encode("RIFF\x00\x00\x00\x00WEBP"))).toBe("image/webp");
     expect(sniffImageBytes(new TextEncoder().encode("GIF89a\x10\x00\x10\x00"))).toBe("image/gif");
     expect(sniffImageBytes(new TextEncoder().encode(`<?xml version="1.0"?><svg viewBox='0 0 10 10'/>`))).toBe("image/svg+xml");
+    expect(sniffImageBytes(new TextEncoder().encode(`<svg viewBox='0 0 10 10'>${" ".repeat(MAX_SVG_BYTES)}</svg>`))).toBe("image/svg+xml");
     expect(sniffImageBytes(new TextEncoder().encode("<html>nope</html>"))).toBeUndefined();
 
     expect(checkImageDimensions(makePngHeader(1200, 800), "image/png")).toEqual({ ok: true, width: 1200, height: 800 });
