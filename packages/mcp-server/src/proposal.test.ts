@@ -227,7 +227,6 @@ describe("add_ideas revisa la propuesta", () => {
   it("da instrucciones al conectarse y caben bajo el corte de 4096 caracteres de Claude", async () => {
     const { client } = await connect();
     expect(client.getInstructions()).toBe(SERVER_INSTRUCTIONS);
-    expect(client.getInstructions()).toContain("Never record practice as a review");
     expect(client.getInstructions()).toContain("start_review");
     for (const vocabulary of [false, true]) {
       for (const personalized of [false, true]) {

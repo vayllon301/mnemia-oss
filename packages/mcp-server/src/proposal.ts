@@ -111,7 +111,6 @@ const STOPWORDS = new Set([
   "ein",
   "eine",
   "dos",
-  "das",
   "uma",
 ]);
 
@@ -330,7 +329,6 @@ function asksForListNfc(promptNfc: string): boolean {
 /** Checks a list of cards for quality and media-spoiler warnings (used by `add_ideas`, `add_cards`, and `update_idea`). */
 export function cardWarnings(where: string, cards: readonly ProposedCard[], opts: ProposalWarningOptions = {}): string[] {
   const warnings: string[] = [];
-  const normAnswers: (string | undefined)[] = new Array(cards.length);
   cards.forEach((card, cardIndex) => {
     const card_ = `${where}, card ${cardIndex + 1}`;
     const promptNfc = card.prompt.normalize("NFC");
@@ -348,7 +346,6 @@ export function cardWarnings(where: string, cards: readonly ProposedCard[], opts
         );
       } else {
         const normAns = normalizeForMatch(card.answer);
-        normAnswers[cardIndex] = normAns;
         if (YES_NO_ANSWERS.has(normAns) && !card.prompt.includes("`")) {
           warnings.push(
             `${card_}: the answer ("${card.answer}") is a bare yes/no or true/false. ` +
@@ -364,28 +361,7 @@ export function cardWarnings(where: string, cards: readonly ProposedCard[], opts
       }
     }
   });
-  cards.forEach((card, cardIndex) => {
-    if (!card.media?.length || !card.answer) return;
-    const label = `${where}, card ${cardIndex + 1}`;
-    const normAns = normAnswers[cardIndex] ?? normalizeForMatch(card.answer);
-    for (const item of card.media) {
-      const svgText = opts.svgTextByUrl?.get(item.url);
-      if (svgText && svgRevealsNormAnswer(svgText, normAns)) {
-        warnings.push(
-          `${label}: the question diagram contains text that reveals the answer. ` +
-            'Remove those labels from the question diagram, or put it in "answerMedia" so it appears only after the answer is revealed.',
-        );
-        break;
-      }
-      if (item.alt && svgRevealsNormAnswer(item.alt, normAns)) {
-        warnings.push(
-          `${label}: the question image alt text ("${item.alt}") reveals the answer. ` +
-            'Describe the image without naming the answer, or move it to "answerMedia".',
-        );
-        break;
-      }
-    }
-  });
+  warnings.push(...mediaSpoilerWarnings(where, cards, opts.svgTextByUrl));
   return warnings;
 }
 
