@@ -10,7 +10,7 @@ import {
   proposalWarnings,
   type ProposedIdea,
 } from "./proposal.js";
-import { createMnemiaServer, EXTRACT_IDEAS_GUIDE, SERVER_INSTRUCTIONS, serverInstructions } from "./server.js";
+import { createMnemiaServer, SERVER_INSTRUCTIONS, serverInstructions } from "./server.js";
 import { memoryStore } from "./store.js";
 
 const good: ProposedIdea = {
