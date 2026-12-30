@@ -62,14 +62,6 @@ export interface ReconciledQueue {
   removed: RemovedQueueIdea[];
 }
 
-function cloneFailures(failures: Readonly<Record<string, number>>): Record<string, number> {
-  const out: Record<string, number> = {};
-  for (const [k, v] of Object.entries(failures)) {
-    Object.defineProperty(out, k, { value: v, enumerable: true, writable: true, configurable: true });
-  }
-  return out;
-}
-
 /**
  * Reconcilia una cola de sesión con la situación actual de sus ideas: quita de
  * `pending` las que ya no estén activas (archivadas, devueltas a la bandeja o
@@ -92,7 +84,7 @@ export function reconcileQueue(
   return {
     queue: {
       pending,
-      failures: cloneFailures(queue.failures),
+      failures: { ...queue.failures },
       completed: [...queue.completed],
       answered: queue.answered,
     },
@@ -121,14 +113,8 @@ export function answerCurrent(
   const before = Object.hasOwn(queue.failures, ideaId) ? queue.failures[ideaId]! : 0;
   const sessionFailures = grade === "again" ? before + 1 : before;
   // Siempre una copia: la cola devuelta no comparte nada con la que se pasó.
-  const failures = cloneFailures(queue.failures);
+  const failures = grade === "again" ? { ...queue.failures, [ideaId]: sessionFailures } : { ...queue.failures };
   if (grade === "again") {
-    Object.defineProperty(failures, ideaId, {
-      value: sessionFailures,
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    });
     rest.splice(Math.min(gap, rest.length), 0, ideaId);
   } else {
     completed.push(ideaId);
