@@ -163,40 +163,20 @@ const ideaContent = {
 };
 
 /** Reglas que valen para cualquier idea: tarjetas con id único y enlaces sin repetir ni a sí misma. */
-function checkIdea(
-  idea: { id: string; cards: { id: string }[]; links: Link[] },
-  ctx: z.RefinementCtx,
-): void {
-  const cardCount = idea.cards.length;
-  if (cardCount === 1) {
-    const card = idea.cards[0]!;
-    if ("answerMedia" in card && (card as { answerMedia?: unknown }).answerMedia === undefined) {
-      delete (card as { answerMedia?: unknown }).answerMedia;
-    }
-  } else {
-    const cards = new Set<string>();
-    for (let i = 0; i < cardCount; i++) {
-      const card = idea.cards[i]!;
-      if ("answerMedia" in card && (card as { answerMedia?: unknown }).answerMedia === undefined) {
-        delete (card as { answerMedia?: unknown }).answerMedia;
-      }
-      if (cards.has(card.id)) ctx.addIssue({ code: "custom", message: `Duplicate card id: ${card.id}`, path: ["cards", i, "id"] });
-      cards.add(card.id);
-    }
-  }
-  const linkCount = idea.links.length;
-  if (linkCount > 0) {
-    const links = linkCount > 1 ? new Set<string>() : undefined;
-    for (let i = 0; i < linkCount; i++) {
-      const link = idea.links[i]!;
-      if (link.ideaId === idea.id) ctx.addIssue({ code: "custom", message: "An idea cannot link to itself", path: ["links", i] });
-      if (links) {
-        const key = `${link.type}:${link.ideaId}`;
-        if (links.has(key)) ctx.addIssue({ code: "custom", message: `Duplicate link: ${key}`, path: ["links", i] });
-        links.add(key);
-      }
-    }
-  }
+function checkIdea(idea: { id: string; cards: Card[]; links: Link[] }, ctx: z.RefinementCtx): void {
+  const cards = new Set<string>();
+  idea.cards.forEach((card, i) => {
+    if (card.answerMedia === undefined) delete card.answerMedia;
+    if (cards.has(card.id)) ctx.addIssue({ code: "custom", message: `Duplicate card id: ${card.id}`, path: ["cards", i, "id"] });
+    cards.add(card.id);
+  });
+  const links = new Set<string>();
+  idea.links.forEach((link, i) => {
+    if (link.ideaId === idea.id) ctx.addIssue({ code: "custom", message: "An idea cannot link to itself", path: ["links", i] });
+    const key = `${link.type}:${link.ideaId}`;
+    if (links.has(key)) ctx.addIssue({ code: "custom", message: `Duplicate link: ${key}`, path: ["links", i] });
+    links.add(key);
+  });
 }
 
 /**
@@ -241,15 +221,6 @@ export type Notebook = z.infer<typeof Notebook>;
 export const MAX_TERM_LENGTH = 120;
 export const MAX_MEANING_LENGTH = 600;
 
-const termContent = {
-  /** La palabra, las siglas o la expresión, tal como se escribe. */
-  term: Text.max(MAX_TERM_LENGTH),
-  /** Qué quiere decir; en unas siglas, también su desarrollo. */
-  meaning: Text.max(MAX_MEANING_LENGTH),
-  /** Una frase en la que se usa. */
-  example: Text.max(MAX_MEANING_LENGTH).optional(),
-};
-
 /**
  * Un término del vocabulario de un cuaderno: una palabra o unas siglas con su
  * significado. No es una idea: no lleva rúbrica ni tarjetas y se repasa aparte.
@@ -257,7 +228,12 @@ const termContent = {
 export const Term = z.object({
   id: Id,
   notebookId: Id,
-  ...termContent,
+  /** La palabra, las siglas o la expresión, tal como se escribe. */
+  term: Text.max(MAX_TERM_LENGTH),
+  /** Qué quiere decir; en unas siglas, también su desarrollo. */
+  meaning: Text.max(MAX_MEANING_LENGTH),
+  /** Una frase en la que se usa. */
+  example: Text.max(MAX_MEANING_LENGTH).optional(),
   /** La idea que lo explica, si está guardada. Quien lee debe aceptar que ya no exista. */
   ideaId: Id.optional(),
   /** `false`: solo consulta; se queda en el vocabulario y no se repasa. */
@@ -326,46 +302,7 @@ export function compareCodePoints(a: string, b: string): number {
   return a.length - b.length;
 }
 
-const isDigit = (c: number): boolean => c >= 48 && c <= 57;
-
-function isCanonicalUtcTimestamp(s: string): boolean {
-  if (
-    s.length !== 24 ||
-    s.charCodeAt(4) !== 45 ||
-    s.charCodeAt(7) !== 45 ||
-    s.charCodeAt(10) !== 84 ||
-    s.charCodeAt(13) !== 58 ||
-    s.charCodeAt(16) !== 58 ||
-    s.charCodeAt(19) !== 46 ||
-    s.charCodeAt(23) !== 90
-  ) {
-    return false;
-  }
-  const y0 = s.charCodeAt(0);
-  const y1 = s.charCodeAt(1);
-  const y2 = s.charCodeAt(2);
-  const y3 = s.charCodeAt(3);
-  return (
-    isDigit(y0) &&
-    isDigit(y1) &&
-    isDigit(y2) &&
-    isDigit(y3) &&
-    (y0 | y1 | y2 | y3) !== 48 &&
-    isDigit(s.charCodeAt(5)) &&
-    isDigit(s.charCodeAt(6)) &&
-    isDigit(s.charCodeAt(8)) &&
-    isDigit(s.charCodeAt(9)) &&
-    isDigit(s.charCodeAt(11)) &&
-    isDigit(s.charCodeAt(12)) &&
-    isDigit(s.charCodeAt(14)) &&
-    isDigit(s.charCodeAt(15)) &&
-    isDigit(s.charCodeAt(17)) &&
-    isDigit(s.charCodeAt(18)) &&
-    isDigit(s.charCodeAt(20)) &&
-    isDigit(s.charCodeAt(21)) &&
-    isDigit(s.charCodeAt(22))
-  );
-}
+const CANONICAL_UTC = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
 
 /** Orden canónico de repasos en todos los almacenes y en la reproducción del historial: `(reviewedAt, id)` por puntos de código. */
 export function compareReviews(
@@ -373,7 +310,7 @@ export function compareReviews(
   b: Pick<Review, "id" | "reviewedAt">,
 ): number {
   if (a.reviewedAt === b.reviewedAt) return compareCodePoints(a.id, b.id);
-  if (isCanonicalUtcTimestamp(a.reviewedAt) && isCanonicalUtcTimestamp(b.reviewedAt)) {
+  if (CANONICAL_UTC.test(a.reviewedAt) && CANONICAL_UTC.test(b.reviewedAt)) {
     return a.reviewedAt < b.reviewedAt ? -1 : 1;
   }
   return Date.parse(a.reviewedAt) - Date.parse(b.reviewedAt) || compareCodePoints(a.id, b.id);
