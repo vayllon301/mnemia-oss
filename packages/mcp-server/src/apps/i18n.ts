@@ -104,7 +104,7 @@ const FIXED: Record<string, Row> = {
     "Este repaso ha avanzado en otra conversación.",
     "Esta revisão avançou em outra conversa.",
     "Cette révision a avancé dans une autre conversation.",
-    "Diese Wiederholung ging in einem anderen Gespräch weiter.",
+    "Diese Wiederholung ging in einer anderen Unterhaltung weiter.",
   ),
   "Esta sesión ya no puede seguir: empieza otra.": row(
     "This session can't continue: start a new one.",
