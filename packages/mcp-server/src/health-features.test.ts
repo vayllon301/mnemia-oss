@@ -400,6 +400,29 @@ describe("MCP backend enhancements", () => {
     await handler.close();
   });
 
+  it("health of one notebook notices a prerequisite still being learned in another notebook", async () => {
+    let clock = new Date("2026-12-20T12:00:00.000Z");
+    const { client, handler, tool } = await connect(memoryStore(), () => clock);
+    const idea = async (title: string, links: { type: string; ideaId: string }[] = []) => {
+      const { id: notebookId } = (await tool("create_notebook", { title, language: "en" })).data;
+      const cards = [{ form: "recall", prompt: `Why does ${title} matter for a cell?`, answer: "It stores the energy." }];
+      const { ids } = (await tool("add_ideas", { notebookId, ideas: [{ title, rubric: ["Names the mechanism."], cards, links }] })).data;
+      await tool("accept_ideas", { ideaIds: ids });
+      return { notebookId, id: ids[0] as string };
+    };
+    const gradient = await idea("A proton gradient");
+    const synthesis = await idea("The synthesis of ATP", [{ type: "prerequisite", ideaId: gradient.id }]);
+    clock = new Date("2026-12-22T12:00:00.000Z");
+    await tool("record_review", { ideaId: synthesis.id, form: "recall", grade: "again", failureReason: "did_not_understand" });
+
+    const health = (await tool("get_learning_context", { goal: "health", notebookId: synthesis.notebookId })).data;
+    expect(health.candidates).toMatchObject([{ id: synthesis.id, relatedIds: [gradient.id] }]);
+    expect(health.candidates[0].signals).toContain("unmastered-prerequisite");
+
+    await client.close();
+    await handler.close();
+  });
+
   it("finds the same health signals from outlines and card checks as from whole ideas", async () => {
     const store = memoryStore();
     const { client, handler, tool } = await connect(store);

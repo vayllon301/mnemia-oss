@@ -108,7 +108,7 @@ export interface AnalyzeHealthOptions {
   /** Questions the person flagged as having a problem. */
   flags?: readonly CardFlag[] | undefined;
   /** Optional status/state for linked prerequisite ideas outside `ideas` (e.g. another notebook). */
-  externalStates?: ReadonlyMap<string, Pick<HealthIdeaInput, "status" | "state">>;
+  externalStates?: ReadonlyMap<string, Pick<HealthIdeaInput, "status" | "state">> | undefined;
 }
 
 const MAX_POSTINGS_PER_TOKEN = 40;

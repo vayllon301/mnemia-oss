@@ -343,6 +343,16 @@ function countBy<T>(items: readonly T[] | undefined, key: (item: T) => string): 
 /** Los cuadernos que la persona tiene en pausa. */
 const pausedNotebooks = async (store: Store): Promise<Set<string>> => new Set(await store.listPausedNotebooks?.());
 
+/** Los requisitos que las ideas activas de un cuaderno tienen en otros. */
+async function prerequisitesOutside(store: Store, ideas: StoredIdea[]): Promise<Map<string, StoredIdea>> {
+  const inside = new Set(ideas.map((i) => i.idea.id));
+  const ids = ideas
+    .filter((i) => i.status === "active")
+    .flatMap((i) => i.idea.links.filter((l) => l.type === "prerequisite" && !inside.has(l.ideaId)).map((l) => l.ideaId));
+  const found = await Promise.all([...new Set(ids)].map((id) => store.getIdea(id)));
+  return new Map(found.filter((i) => i !== undefined).map((i) => [i.idea.id, i]));
+}
+
 /** Con estas lecturas, una sesión se elige entre las ideas activas sin leer su texto (`listIdeasToPlan`). */
 const canPlanLight = (store: Store): boolean => Boolean(store.listIdeasToPlan && store.listInboxIdeas && canOutline(store));
 
@@ -1229,7 +1239,8 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       const paused = goal === "study" && !notebookId ? await pausedNotebooks(store) : undefined;
       const chosen = paused?.size ? ideas.filter((i) => !paused.has(i.idea.notebookId)) : ideas;
       const flags = goal === "health" ? await store.listCardFlags?.({ notebookId, active: true }) : undefined;
-      return json(await run(learningContextSteps(chosen, reviews, at, goal, limit, offset, focusId, notebooks, timeZone, cardChecks, flags)));
+      const externalStates = goal === "health" && notebookId ? await prerequisitesOutside(store, ideas) : undefined;
+      return json(await run(learningContextSteps(chosen, reviews, at, goal, limit, offset, focusId, notebooks, timeZone, cardChecks, flags, externalStates)));
     },
   );
 
