@@ -1201,7 +1201,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         const result = await teachingContext(store, now(), topic, terms ?? [], Math.min(limit, 5), notebookId, run);
         return json(result);
       }
-      if (topic || terms) return fail("topic and terms are only available for teach.");
+      if (topic || terms) return fail("topic and terms are only available for teach, prerequisites, gaps, confusions and explain.");
       const at = now();
       const sinceIso = new Date(at.getTime() - 30 * 86_400_000).toISOString();
       const cardChecks = goal === "health" ? new Map<string, CardTextCheck>() : undefined;
