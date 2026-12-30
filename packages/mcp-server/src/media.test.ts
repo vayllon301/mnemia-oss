@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { createMcpHandler } from "@modelcontextprotocol/server";
+import { connectClient } from "./apps/test-support.js";
 import { handleMcpRequest } from "./http.js";
 import {
   checkImageDimensions,
@@ -11,7 +10,6 @@ import {
   type MediaHost,
 } from "./media.js";
 import { proposalWarnings, svgRevealsAnswer } from "./proposal.js";
-import { createMnemiaServer } from "./server.js";
 import { memoryStore } from "./store.js";
 
 const VALID_SVG = `<?xml version="1.0" encoding="UTF-8"?>
@@ -226,12 +224,7 @@ describe("MCP media tools, schemas, answerMedia, and io.modelcontextprotocol/fil
   it("advertises the exact Claude schema, rejects media it does not host, checks add_cards spoilers, and prunes removed media", async () => {
     const store = memoryStore();
     const { host, removed } = makeMediaHost();
-    const handler = createMcpHandler(() => createMnemiaServer(store, { media: host }), { responseMode: "auto" });
-    const transport = new StreamableHTTPClientTransport(new URL("http://test.local/mcp"), {
-      fetch: (url, init) => handler.fetch(new Request(url, init)),
-    });
-    const client = new Client({ name: "test", version: "0.0.0" }, { versionNegotiation: { mode: "auto" } });
-    await client.connect(transport);
+    const { client, tool: call, close } = await connectClient(store, { server: { media: host } });
     expect(client.getProtocolEra()).toBe("modern");
 
     const { tools } = await client.listTools();
@@ -246,12 +239,6 @@ describe("MCP media tools, schemas, answerMedia, and io.modelcontextprotocol/fil
     expect(fileSchema.properties.size).toEqual({ type: "integer", minimum: 0 });
     expect(fileSchema.properties.digest.properties.algorithm).toEqual({ const: "sha-256" });
     expect(fileSchema.required).toEqual(["id", "mimeType", "size"]);
-
-    const call = async (name: string, args: Record<string, unknown>) => {
-      const r = await client.callTool({ name, arguments: args });
-      const text = (r.content as { type: string; text: string }[])[0]!.text;
-      return { isError: r.isError === true, data: r.isError ? text : JSON.parse(text) };
-    };
 
     const diagUnlabeled = await call("save_diagram", { svg: VALID_SVG, alt: "Unlabeled diagram" });
     const diagLabeled = await call("save_diagram", {
@@ -362,8 +349,7 @@ describe("MCP media tools, schemas, answerMedia, and io.modelcontextprotocol/fil
     });
     expect(kept.isError, String(kept.data)).toBe(false);
 
-    await client.close();
-    await handler.close();
+    await close();
   });
 
   it("completes io.modelcontextprotocol/files 2-step flow, gates visibility with cacheScope private, and hides internal exceptions", async () => {

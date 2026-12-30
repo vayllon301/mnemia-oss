@@ -2,12 +2,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { createMcpHandler } from "@modelcontextprotocol/server";
+import { connectClient } from "./apps/test-support.js";
 import {
   analyzeNotebookHealth,
   cardTextCheck,
-  createMnemiaServer,
   findDuplicateMatches,
   hasPromptSpoiler,
   ideaOutline,
@@ -18,20 +16,8 @@ import {
   type Store,
 } from "./index.js";
 
-async function connect(store: Store = memoryStore(), now = () => new Date("2026-12-20T12:00:00.000Z")) {
-  const handler = createMcpHandler(() => createMnemiaServer(store, { now }), { responseMode: "auto" });
-  const transport = new StreamableHTTPClientTransport(new URL("http://test.local/mcp"), {
-    fetch: (url, init) => handler.fetch(new Request(url, init)),
-  });
-  const client = new Client({ name: "test", version: "0.0.0" }, { versionNegotiation: { mode: "auto" } });
-  await client.connect(transport);
-  const tool = async (name: string, args: Record<string, unknown> = {}) => {
-    const r = await client.callTool({ name, arguments: args });
-    const text = (r.content as { type: string; text: string }[])[0]!.text;
-    return { isError: r.isError === true, data: r.isError ? text : JSON.parse(text) };
-  };
-  return { client, handler, tool, store };
-}
+const connect = (store: Store = memoryStore(), now = () => new Date("2026-12-20T12:00:00.000Z")) =>
+  connectClient(store, { server: { now } });
 
 describe("MCP backend enhancements", () => {
   it("roundtrips voluntary failureReason only for again, keeps duplicate retries append-only, and exposes reasons in study/teach/health", async () => {
@@ -39,7 +25,7 @@ describe("MCP backend enhancements", () => {
     try {
       let clock = new Date("2026-12-10T10:00:00.000Z");
       const fileStore = jsonFileStore(join(dir, "store.json"), { now: () => clock });
-      const { client, handler, tool } = await connect(fileStore, () => clock);
+      const { client, tool, close } = await connect(fileStore, () => clock);
 
       const nb = (await tool("create_notebook", { title: "Biology", language: "en" })).data;
       const added = (
@@ -124,8 +110,7 @@ describe("MCP backend enhancements", () => {
       await tool("record_review", { ideaId, form: "apply", grade: "again" });
       expect(await signals()).toContain("missing-prerequisite");
 
-      await client.close();
-      await handler.close();
+      await close();
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -134,7 +119,7 @@ describe("MCP backend enhancements", () => {
   it("ranks teach exact topics > title/rubric > terms > neighbors, bounds to 5, and adds goal apply + learning_apply prompt", async () => {
     let clock = new Date("2026-12-10T10:00:00.000Z");
     const store = memoryStore(undefined, { now: () => clock });
-    const { client, handler, tool } = await connect(store, () => clock);
+    const { client, tool, close } = await connect(store, () => clock);
 
     expect(SERVER_INSTRUCTIONS).toContain("practiceForm");
     expect(SERVER_INSTRUCTIONS).not.toContain("Ask only a recall card");
@@ -203,14 +188,13 @@ describe("MCP backend enhancements", () => {
     expect(applyCtx.guide).toContain("never grade");
     expect(await store.listReviews()).toHaveLength(1);
 
-    await client.close();
-    await handler.close();
+    await close();
   });
 
   it("supports minutes (2/5/10) and allDue on get_review_session, rejects conflicts, and returns weekly in get_stats", async () => {
     let clock = new Date("2026-12-01T10:00:00.000Z");
     const store = memoryStore(undefined, { now: () => clock });
-    const { client, handler, tool } = await connect(store, () => clock);
+    const { client, tool, close } = await connect(store, () => clock);
 
     await tool("update_settings", { timeZone: "UTC", sessionSize: 2 });
     const nb = (await tool("create_notebook", { title: "Math", language: "en" })).data;
@@ -283,13 +267,12 @@ describe("MCP backend enhancements", () => {
       successes: [{ ideaId: ids[0], reviewId: rev.reviewId, form: "recall", grade: "good", elapsedDays: 18 }],
     });
 
-    await client.close();
-    await handler.close();
+    await close();
   });
 
   it("warns on duplicates in add_ideas with matching IDs and enrichment guidance, warns on repeated prompts in add_cards, and detects health signals conservatively", async () => {
     const store = memoryStore();
-    const { client, handler, tool } = await connect(store);
+    const { client, tool, close } = await connect(store);
     const nb = (await tool("create_notebook", { title: "DB", language: "en" })).data;
 
     const first = (
@@ -396,13 +379,12 @@ describe("MCP backend enhancements", () => {
     expect(healthOut.activeCount).toBe(0);
     expect(notebookSuggestions(existingItems, [], new Date("2026-12-20T12:00:00.000Z")).suggestions).toEqual([]);
 
-    await client.close();
-    await handler.close();
+    await close();
   });
 
   it("health of one notebook notices a prerequisite still being learned in another notebook", async () => {
     let clock = new Date("2026-12-20T12:00:00.000Z");
-    const { client, handler, tool } = await connect(memoryStore(), () => clock);
+    const { client, tool, close } = await connect(memoryStore(), () => clock);
     const idea = async (title: string, links: { type: string; ideaId: string }[] = []) => {
       const { id: notebookId } = (await tool("create_notebook", { title, language: "en" })).data;
       const cards = [{ form: "recall", prompt: `Why does ${title} matter for a cell?`, answer: "It stores the energy." }];
@@ -419,13 +401,12 @@ describe("MCP backend enhancements", () => {
     expect(health.candidates).toMatchObject([{ id: synthesis.id, relatedIds: [gradient.id] }]);
     expect(health.candidates[0].signals).toContain("unmastered-prerequisite");
 
-    await client.close();
-    await handler.close();
+    await close();
   });
 
   it("finds the same health signals from outlines and card checks as from whole ideas", async () => {
     const store = memoryStore();
-    const { client, handler, tool } = await connect(store);
+    const { client, tool, close } = await connect(store);
     const nb = (await tool("create_notebook", { title: "Cells", language: "en" })).data;
     const samePrompt = "Why does a cell keep a proton gradient across its inner membrane?";
     const { ids } = (
@@ -457,7 +438,6 @@ describe("MCP backend enhancements", () => {
     expect(notebookSuggestions(outlines, [], now, { limit: 7, cardChecks }).suggestions).toEqual(expected.suggestions.slice(0, 7));
     expect(analyzeNotebookHealth(outlines, [], now, { keep: 7, cardChecks }).flagged).toBe(expected.suggestions.length);
 
-    await client.close();
-    await handler.close();
+    await close();
   });
 });

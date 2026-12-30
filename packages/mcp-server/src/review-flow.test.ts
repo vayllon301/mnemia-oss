@@ -1,7 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { createMcpHandler } from "@modelcontextprotocol/server";
-import { createMnemiaServer } from "./server.js";
+import { connectClient, type ClientOptions } from "./apps/test-support.js";
 import { memoryStore, type Store } from "./store.js";
 import {
   attemptReviewId,
@@ -14,34 +12,7 @@ import {
 
 let clock = new Date("2026-12-07T09:00:00.000Z");
 
-type FormReply = { action: "accept" | "decline" | "cancel"; content?: Record<string, unknown> };
-
-/** Cliente de prueba; con `form`, declara formularios y contesta cada uno con lo que devuelva. */
-async function connect(store: Store, form?: (params: { message: string; requestedSchema: unknown }) => FormReply) {
-  const handler = createMcpHandler(() => createMnemiaServer(store, { now: () => clock }), { responseMode: "auto" });
-  const transport = new StreamableHTTPClientTransport(new URL("http://test.local/mcp"), {
-    fetch: (url, init) => handler.fetch(new Request(url, init)),
-  });
-  const client = new Client(
-    { name: "test", version: "0.0.0" },
-    { versionNegotiation: { mode: "auto" }, ...(form ? { capabilities: { elicitation: { form: {} } } } : {}) },
-  );
-  const forms: { message: string; requestedSchema: unknown }[] = [];
-  if (form) {
-    client.setRequestHandler("elicitation/create", async (request) => {
-      const params = request.params as unknown as { message: string; requestedSchema: unknown };
-      forms.push(params);
-      return form(params) as never;
-    });
-  }
-  await client.connect(transport);
-  const tool = async (name: string, args: Record<string, unknown> = {}) => {
-    const r = await client.callTool({ name, arguments: args });
-    const text = (r.content as { type: string; text: string }[])[0]!.text;
-    return { isError: r.isError === true, raw: text, data: r.isError ? text : JSON.parse(text) };
-  };
-  return { client, tool, forms };
-}
+const connect = (store: Store, form?: ClientOptions["form"]) => connectClient(store, { form, server: { now: () => clock } });
 
 const mitocondria = {
   title: "La mitocondria produce ATP",
@@ -70,7 +41,7 @@ function withoutSessions(store: Store): Store {
   return rest;
 }
 
-async function seeded(form?: Parameters<typeof connect>[1], opts: { inline?: boolean } = {}) {
+async function seeded(form?: ClientOptions["form"], opts: { inline?: boolean } = {}) {
   clock = new Date("2026-12-07T09:00:00.000Z");
   const store = opts.inline ? withoutSessions(memoryStore()) : memoryStore();
   await store.updateSettings({ timeZone: "Europe/Madrid" });

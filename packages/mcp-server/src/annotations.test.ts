@@ -1,24 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { createMcpHandler } from "@modelcontextprotocol/server";
-import { createMnemiaServer } from "./server.js";
+import { connectClient, FAKE_MEDIA } from "./apps/test-support.js";
+import type { MnemiaServerOptions } from "./server.js";
 import { memoryStore } from "./store.js";
 
-/** Un cliente que declara MCP Apps (`io.modelcontextprotocol/ui`): ve también las herramientas solo para la app. */
-const WITH_APPS = { extensions: { "io.modelcontextprotocol/ui": { mimeTypes: ["text/html;profile=mcp-app"] } } };
-
-async function listToolsFor(opts: Parameters<typeof createMnemiaServer>[1] = {}, capabilities: Record<string, unknown> = {}) {
-  const store = memoryStore();
+/** Con `ui`, un cliente que declara MCP Apps: ve también las herramientas solo para la app. */
+async function listToolsFor(server: MnemiaServerOptions = {}, ui = false) {
   // Con el vocabulario a la vista: estas reglas valen también para lo que se enseña solo si está encendido.
-  const handler = createMcpHandler(() => createMnemiaServer(store, { offerVocabulary: true, ...opts }), { responseMode: "auto" });
-  const transport = new StreamableHTTPClientTransport(new URL("http://test.local/mcp"), {
-    fetch: (url, init) => handler.fetch(new Request(url, init)),
-  });
-  const client = new Client({ name: "test", version: "0.0.0" }, { capabilities, versionNegotiation: { mode: "auto" } });
-  await client.connect(transport);
+  const { client, close } = await connectClient(memoryStore(), { ui, server: { offerVocabulary: true, ...server } });
   const { tools } = await client.listTools();
-  await client.close();
-  await handler.close();
+  await close();
   return tools;
 }
 
@@ -39,14 +29,14 @@ describe("anotaciones de herramientas MCP", () => {
       if (s.additionalProperties) walk(s.additionalProperties, `${path}{}`);
       for (const k of ["anyOf", "oneOf", "allOf"]) for (const sub of (s[k] ?? []) as unknown[]) walk(sub, path);
     };
-    for (const tool of await listToolsFor({}, WITH_APPS)) walk(tool.inputSchema, tool.name);
+    for (const tool of await listToolsFor({}, true)) walk(tool.inputSchema, tool.name);
     expect(untyped).toEqual([]);
   });
 
   it("describe qué hace cada herramienta sin decirle a la IA cómo comportarse: eso va en las instrucciones", async () => {
     // El directorio de Claude rechaza descripciones con instrucciones de comportamiento o sobre otras herramientas.
     const imperative = /\b(you|your|call (it|this)|show|tell|talk|ask the person|follow|read it|never show|always|do not|don't)\b/i;
-    const tools = await listToolsFor({}, WITH_APPS);
+    const tools = await listToolsFor({}, true);
     const offending = tools.filter((t) => imperative.test(t.description ?? "")).map((t) => `${t.name}: ${t.description?.match(imperative)?.[0]}`);
     expect(offending).toEqual([]);
     const mentions = tools.flatMap((t) => tools.filter((o) => o.name !== t.name && (t.description ?? "").includes(o.name)).map((o) => `${t.name} → ${o.name}`));
@@ -57,7 +47,7 @@ describe("anotaciones de herramientas MCP", () => {
     const tools = await listToolsFor();
     expect(tools).toHaveLength(29);
     // Con MCP Apps, además, las tres herramientas que solo llama la vista.
-    const withApps = await listToolsFor({}, WITH_APPS);
+    const withApps = await listToolsFor({}, true);
     expect(withApps).toHaveLength(32);
     const appTools = byNameOf(withApps);
     expect(appTools.get("app_submit_grade")).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false });
@@ -116,25 +106,7 @@ describe("anotaciones de herramientas MCP", () => {
   });
 
   it("expone anotaciones válidas en las herramientas de medios cuando hay almacén multimedia", async () => {
-    const tools = await listToolsFor({
-      media: {
-        saveSvg: async () => ({ url: "https://media.mnemia.test/m/a", mimeType: "image/svg+xml" }),
-        createUploadLink: async () => ({
-          uploadUrl: "https://api.mnemia.test/v1/media/drop/t",
-          mediaUrl: "https://media.mnemia.test/m/c",
-          expiresAt: "2026-12-09T12:00:00.000Z",
-        }),
-        fileUpload: {
-          maxSizeBytes: 5 * 1024 * 1024,
-          prepareUpload: async () => ({
-            ok: true,
-            target: { fileId: "f1", url: "https://api.mnemia.test/v1/media/upload/t", credentials: "omit" },
-            requestState: "state-1",
-          }),
-          completeUpload: async () => ({ ok: true, media: { url: "https://media.mnemia.test/m/d", mimeType: "image/png" } }),
-        },
-      },
-    });
+    const tools = await listToolsFor({ media: FAKE_MEDIA });
     expect(tools).toHaveLength(32);
     const byName = new Map(tools.map((t) => [t.name, t.annotations]));
     expect(byName.get("save_diagram")).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });

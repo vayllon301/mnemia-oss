@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { createMcpHandler } from "@modelcontextprotocol/server";
+import { connectClient } from "./apps/test-support.js";
 import {
   asksForList,
   isBinaryChoicePrompt,
@@ -10,7 +9,7 @@ import {
   proposalWarnings,
   type ProposedIdea,
 } from "./proposal.js";
-import { createMnemiaServer, EXTRACT_IDEAS_GUIDE, SERVER_INSTRUCTIONS, serverInstructions } from "./server.js";
+import { EXTRACT_IDEAS_GUIDE, SERVER_INSTRUCTIONS, serverInstructions } from "./server.js";
 import { memoryStore } from "./store.js";
 
 const good: ProposedIdea = {
@@ -23,22 +22,9 @@ const good: ProposedIdea = {
 };
 
 async function connect() {
-  const store = memoryStore();
-  const handler = createMcpHandler(() => createMnemiaServer(store, { now: () => new Date("2026-12-07T09:00:00.000Z") }), {
-    responseMode: "auto",
-  });
-  const transport = new StreamableHTTPClientTransport(new URL("http://test.local/mcp"), {
-    fetch: (url, init) => handler.fetch(new Request(url, init)),
-  });
-  const client = new Client({ name: "test", version: "0.0.0" }, { versionNegotiation: { mode: "auto" } });
-  await client.connect(transport);
-  const tool = async (name: string, args: Record<string, unknown> = {}) => {
-    const r = await client.callTool({ name, arguments: args });
-    const text = (r.content as { type: string; text: string }[])[0]!.text;
-    return { isError: r.isError === true, data: r.isError ? text : JSON.parse(text) };
-  };
-  const notebook = (await tool("create_notebook", { title: "Arquitectura", language: "es" })).data as { id: string };
-  return { client, tool, store, notebook };
+  const ctx = await connectClient(memoryStore(), { server: { now: () => new Date("2026-12-07T09:00:00.000Z") } });
+  const notebook = (await ctx.tool("create_notebook", { title: "Arquitectura", language: "es" })).data as { id: string };
+  return { ...ctx, notebook };
 }
 
 describe("avisos de una propuesta", () => {

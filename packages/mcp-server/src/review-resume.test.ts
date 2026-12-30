@@ -2,27 +2,14 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { createMcpHandler } from "@modelcontextprotocol/server";
-import { createMnemiaServer } from "./server.js";
+import { connectClient } from "./apps/test-support.js";
 import { jsonFileStore, MAX_REVIEW_SESSIONS, memoryStore, STORE_VERSION, type Store } from "./store.js";
 import { decodeSessionRef, encodeSession, sessionFromWire } from "./review-session.js";
 
 let clock = new Date("2026-12-07T09:00:00.000Z");
 
 /** Un asistente conectado a la cuenta: cada uno es un cliente MCP distinto sobre el mismo almacén. */
-async function assistant(store: Store) {
-  const handler = createMcpHandler(() => createMnemiaServer(store, { now: () => clock }), { responseMode: "auto" });
-  const client = new Client({ name: "assistant", version: "0.0.0" }, { versionNegotiation: { mode: "auto" } });
-  await client.connect(
-    new StreamableHTTPClientTransport(new URL("http://test.local/mcp"), { fetch: (url, init) => handler.fetch(new Request(url, init)) }),
-  );
-  return async (name: string, args: Record<string, unknown> = {}) => {
-    const r = await client.callTool({ name, arguments: args });
-    const text = (r.content as { type: string; text: string }[])[0]!.text;
-    return { isError: r.isError === true, raw: text, data: r.isError ? text : JSON.parse(text) };
-  };
-}
+const assistant = async (store: Store) => (await connectClient(store, { server: { now: () => clock } })).tool;
 
 const ideas = [
   { title: "La mitocondria produce ATP", rubric: ["Por respiración celular"], topics: ["célula"], cards: [{ prompt: "¿Qué produce la mitocondria?", answer: "ATP" }] },

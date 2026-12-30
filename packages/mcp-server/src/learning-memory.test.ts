@@ -1,7 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { createMcpHandler } from "@modelcontextprotocol/server";
-import { createMnemiaServer } from "./server.js";
+import { connectClient } from "./apps/test-support.js";
 import { memoryStore, type Store } from "./store.js";
 import { LOW_RETRIEVABILITY } from "./learning-memory.js";
 import { goals } from "./pedagogy.js";
@@ -36,20 +34,7 @@ function counting(store: Store) {
   return { wrapped, reads };
 }
 
-async function connect(store: Store) {
-  const handler = createMcpHandler(() => createMnemiaServer(store, { now: () => clock }), { responseMode: "auto" });
-  const transport = new StreamableHTTPClientTransport(new URL("http://test.local/mcp"), {
-    fetch: (url, init) => handler.fetch(new Request(url, init)),
-  });
-  const client = new Client({ name: "test", version: "0.0.0" }, { versionNegotiation: { mode: "auto" } });
-  await client.connect(transport);
-  const tool = async (name: string, args: Record<string, unknown> = {}) => {
-    const r = await client.callTool({ name, arguments: args });
-    const text = (r.content as { type: string; text: string }[])[0]!.text;
-    return { isError: r.isError === true, text, data: r.isError ? text : JSON.parse(text) };
-  };
-  return { client, handler, tool };
-}
+const connect = (store: Store) => connectClient(store, { server: { now: () => clock } });
 
 const card = (prompt: string, answer: string) => ({ form: "recall" as const, prompt, answer });
 
@@ -127,7 +112,7 @@ async function seeded(store: Store = memoryStore(undefined, { now: () => clock }
   });
   const review = async (key: string, grade: string, extra: Record<string, unknown> = {}) => {
     const r = await tool("record_review", { ideaId: id[key], form: "recall", grade, ...extra });
-    expect(r.isError, r.text).toBe(false);
+    expect(r.isError, r.raw).toBe(false);
   };
   // Asentadas: descenso de gradiente, la pelota, el momento y Adam (fácil al primer repaso).
   at("2026-11-02T09:00:00.000Z");
@@ -194,12 +179,12 @@ function expectNoCards(text: string) {
 
 describe("memoria pedagógica en get_learning_context", () => {
   it("separa lo demostrado de lo estimado en prerrequisitos, huecos, confusiones y explicación, sobre dos cuadernos", async () => {
-    const { tool, id, store, client, handler, ml, math } = await seeded();
+    const { tool, id, store, client, close, ml, math } = await seeded();
     const before = { ideas: await store.listIdeas(), reviews: await store.listReviews() };
     const call = async (args: Record<string, unknown>) => {
       const r = await tool("get_learning_context", args);
-      expect(r.isError, r.text).toBe(false);
-      expectNoCards(r.text);
+      expect(r.isError, r.raw).toBe(false);
+      expectNoCards(r.raw);
       return r.data;
     };
 
@@ -268,12 +253,11 @@ describe("memoria pedagógica en get_learning_context", () => {
     // Solo lectura: ni ideas ni repasos cambian.
     expect(await store.listIdeas()).toEqual(before.ideas);
     expect(await store.listReviews()).toEqual(before.reviews);
-    await client.close();
-    await handler.close();
+    await close();
   });
 
   it("la probabilidad de recuerdo baja es una estimación y los fallos viejos salen de la ventana", async () => {
-    const { tool, id, store, client, handler } = await seeded();
+    const { tool, id, store, client, close } = await seeded();
     at("2027-08-01T09:00:00.000Z");
     const gaps = (await tool("get_learning_context", { goal: "gaps" })).data;
     const gd = gaps.items.find((i: Item) => i.id === id.gd);
@@ -284,14 +268,13 @@ describe("memoria pedagógica en get_learning_context", () => {
     expect(momentum.demonstrated).not.toHaveProperty("misses30d");
     expect((await tool("get_learning_context", { goal: "confusions" })).data.items).toEqual([]);
     await checkEvidence(store, gaps.items);
-    await client.close();
-    await handler.close();
+    await close();
   });
 
   it("con las explicaciones personalizadas apagadas no lee ideas ni repasos", async () => {
     const base = memoryStore(undefined, { now: () => clock });
     const { wrapped, reads } = counting(base);
-    const { tool, client, handler } = await seeded(wrapped);
+    const { tool, client, close } = await seeded(wrapped);
     await base.updateSettings({ personalizedExplanations: false });
     reads.ideas = 0;
     reads.reviews = 0;
@@ -312,19 +295,17 @@ describe("memoria pedagógica en get_learning_context", () => {
     expect(reads).toEqual({ ideas: 0, reviews: 0 });
     // Lo que la persona pide expresamente sigue disponible.
     expect((await tool("get_learning_context", { goal: "study" })).data).toHaveProperty("weak");
-    await client.close();
-    await handler.close();
+    await close();
   });
 
   it("desactivado, la IA no recibe la instrucción de usarlo ni los objetivos que no contestan", async () => {
     const store = memoryStore();
     const seen = async () => {
-      const { client, handler } = await connect(store);
+      const { client, close } = await connect(store);
       const tool = (await client.listTools()).tools.find((t) => t.name === "get_learning_context")!;
       const properties = tool.inputSchema.properties as Record<string, { enum?: string[]; default?: string }>;
       const instructions = client.getInstructions()!;
-      await client.close();
-      await handler.close();
+      await close();
       return { tool, properties, instructions };
     };
     const on = await seen();
@@ -345,11 +326,11 @@ describe("memoria pedagógica en get_learning_context", () => {
   });
 
   it("valida los argumentos y pagina", async () => {
-    const { tool, id, client, handler } = await seeded();
+    const { tool, id, client, close } = await seeded();
     const error = async (args: Record<string, unknown>) => {
       const r = await tool("get_learning_context", args);
       expect(r.isError, JSON.stringify(args)).toBe(true);
-      return r.text;
+      return r.raw;
     };
     expect(await error({ goal: "prerequisites" })).toContain("topic");
     expect(await error({ goal: "explain" })).toContain("topic");
@@ -366,7 +347,6 @@ describe("memoria pedagógica en get_learning_context", () => {
     // explain acota cada grupo aunque se pidan más.
     const explain = (await tool("get_learning_context", { goal: "explain", topic: "adam", limit: 2 })).data;
     expect(explain.avoidAssuming).toHaveLength(2);
-    await client.close();
-    await handler.close();
+    await close();
   });
 });

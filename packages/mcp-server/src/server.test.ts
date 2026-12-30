@@ -1,8 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { createMcpHandler } from "@modelcontextprotocol/server";
 import { createScheduler, newSchedulingState, replayReviews } from "@mnemia/scheduler";
-import { createMnemiaServer, SERVER_VERSION } from "./server.js";
+import { connectClient } from "./apps/test-support.js";
+import { SERVER_VERSION } from "./server.js";
 import { handleMcpRequest } from "./http.js";
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
@@ -23,18 +22,7 @@ let clock = new Date("2026-12-07T09:00:00.000Z");
 
 async function connect(store: Store = memoryStore()) {
   clock = new Date("2026-12-07T09:00:00.000Z");
-  const handler = createMcpHandler(() => createMnemiaServer(store, { now: () => clock }), { responseMode: "auto" });
-  const transport = new StreamableHTTPClientTransport(new URL("http://test.local/mcp"), {
-    fetch: (url, init) => handler.fetch(new Request(url, init)),
-  });
-  const client = new Client({ name: "test", version: "0.0.0" }, { versionNegotiation: { mode: "auto" } });
-  await client.connect(transport);
-  const tool = async (name: string, args: Record<string, unknown> = {}) => {
-    const r = await client.callTool({ name, arguments: args });
-    const text = (r.content as { type: string; text: string }[])[0]!.text;
-    return { isError: r.isError === true, data: r.isError ? text : JSON.parse(text) };
-  };
-  return { client, tool, store };
+  return { ...(await connectClient(store, { server: { now: () => clock } })), store };
 }
 
 const mitocondria = {
@@ -1028,10 +1016,10 @@ describe("servidor MCP", () => {
     // Un repaso nuevo falla como idea inexistente aunque su fecha sea anterior al borrado.
     clock = new Date("2026-12-08T15:30:00.000Z");
     const beforeDel = await tool("record_review", { reviewId: "rev-antes", ideaId: ids[0], cardId, grade: "good" });
-    expect(beforeDel).toEqual({ isError: true, data: `Idea ${ids[0]} does not exist.` });
+    expect(beforeDel).toMatchObject({ isError: true, data: `Idea ${ids[0]} does not exist.` });
     clock = new Date("2026-12-08T17:00:00.000Z");
     const afterDel = await tool("record_review", { reviewId: "rev-despues", ideaId: ids[0], cardId, grade: "good" });
-    expect(afterDel).toEqual({ isError: true, data: `Idea ${ids[0]} does not exist.` });
+    expect(afterDel).toMatchObject({ isError: true, data: `Idea ${ids[0]} does not exist.` });
     expect(await store.review({ id: "rev-store", ideaId: ids[0], cardId, grade: "good", reviewedAt: "2026-12-08T15:45:00.000Z" })).toEqual({
       ok: false,
       reason: "not_found",
@@ -1504,7 +1492,7 @@ describe("servidor MCP", () => {
         expect(await at("rev-b-antes", ideaB, "2026-12-09T10:30:00.000Z")).toEqual({ ok: false, reason: "not_active", status: "archived" });
         // Por MCP la fecha la pone el servidor: ahora la idea está archivada.
         clock = new Date("2026-12-09T12:00:00.000Z");
-        expect(await tool("record_review", { ideaId: ideaA, form: "recall", grade: "good" })).toEqual({
+        expect(await tool("record_review", { ideaId: ideaA, form: "recall", grade: "good" })).toMatchObject({
           isError: true,
           data: `Idea ${ideaA} is archived: it has to be restored before it can be reviewed.`,
         });
@@ -1523,7 +1511,7 @@ describe("servidor MCP", () => {
         }
         expect((await store.getIdea(ideaA))?.status).toBe("active");
         expect((await store.getIdea(ideaB))?.status).toBe("inbox");
-        expect(await tool("record_review", { ideaId: ideaB, form: "recall", grade: "good" })).toEqual({
+        expect(await tool("record_review", { ideaId: ideaB, form: "recall", grade: "good" })).toMatchObject({
           isError: true,
           data: `Idea ${ideaB} is in the inbox: it has to be accepted before it can be reviewed.`,
         });
