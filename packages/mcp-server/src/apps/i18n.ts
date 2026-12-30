@@ -1,4 +1,4 @@
-import { FailureReason, Form, Grade } from "@mnemia/format";
+import { FailureReason, Grade } from "@mnemia/format";
 import { formTexts } from "../person.js";
 
 /**
@@ -272,19 +272,8 @@ function fromForms(): Record<string, Row> {
   return out;
 }
 
-const FORM_KEYS: Record<Form, string> = {
-  recall: "Recordar",
-  explain: "Explicar",
-  apply: "Aplicar",
-  connect: "Conectar",
-  tell: "Contar",
-};
-
 /** Todas las claves, con sus cinco traducciones. */
 export const APP_TEXTS: Readonly<Record<string, Row>> = { ...FIXED, ...fromForms() };
-
-/** Nombre de cada forma en la tabla de textos. */
-export const APP_FORM_KEYS = FORM_KEYS;
 
 /** La tabla por idioma, como la lee la página. */
 export function textsByLanguage(): Record<AppLanguage, Record<string, string>> {

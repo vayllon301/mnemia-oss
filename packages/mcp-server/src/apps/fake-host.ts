@@ -121,13 +121,13 @@ export async function openApp(options: OpenAppOptions) {
   const doc = win.document;
 
   const text = () => doc.getElementById("app")?.textContent ?? "";
-  async function waitFor<T>(probe: () => T | null | undefined | false, what = "condition", ms = 3000): Promise<T> {
+  async function waitFor<T>(probe: () => T | null | undefined | false, what = "condition"): Promise<T> {
     const started = Date.now();
     for (;;) {
       const value = probe();
       if (value) return value;
       if (log.errors.length) throw log.errors[0];
-      if (Date.now() - started > ms) throw new Error(`Timed out waiting for ${what}. Page: ${text()}`);
+      if (Date.now() - started > 3000) throw new Error(`Timed out waiting for ${what}. Page: ${text()}`);
       await new Promise((r) => setTimeout(r, 5));
     }
   }
@@ -149,7 +149,6 @@ export async function openApp(options: OpenAppOptions) {
     win,
     doc,
     log,
-    toolResult,
     text,
     waitFor,
     button,
