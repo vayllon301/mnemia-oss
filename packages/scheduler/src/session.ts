@@ -194,14 +194,11 @@ function topicOf(idea: Idea): string {
   return idea.topics[0] ?? `notebook:${idea.notebookId}`;
 }
 
-/**
- * Reparte las ideas por temas y las saca por turnos, de forma que dos ideas
- * seguidas rara vez sean del mismo tema.
- */
-export function interleaveByTopic<T extends { idea: Idea }>(items: T[], limit = Infinity): T[] {
+/** Reparte los elementos por clave y los saca por turnos, de forma que dos seguidos rara vez tengan la misma. */
+export function interleaveBy<T>(items: readonly T[], keyOf: (item: T) => string, limit = Infinity): T[] {
   const buckets = new Map<string, T[]>();
   for (const item of items) {
-    const key = topicOf(item.idea);
+    const key = keyOf(item);
     const bucket = buckets.get(key);
     if (bucket) bucket.push(item);
     else buckets.set(key, [item]);
@@ -218,6 +215,11 @@ export function interleaveByTopic<T extends { idea: Idea }>(items: T[], limit = 
     active = nextActive;
   }
   return out;
+}
+
+/** `interleaveBy` por el tema de cada idea. */
+export function interleaveByTopic<T extends { idea: Idea }>(items: T[], limit?: number): T[] {
+  return interleaveBy(items, (item) => topicOf(item.idea), limit);
 }
 
 /**

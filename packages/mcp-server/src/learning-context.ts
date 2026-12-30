@@ -1,5 +1,5 @@
 import type { FailureReason, Notebook, Review } from "@mnemia/format";
-import { interleaveByTopic } from "@mnemia/scheduler";
+import { interleaveBy } from "@mnemia/scheduler";
 import { notebookHealthSteps, type CardTextCheck } from "./health.js";
 import { applyExercise, guides, pairExercise, type ActivityGoal } from "./pedagogy.js";
 import type { CardFlag, StoredIdea } from "./store.js";
@@ -9,24 +9,8 @@ type Goal = ActivityGoal;
 
 /** Intercala primero por cuaderno y, dentro de cada cuaderno, por tema, para que un cuaderno grande no tape al resto. */
 function interleaveAcrossNotebooks(items: StoredIdea[], limit: number): StoredIdea[] {
-  const byNotebook = new Map<string, StoredIdea[]>();
-  for (const item of items) {
-    const list = byNotebook.get(item.idea.notebookId);
-    if (list) list.push(item);
-    else byNotebook.set(item.idea.notebookId, [item]);
-  }
-  let active = [...byNotebook.values()].map((list) => interleaveByTopic(list, limit)).filter((q) => q.length > 0);
-  const out: StoredIdea[] = [];
-  for (let round = 0; active.length > 0 && out.length < limit; round++) {
-    const nextActive: StoredIdea[][] = [];
-    for (const q of active) {
-      out.push(q[round]!);
-      if (out.length >= limit) return out;
-      if (round + 1 < q.length) nextActive.push(q);
-    }
-    active = nextActive;
-  }
-  return out;
+  const byTopic = interleaveBy(items, ({ idea }) => `${idea.notebookId}\n${idea.topics[0] ?? ""}`);
+  return interleaveBy(byTopic, ({ idea }) => idea.notebookId, limit);
 }
 
 export function* learningContextSteps(
