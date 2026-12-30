@@ -69,6 +69,7 @@ export {
   serverCard,
   type ServerCardRemote,
 } from "./server-card.js";
+export { recordById } from "./record-by-id.js";
 export { outputSchemaFor, RESULT_CACHE_HINTS, STRUCTURED_TOOLS } from "./structured-output.js";
 export {
   ALLOWED_IMAGE_MIMES,

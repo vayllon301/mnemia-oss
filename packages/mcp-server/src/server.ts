@@ -75,6 +75,7 @@ import { learningContextSteps } from "./learning-context.js";
 import { AFTER_ADD_GUIDANCE, CAPTURE_INVITATION, CAPTURE_QUALITY, goals, INBOX_RULE, SAVING_GUIDANCE, UNPERSONALIZED_GOALS } from "./pedagogy.js";
 import { isMemoryGoal, learningMemory } from "./learning-memory.js";
 import { attachPedagogy } from "./skills.js";
+import { recordById } from "./record-by-id.js";
 import { createReviewSessions, isSessionFinished, reconcileForResume, sameSessionState, type SessionHandle } from "./review-store.js";
 import { RESULT_CACHE_HINTS, wantsStructuredOutput, withOutputSchema, withStructuredContent } from "./structured-output.js";
 import { guardToolScopes, type ToolScopeChallenge } from "./tool-scopes.js";
@@ -396,42 +397,8 @@ const MAX_INPUT_ENTRIES = 5000;
 const MAX_RUBRIC_POINTS = 50;
 const MAX_TOPICS = 50;
 
-// `z.record` en Zod copia claves con asignación (`out[k] = v`), lo que descarta `"__proto__"`.
-// Validamos las entradas propias y reconstruimos el objeto con `defineProperty` para conservarlas.
-const FailuresRecord = z
-  .unknown()
-  .superRefine((val, ctx) => {
-    if (typeof val !== "object" || val === null || Array.isArray(val)) {
-      ctx.addIssue({ code: "custom", message: "Expected an object with failures by idea id" });
-      return;
-    }
-    if (Object.keys(val).length > MAX_INPUT_ENTRIES) {
-      ctx.addIssue({ code: "custom", message: `At most ${MAX_INPUT_ENTRIES} ideas` });
-      return;
-    }
-    for (const [k, v] of Object.entries(val)) {
-      const parsedKey = Id.safeParse(k);
-      if (!parsedKey.success) {
-        for (const issue of parsedKey.error.issues) {
-          ctx.addIssue({ ...issue, path: [k, ...issue.path] });
-        }
-      }
-      const parsed = FailureCount.safeParse(v);
-      if (!parsed.success) {
-        for (const issue of parsed.error.issues) {
-          ctx.addIssue({ ...issue, path: [k, ...issue.path] });
-        }
-      }
-    }
-  })
-  .transform((val) => {
-    const out: Record<string, number> = {};
-    for (const [k, v] of Object.entries(val as Record<string, number>)) {
-      Object.defineProperty(out, k, { value: v, enumerable: true, writable: true, configurable: true });
-    }
-    return out;
-  })
-  // Sin esto, `z.unknown()` sale en el esquema JSON sin tipo y el directorio de Claude lo rechaza.
+// Sin `.meta`, `recordById` sale en el esquema JSON sin tipo y el directorio de Claude lo rechaza.
+const FailuresRecord = recordById(FailureCount, "Expected an object with failures by idea id", MAX_INPUT_ENTRIES)
   .meta({ type: "object", additionalProperties: { type: "integer", minimum: 0 } });
 
 const QueueInput = z.object({
@@ -449,42 +416,8 @@ function wireQueue(q: Pick<ReviewQueue, "pending" | "failures" | "answered">) {
   };
 }
 
-// Mapa seguro frente a claves como "__proto__" o "constructor": id de idea → updatedAt visto (o null si no tenía).
-const NullableTimestamp = Timestamp.nullable();
-
-const ExpectedUpdatedAtMap = z
-  .unknown()
-  .superRefine((val, ctx) => {
-    if (typeof val !== "object" || val === null || Array.isArray(val)) {
-      ctx.addIssue({ code: "custom", message: "Expected an object from idea id to updatedAt or null" });
-      return;
-    }
-    if (Object.keys(val).length > MAX_INPUT_ENTRIES) {
-      ctx.addIssue({ code: "custom", message: `At most ${MAX_INPUT_ENTRIES} ideas` });
-      return;
-    }
-    for (const [k, v] of Object.entries(val)) {
-      const parsedKey = Id.safeParse(k);
-      if (!parsedKey.success) {
-        for (const issue of parsedKey.error.issues) {
-          ctx.addIssue({ ...issue, path: [k, ...issue.path] });
-        }
-      }
-      const parsedVal = NullableTimestamp.safeParse(v);
-      if (!parsedVal.success) {
-        for (const issue of parsedVal.error.issues) {
-          ctx.addIssue({ ...issue, path: [k, ...issue.path] });
-        }
-      }
-    }
-  })
-  .transform((val) => {
-    const out: Record<string, string | null> = {};
-    for (const [k, v] of Object.entries(val as Record<string, string | null>)) {
-      Object.defineProperty(out, k, { value: v, enumerable: true, writable: true, configurable: true });
-    }
-    return out;
-  })
+// Id de idea → updatedAt visto (o null si no tenía).
+const ExpectedUpdatedAtMap = recordById(Timestamp.nullable(), "Expected an object from idea id to updatedAt or null", MAX_INPUT_ENTRIES)
   .meta({ type: "object", additionalProperties: { anyOf: [{ type: "string", format: "date-time" }, { type: "null" }] } });
 
 function missingExpectedVersions(
