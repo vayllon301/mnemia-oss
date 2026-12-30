@@ -1,14 +1,7 @@
 import type { Card, Form, Idea, IdeaStatus, Pace, Review } from "@mnemia/format";
-import {
-  DAILY_BUDGET_PRESETS,
-  DEFAULT_NEW_LIMIT,
-  LIGHT_SESSION_SIZE,
-  estimateLightMinutes,
-  newLimitForSession,
-} from "./light.js";
+import { forms } from "./attempts.js";
+import { DEFAULT_NEW_LIMIT, LIGHT_SESSION_SIZE, estimateLightMinutes, newLimitForSession } from "./light.js";
 import type { SchedulingState } from "./fsrs.js";
-
-export { DAILY_BUDGET_PRESETS, DEFAULT_NEW_LIMIT, LIGHT_SESSION_SIZE, newLimitForSession };
 
 /** Una idea con el progreso de una persona. */
 export interface ScheduledIdea {
@@ -245,13 +238,8 @@ export function buildSession(items: ScheduledIdea[], now = new Date(), options: 
   return orderSession(due, fresh, early, options.interleave ?? true, options.useLinks ?? false, prereqBefore);
 }
 
-const FORM_ORDER: Record<Form, number> = {
-  recall: 0,
-  explain: 1,
-  apply: 2,
-  connect: 3,
-  tell: 4,
-};
+/** Lugar de la forma de una tarjeta en la escalera, de la más sencilla a la más exigente. */
+const ladder = (c: Card) => forms.indexOf(c.form);
 
 /** Idea vencida que se resiste: reaprendiéndose o con dos o más fallos previos. */
 function isStruggling(item: ScheduledIdea): boolean {
@@ -326,7 +314,7 @@ function hasUnstartedPrereq(item: ScheduledIdea, activeById: ReadonlyMap<string,
 // nuevas sí necesita conocer todos los temas y prerrequisitos antes de aplicar ambos topes.
 function selectSession(
   items: ScheduledIdea[],
-  now: Date = new Date(),
+  now: Date,
   {
     limit = LIGHT_SESSION_SIZE,
     newLimit = DEFAULT_NEW_LIMIT,
@@ -448,7 +436,7 @@ function orderWithLinks(items: ScheduledIdea[], prereqBefore: ReadonlyMap<string
     visiting.add(id);
     for (const prereqId of prereqBefore.get(id) ?? []) {
       const prereq = byId.get(prereqId);
-      if (prereq && !emitted.has(prereqId) && !visiting.has(prereqId)) emit(prereq);
+      if (prereq) emit(prereq);
     }
     visiting.delete(id);
     emitted.add(id);
@@ -463,8 +451,8 @@ function orderSession(
   fresh: ScheduledIdea[],
   early: ScheduledIdea[],
   interleave: boolean,
-  useLinks = false,
-  prereqBefore: ReadonlyMap<string, string[]> = new Map(),
+  useLinks: boolean,
+  prereqBefore: ReadonlyMap<string, string[]>,
 ) {
   const orderedDue = interleave ? interleaveByTopic(due) : [...due];
   const finalDue = useLinks ? orderWithLinks(orderedDue, prereqBefore) : orderedDue;
@@ -492,7 +480,6 @@ function orderSession(
 export function pickCard(idea: Idea, state: SchedulingState, pace: Pace = "light"): Card {
   if (idea.cards.length === 1) return idea.cards[0]!;
   const settled = state.phase === "review";
-  const ladder = (c: Card) => FORM_ORDER[c.form];
   let candidates: Card[];
   if (!settled) {
     const recall = idea.cards.filter((c) => c.form === "recall");
@@ -582,11 +569,6 @@ export interface BridgeOptions {
    * Instante del repaso más reciente de cualquier idea de la cuenta (ver
    * `lastReviewedAt`). Si se omite (`undefined`), se toma el `state.lastReview`
    * más reciente de las candidatas; `null` indica que no hay repasos previos.
-   *
-   * Hipótesis: solo se puede reservar como puente una idea cuyo vencimiento
-   * (`state.due`) sea posterior a este instante. Si la persona ya repasó algo
-   * estando la idea vencida (por ejemplo tras saltarla en la sesión anterior),
-   * entra en `items` en forma `recall` y nunca queda atrapada sesión tras sesión.
    */
   lastReviewedAt?: Date | string | null;
 }
@@ -623,7 +605,6 @@ export function pickBridge(
       : options.lastReviewedAt !== undefined
         ? new Date(options.lastReviewedAt).getTime()
         : latestStateReviewMs(candidates, nowMs);
-  const ladder = (c: Card) => FORM_ORDER[c.form];
   let best: { item: ScheduledIdea; deepCards: Card[]; hasWritten: boolean } | undefined;
   for (const item of candidates) {
     if (item.status && item.status !== "active") continue;
@@ -636,9 +617,7 @@ export function pickBridge(
       .filter((c) => c.form === "explain" || c.form === "connect" || c.form === "tell")
       .sort((a, b) => ladder(a) - ladder(b));
     const hasWritten = writtenCards.length > 0;
-    const deepCards = hasWritten
-      ? writtenCards
-      : item.idea.cards.filter((c) => c.form === "apply").sort((a, b) => ladder(a) - ladder(b));
+    const deepCards = hasWritten ? writtenCards : item.idea.cards.filter((c) => c.form === "apply");
     if (deepCards.length === 0) continue;
     if (
       !best ||
@@ -786,9 +765,6 @@ export function planSession(
     allDue,
   );
 
-  // Hipótesis: solo reservamos puente si hay al menos otra idea en `items` y la
-  // candidata venció después del último repaso de la cuenta; si se salta tras
-  // repasar otras ideas, en la siguiente sesión ya no se reserva y entra en `items`.
   let bridgePick: BridgeSelection | undefined;
   if (pace === "light" && !hasExplicitBudget && !ahead && due.length + fresh.length >= 2 && recalledIds) {
     const fallbackLastReviewMs = lastReviewOpt === undefined ? latestStateReviewMs(items, now.getTime()) : undefined;
