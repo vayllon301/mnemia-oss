@@ -1,13 +1,5 @@
 import type { Grade } from "@mnemia/format";
 
-/**
- * Ritmo ligero: respuesta mental y autoevaluación con dos botones,
- * «Otra vez» (again) y «Bien» (good), con acceso discreto a «Difícil» y
- * «Fácil». Ver docs/adr/0003-ritmos-ligero-y-profundo.md.
- */
-export const LIGHT_PRIMARY_GRADES: readonly Grade[] = ["again", "good"];
-export const LIGHT_SECONDARY_GRADES: readonly Grade[] = ["hard", "easy"];
-
 export const GRADE_LABELS: Record<Grade, string> = {
   again: "Otra vez",
   hard: "Difícil",
