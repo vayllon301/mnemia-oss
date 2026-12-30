@@ -112,15 +112,13 @@ export function sniffImageBytes(bytes: Uint8Array): AllowedImageMime | undefined
   const ascii = (from: number, to: number) => String.fromCharCode(...bytes.subarray(from, to));
   if (bytes.length >= 12 && ascii(0, 4) === "RIFF" && ascii(8, 12) === "WEBP") return "image/webp";
   if (bytes.length >= 6 && (ascii(0, 6) === "GIF87a" || ascii(0, 6) === "GIF89a")) return "image/gif";
-  if (bytes.length > 0 && bytes.length <= MAX_SVG_BYTES) {
-    const head = new TextDecoder("utf-8", { fatal: false })
-      .decode(bytes.subarray(0, Math.min(bytes.length, 512)))
-      .replace(/^\uFEFF/, "")
-      .replace(/^\s*<\?xml\b[^?]*\?>/i, "")
-      .trimStart();
-    if (/^<svg[\s>/]/i.test(head)) return "image/svg+xml";
-  }
-  return undefined;
+  const head = new TextDecoder("utf-8", { fatal: false })
+    .decode(bytes.subarray(0, MAX_SVG_BYTES))
+    .replace(/^\uFEFF/, "")
+    .replace(/^\s*<\?xml\b[^?]*\?>/i, "")
+    .replace(/^(?:\s*<!--[\s\S]*?-->)+/, "")
+    .trimStart();
+  return /^<svg[\s>/]/i.test(head) ? "image/svg+xml" : undefined;
 }
 
 const u16be = (b: Uint8Array, i: number) => (b[i]! << 8) | b[i + 1]!;
@@ -399,7 +397,7 @@ export function sanitizeSvg(raw: string): SanitizedSvgResult {
   }
 
   const withoutComments = cleanedInput.replace(/<!--[\s\S]*?-->/g, "").trim();
-  if (withoutComments.includes("<!--") || withoutComments.includes("-->")) {
+  if (withoutComments.includes("<!--")) {
     return { ok: false, error: "The SVG diagram has malformed XML comments." };
   }
 

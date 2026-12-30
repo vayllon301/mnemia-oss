@@ -75,6 +75,11 @@ describe("SVG sanitizer, image sniffing, and pixel-bomb guard", () => {
     }
   });
 
+  it("keeps an arrow in a label and still rejects an unclosed comment", () => {
+    expect(sanitizeSvg(`<svg viewBox="0 0 10 10"><text x="1" y="1">A --> B</text></svg>`)).toMatchObject({ ok: true, text: "A --> B" });
+    expect(sanitizeSvg(`<svg viewBox="0 0 10 10"><!-- A</svg>`).ok).toBe(false);
+  });
+
   it("sniffs magic bytes and rejects pixel decompression bombs", () => {
     expect(sniffImageBytes(makePngHeader(800, 600))).toBe("image/png");
     expect(sniffImageBytes(new Uint8Array([0xff, 0xd8, 0xff, 0xe0]))).toBe("image/jpeg");
@@ -82,6 +87,11 @@ describe("SVG sanitizer, image sniffing, and pixel-bomb guard", () => {
     expect(sniffImageBytes(new TextEncoder().encode("GIF89a\x10\x00\x10\x00"))).toBe("image/gif");
     expect(sniffImageBytes(new TextEncoder().encode(`<?xml version="1.0"?><svg viewBox='0 0 10 10'/>`))).toBe("image/svg+xml");
     expect(sniffImageBytes(new TextEncoder().encode("<html>nope</html>"))).toBeUndefined();
+    // A drawing program's comment comes first, and a diagram over the limit is still an SVG: the caller says it is too large.
+    const commented = `<?xml version="1.0"?><!-- ${"Generator ".repeat(100)}--><!-- b -->\n<svg viewBox="0 0 10 10"/>`;
+    expect(sniffImageBytes(new TextEncoder().encode(commented))).toBe("image/svg+xml");
+    expect(sanitizeSvg(commented).ok).toBe(true);
+    expect(sniffImageBytes(new TextEncoder().encode(`<svg viewBox="0 0 10 10"><path d="${"M0 0".repeat(MAX_SVG_BYTES)}"/></svg>`))).toBe("image/svg+xml");
 
     expect(checkImageDimensions(makePngHeader(1200, 800), "image/png")).toEqual({ ok: true, width: 1200, height: 800 });
     expect(checkImageDimensions(makePngHeader(20_000, 20_000), "image/png").ok).toBe(false);
