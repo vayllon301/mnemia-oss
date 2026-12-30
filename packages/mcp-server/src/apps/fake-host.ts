@@ -53,10 +53,13 @@ export async function openApp(options: OpenAppOptions) {
       suppressInsecureJavaScriptEnvironmentWarning: true,
     },
   });
-  // happy-dom no maqueta: un tamaño fijo para que la página tenga algo que medir.
-  (win.HTMLElement.prototype as unknown as { getBoundingClientRect: () => unknown }).getBoundingClientRect = () => ({
-    x: 0, y: 0, top: 0, left: 0, right: 400, bottom: 321, width: 400, height: 321,
-  });
+  // happy-dom no maqueta: un tamaño fijo, más el relleno del propio elemento, para que la página tenga algo que medir.
+  (win.HTMLElement.prototype as unknown as { getBoundingClientRect: () => unknown }).getBoundingClientRect = function (this: {
+    style: { paddingTop: string; paddingBottom: string };
+  }) {
+    const height = 321 + (parseInt(this.style.paddingTop, 10) || 0) + (parseInt(this.style.paddingBottom, 10) || 0);
+    return { x: 0, y: 0, top: 0, left: 0, right: 400, bottom: height, width: 400, height };
+  };
 
   const parent = {
     postMessage(message: unknown) {

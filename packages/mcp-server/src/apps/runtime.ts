@@ -149,9 +149,10 @@ const RUNTIME = String.raw`
     if (c.indexOf("en") === 0) return "en";
     return null;
   }
+  M.hostLanguage = function () { return supported(ctx.locale); };
   /** Idioma de la interfaz: el del anfitrión si lo tenemos; si no, el del cuaderno; si no, inglés. */
   M.setLanguage = function (fallback) {
-    lang = supported(ctx.locale) || supported(fallback) || "en";
+    lang = M.hostLanguage() || supported(fallback) || "en";
     document.documentElement.lang = lang;
     return lang;
   };
@@ -335,14 +336,14 @@ const RUNTIME = String.raw`
       document.body.style.padding = [inset.top, inset.right, inset.bottom, inset.left].map(function (x) { return (Number(x) || 0) + "px"; }).join(" ");
     }
   };
-  M.context = function () { return ctx; };
 
   // ---- Tamaño: el anfitrión ajusta el alto del marco a lo que mide la página ----
   var lastSize = "";
   M.reportSize = function () {
-    var app = document.getElementById("app");
-    var height = Math.ceil(app.getBoundingClientRect().height + 2);
-    var width = Math.ceil(document.documentElement.scrollWidth || app.getBoundingClientRect().width);
+    // El cuerpo entero: lleva como relleno los márgenes seguros que pide el anfitrión.
+    var box = document.body.getBoundingClientRect();
+    var height = Math.ceil(box.height + 2);
+    var width = Math.ceil(document.documentElement.scrollWidth || box.width);
     var key = width + "x" + height;
     if (key === lastSize || height <= 2) return;
     lastSize = key;

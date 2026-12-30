@@ -99,6 +99,13 @@ const FIXED: Record<string, Row> = {
     "Une idée qui n’est plus active a été passée.",
     "Eine Idee, die nicht mehr aktiv ist, wurde übersprungen.",
   ),
+  "Este repaso ha avanzado en otra conversación.": row(
+    "This review moved on in another conversation.",
+    "Este repaso ha avanzado en otra conversación.",
+    "Esta revisão avançou em outra conversa.",
+    "Cette révision a avancé dans une autre conversation.",
+    "Diese Wiederholung ging in einem anderen Gespräch weiter.",
+  ),
   "Esta sesión ya no puede seguir: empieza otra.": row(
     "This session can't continue: start a new one.",
     "Esta sesión ya no puede seguir: empieza otra.",
