@@ -80,7 +80,7 @@ import { RESULT_CACHE_HINTS, wantsStructuredOutput, withOutputSchema, withStruct
 import { guardToolScopes, type ToolScopeChallenge } from "./tool-scopes.js";
 import { setupApps, type MnemiaAppsOptions } from "./apps/index.js";
 import { cardTextCheck, duplicateResultWarnings, proposalDuplicateSearch, repeatedPromptWarnings, type CardTextCheck } from "./health.js";
-import { registerVocabularyTools, VOCABULARY_TOOLS } from "./vocabulary.js";
+import { annotations, registerVocabularyTools, VOCABULARY_TOOLS } from "./vocabulary.js";
 import { cardWarnings, FORMS_NEEDING_ANSWER, proposalWarnings } from "./proposal.js";
 import { canOutline, countInNotebook, listOutlines, matchesExpectedUpdatedAt, nextUpdatedAt, reviewsFor, type NotebookCounts, type Settings, type Store, type StoredIdea, type StoreReviewInput } from "./store.js";
 
@@ -205,12 +205,14 @@ export interface MnemiaServerOptions {
 // Mismas reglas que el formato: lo que entra por aquí tiene que poder exportarse después.
 // Esquemas planos con superRefine para evitar duplicar `Media` en cada rama de `tools/list`.
 const FORMS_NEEDING_ANSWER_SET = new Set<Form>(FORMS_NEEDING_ANSWER);
+// Con `id`, el esquema publicado escribe `Media` una sola vez, en `$defs`.
+const MediaInput = Media.meta({ id: "Media" });
 const PromptMediaInput = z
-  .array(Media)
+  .array(MediaInput)
   .max(MAX_MEDIA_PER_CARD)
   .describe("Question-side HTTPS media (no spoilers)");
 const AnswerMediaInput = z
-  .array(Media)
+  .array(MediaInput)
   .max(MAX_MEDIA_PER_CARD)
   .describe("Answer-side HTTPS media shown after reveal");
 const CardInput = z
@@ -502,13 +504,13 @@ const TimeZoneInput = z.string().refine(isValidTimeZone, "Invalid IANA time zone
 const REPEAT_GAP = 3;
 
 function formatSessionItem(
-  { idea, state }: StoredIdea,
+  { idea, state }: ScheduledIdea,
   card: Card,
   pace: Pace,
   lapses: number,
   isBridge = false,
 ) {
-  const includeRubric = isBridge || pace === "deep" || card.answer === undefined;
+  const includeRubric = pace === "deep" || card.answer === undefined;
   return {
     ideaId: idea.id,
     title: idea.title,
@@ -606,11 +608,6 @@ function memoizeToolSchema<T extends z.ZodType>(schema: T): T {
   });
   return schema;
 }
-
-const UploadImageInputSchema = memoizeToolSchema(z.object({
-  file: UploadFileRuntimeSchema.omit({ data: true }),
-  alt: z.string().trim().max(400).optional().describe("Short accessible alt text for the image"),
-}));
 
 // Esquemas de entrada de las herramientas elevados a nivel de módulo para no reconstruirlos en cada petición.
 const GetLearningContextSchema = memoizeToolSchema(z.object({
@@ -745,31 +742,12 @@ const UpdateIdeaSchema = memoizeToolSchema(z.object({
   warningsReviewed: WarningsReviewed,
 }));
 
-const LinkIdeasSchema = memoizeToolSchema(z.object({
-  links: z
-    .array(
-      z.object({
-        from: Id.describe("Source idea id (the dependent in a prerequisite)"),
-        to: Id.describe("Target idea id (the prerequisite to know first)"),
-        type: LinkType,
-      }),
-    )
-    .min(1)
-    .max(100),
-}));
-
-const UnlinkIdeasSchema = memoizeToolSchema(z.object({
-  links: z
-    .array(
-      z.object({
-        from: Id.describe("Source idea id"),
-        to: Id.describe("Target idea id"),
-        type: LinkType,
-      }),
-    )
-    .min(1)
-    .max(100),
-}));
+const linkList = (from: string, to: string) =>
+  memoizeToolSchema(z.object({
+    links: z.array(z.object({ from: Id.describe(from), to: Id.describe(to), type: LinkType })).min(1).max(100),
+  }));
+const LinkIdeasSchema = linkList("Source idea id (the dependent in a prerequisite)", "Target idea id (the prerequisite to know first)");
+const UnlinkIdeasSchema = linkList("Source idea id", "Target idea id");
 
 const GetReviewSessionSchema = memoizeToolSchema(z.object({
   notebookId: Id.optional(),
@@ -865,34 +843,6 @@ function withoutPersonalizedGoals<T extends { inputSchema: Record<string, unknow
     description: learningContextDescription(),
     inputSchema: { ...tool.inputSchema, properties: { goal: { ...goal, enum: UNPERSONALIZED_GOALS }, ...properties } },
   };
-}
-
-function factorMediaDef(schema: Record<string, unknown>): Record<string, unknown> {
-  let mediaDef: Record<string, unknown> | undefined;
-  const visit = (node: unknown): unknown => {
-    if (Array.isArray(node)) return node.map(visit);
-    if (node === null || typeof node !== "object") return node;
-    const obj = node as Record<string, unknown>;
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(obj)) {
-      if ((k === "media" || k === "answerMedia") && v !== null && typeof v === "object" && !Array.isArray(v)) {
-        const arr = v as Record<string, unknown>;
-        if (arr.type === "array" && arr.items !== null && typeof arr.items === "object" && !Array.isArray(arr.items)) {
-          const itemObj = arr.items as Record<string, unknown>;
-          if (itemObj.type === "object" && itemObj.properties !== null && typeof itemObj.properties === "object") {
-            if (!mediaDef) mediaDef = itemObj;
-            out[k] = { ...arr, items: { $ref: "#/$defs/Media" } };
-            continue;
-          }
-        }
-      }
-      out[k] = visit(v);
-    }
-    return out;
-  };
-  const rewritten = visit(schema) as Record<string, unknown>;
-  if (!mediaDef) return rewritten;
-  return { ...rewritten, $defs: { ...(rewritten.$defs as Record<string, unknown> | undefined), Media: mediaDef } };
 }
 
 function uploadImageInputSchema(maxSizeBytes: number): Record<string, unknown> {
@@ -997,14 +947,7 @@ function createFilesExtension(fileUpload: NonNullable<MediaHost["fileUpload"]>):
             description:
               `Uploads an image from the chat or device (PNG, JPEG, WebP, GIF or SVG, up to ${maxMb} MiB) using the MCP files extension ` +
               "and returns a permanent HTTPS URL ready for `media` or `answerMedia` in add_ideas, add_cards or update_idea.",
-            inputSchema: UploadImageInputSchema,
-            annotations: {
-              title: "Upload image",
-              readOnlyHint: false,
-              destructiveHint: true,
-              idempotentHint: false,
-              openWorldHint: false,
-            },
+            annotations: annotations("Upload image", { destructive: true }),
           },
           async () => fail("upload_image requires support for the io.modelcontextprotocol/files extension."),
         );
@@ -1013,14 +956,10 @@ function createFilesExtension(fileUpload: NonNullable<MediaHost["fileUpload"]>):
       // Handles `upload_image` outside `McpServer` so `upload_required` and `-32021`/`-32602` pass through untouched.
       ctx.use("tools/call", async (request, context, next) => {
         const params = request.params as { name?: string; arguments?: Record<string, unknown> } | undefined;
-        if (params?.name !== "upload_image") return next(request, context);
-        if (!visible) {
-          throw new ProtocolError(ProtocolErrorCode.InvalidParams, "Tool upload_image not found");
-        }
+        if (params?.name !== "upload_image" || !visible) return next(request, context);
 
         try {
           const rawArgs = (params.arguments ?? {}) as Record<string, unknown>;
-          const rawFile = rawArgs.file as Record<string, unknown> | undefined;
           const parsed = UploadImageRuntimeSchema.safeParse(rawArgs);
           if (!parsed.success) {
             return fail(
@@ -1046,7 +985,7 @@ function createFilesExtension(fileUpload: NonNullable<MediaHost["fileUpload"]>):
           const canUpload =
             typeof declared.upload === "object" && declared.upload !== null && !Array.isArray(declared.upload);
 
-          if (!canUpload && file.size > 0 && rawFile?.data === undefined) {
+          if (!canUpload && file.size > 0) {
             throw new ProtocolError(
               ProtocolErrorCode.MissingRequiredClientCapability,
               "This app cannot send files to this connector, so the tool did not run.",
@@ -1127,7 +1066,6 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
   // En HTTP la versión viene en la cabecera; por stdio, la negociada al conectar.
   const structuredFor = (ctx: ServerContext) =>
     wantsStructuredOutput(ctx, opts.protocolVersion ?? server.server.getNegotiatedProtocolVersion());
-  const sessionsPersist = Boolean(store.saveReviewSession && store.getReviewSession && store.latestOpenReviewSession);
   if (opts.toolScopeChallenge) guardToolScopes(server, opts.toolScopeChallenge);
   const apps = setupApps(server, { store, version: SERVER_VERSION, options: opts.apps, protocolVersion: opts.protocolVersion });
 
@@ -1136,9 +1074,8 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
   const fileUpload = mediaHost?.fileUpload;
   const hasFileUpload = fileUpload !== undefined;
   const fileUploadVisible = hasFileUpload ? fileUpload.visible !== false : false;
-  const fileUploadPrivate = hasFileUpload ? Boolean(fileUpload.privateToolList) : false;
   const fileUploadMaxSizeBytes = hasFileUpload ? fileUpload.maxSizeBytes : 0;
-  const toolsListKey = `${Number(hasMedia)}:${Number(hasUploadLink)}:${Number(hasFileUpload)}:${Number(fileUploadVisible)}:${Number(fileUploadPrivate)}:${fileUploadMaxSizeBytes}`;
+  const toolsListKey = `${Number(hasMedia)}:${Number(hasUploadLink)}:${Number(hasFileUpload)}:${Number(fileUploadVisible)}:${fileUploadMaxSizeBytes}`;
 
   const offered = () => offeredFeatures(store, opts.offerVocabulary === true);
   for (const method of ["initialize", "server/discover"] as const) {
@@ -1156,26 +1093,20 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     // leyeron al publicar el conector.
     const uiMode = apps.listMode(context);
     const features = await offered();
-    const listKey = `${toolsListKey}:${Number(structured)}:${Number(sessionsPersist)}:${Number(apps.enabled)}:${Number(features.vocabulary)}:${Number(features.personalized)}:${uiMode}`;
+    const listKey = `${toolsListKey}:${Number(structured)}:${Number(sessions.persistent)}:${Number(apps.enabled)}:${Number(features.vocabulary)}:${Number(features.personalized)}:${uiMode}`;
     const cached = toolsListCache.get(listKey);
     if (cached) return cached;
-    const result = (await next(request, context)) as { tools?: Record<string, unknown>[] } & Record<string, unknown>;
-    if (!Array.isArray(result.tools)) return result;
+    const result = (await next(request, context)) as { tools: Record<string, unknown>[] } & Record<string, unknown>;
     const listed = features.vocabulary ? result.tools : result.tools.filter((tool) => !VOCABULARY_TOOLS.has(String(tool.name)));
     const tools = apps.filterTools(listed, uiMode).map((tool) => {
       if (tool.name === "upload_image" && fileUpload) {
         return { ...tool, inputSchema: uploadImageInputSchema(fileUpload.maxSizeBytes) };
       }
       const described = structured ? withOutputSchema(tool) : tool;
-      if (!described.inputSchema || typeof described.inputSchema !== "object") return described;
-      const compact = { ...described, inputSchema: factorMediaDef(compactSchema(described.inputSchema) as Record<string, unknown>) };
+      const compact = { ...described, inputSchema: compactSchema(described.inputSchema) as Record<string, unknown> };
       return tool.name === "get_learning_context" && !features.personalized ? withoutPersonalizedGoals(compact) : compact;
     });
-    const slimmed: Record<string, unknown> = {
-      ...result,
-      tools,
-      ...(fileUploadPrivate ? { cacheScope: "private" as const } : {}),
-    };
+    const slimmed = { ...result, tools };
     if (toolsListCache.size >= MAX_TOOLS_LIST_CACHE) {
       const oldest = toolsListCache.keys().next().value;
       if (oldest !== undefined) toolsListCache.delete(oldest);
@@ -1200,7 +1131,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       title: "Learning context",
       description: learningContextDescription(LEARNING_CONTEXT_PERSONALIZED),
       inputSchema: GetLearningContextSchema,
-      annotations: { title: "Learning context", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      annotations: annotations("Learning context", { readOnly: true, idempotent: true }),
     },
     async ({ goal, notebookId, focusId, topic, terms, limit, offset }) => {
       if (isMemoryGoal(goal)) {
@@ -1251,13 +1182,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       title: "Create notebook",
       description: "Creates a notebook, the container for a person's ideas, which can cover several topics. `language` is the language its ideas are written in, and its title and description are written in that language.",
       inputSchema: CreateNotebookSchema,
-      annotations: {
-        title: "Create notebook",
-        readOnlyHint: false,
-        destructiveHint: false,
-        idempotentHint: false,
-        openWorldHint: false,
-      },
+      annotations: annotations("Create notebook", {}),
     },
     async ({ title, description, language }) => {
       const notebook: Notebook = {
@@ -1278,13 +1203,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       title: "List notebooks",
       description:
         "Lists the notebooks with their optional description (`description`), the language their ideas are written in (`language`), how many active ideas they have, how many are due today and how many are waiting in the inbox.",
-      annotations: {
-        title: "List notebooks",
-        readOnlyHint: true,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
+      annotations: annotations("List notebooks", { readOnly: true, idempotent: true }),
     },
     async () => {
       const at = now();
@@ -1330,13 +1249,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       title: "List ideas",
       description: "Lists saved ideas without their questions, filtered by notebook, topic, status or text query, with optional pagination. Useful to find duplicates and ideas to link.",
       inputSchema: ListIdeasSchema,
-      annotations: {
-        title: "List ideas",
-        readOnlyHint: true,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
+      annotations: annotations("List ideas", { readOnly: true, idempotent: true }),
     },
     async ({ notebookId, topic, status, query, limit, offset }) => {
       if (notebookId && !(await store.getNotebook(notebookId))) return unknownNotebook(notebookId);
@@ -1356,7 +1269,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       );
       const flagged = countBy(await store.listCardFlags?.({ notebookId, active: true }), (f) => f.ideaId);
       const start = offset ?? 0;
-      const sliced = limit !== undefined ? filtered.slice(start, start + limit) : start > 0 ? filtered.slice(start) : filtered;
+      const sliced = filtered.slice(start, start + limit);
       return json(
         sliced.map(({ idea, state, status: ideaStatus, archivedFrom }) => ({
           id: idea.id,
@@ -1381,13 +1294,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       title: "View full ideas",
       description: "Returns full ideas by id: rubric, cards with their id and answer, links, status and version (`updatedAt`, or `null` if it has not been edited yet). It includes the answers, so it is for checking and correcting ideas, not for reviewing them.",
       inputSchema: GetIdeasSchema,
-      annotations: {
-        title: "View full ideas",
-        readOnlyHint: true,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
+      annotations: annotations("View full ideas", { readOnly: true, idempotent: true }),
     },
     async ({ ideaIds }) => {
       const ids = [...new Set(ideaIds)];
@@ -1426,13 +1333,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         "An idea is one statement; its cards ask about it in different forms, and each card's question makes sense on its own and has a single correct answer.",
       inputSchema: AddIdeasSchema,
       _meta: apps.toolMeta("inbox"),
-      annotations: {
-        title: "Add ideas",
-        readOnlyHint: false,
-        destructiveHint: false,
-        idempotentHint: false,
-        openWorldHint: false,
-      },
+      annotations: annotations("Add ideas", {}),
     },
     async ({ notebookId, provider, conversationTitle, ideas, warningsReviewed }) => {
       if (!(await store.getNotebook(notebookId))) return unknownNotebook(notebookId);
@@ -1531,13 +1432,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       description: "Lists the proposed ideas waiting in the inbox, in order of arrival, with their rubric, cards and version (`updatedAt`, or `null` if it has not been edited yet). Supports optional text filtering and pagination.",
       inputSchema: ListInboxSchema,
       _meta: apps.toolMeta("inbox"),
-      annotations: {
-        title: "View inbox",
-        readOnlyHint: true,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
+      annotations: annotations("View inbox", { readOnly: true, idempotent: true }),
     },
     async ({ notebookId, query, limit, offset }) => {
       if (notebookId && !(await store.getNotebook(notebookId))) return unknownNotebook(notebookId);
@@ -1550,7 +1445,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         .sort((a, b) => a.createdMs - b.createdMs);
       const total = filtered.length;
       const start = offset ?? 0;
-      const sliced = limit !== undefined ? filtered.slice(start, start + limit) : start > 0 ? filtered.slice(start) : filtered;
+      const sliced = filtered.slice(start, start + limit);
       return json({
         ideas: sliced.map(({ item: { idea, state, firstReviewFrom } }) => ({
           id: idea.id,
@@ -1576,13 +1471,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       title: "Accept ideas from the inbox",
       description: "Accepts inbox ideas the person approved, so that they become active and enter future review sessions. Pass `expectedUpdatedAt` (a map from each id in `ideaIds` to the `updatedAt` listed in the inbox, or `null`): an idea that changed in another session since then is not accepted and comes back in `stale`, because the person has not seen it as it is now. In clients that support forms the person ticks which ideas to accept; the rest stay in the inbox and come back in `notChosen`.",
       inputSchema: AcceptIdeasSchema,
-      annotations: {
-        title: "Accept ideas from the inbox",
-        readOnlyHint: false,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
+      annotations: annotations("Accept ideas from the inbox", { idempotent: true }),
     },
     async ({ ideaIds, expectedUpdatedAt }, ctx) => {
       const missing = missingExpectedVersions(ideaIds, expectedUpdatedAt);
@@ -1628,13 +1517,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       title: "Archive ideas",
       description: "Archives ideas the person asked to archive or confirmed, from the inbox or active, so that they stay out of review sessions. Ideas that already had reviews keep their history. With `expectedUpdatedAt` (the `updatedAt` seen, or `null`) and `expectedStatus: \"inbox\"`, an idea whose content changed or that already left the inbox in another session is not archived and comes back in `stale`.",
       inputSchema: ArchiveIdeasSchema,
-      annotations: {
-        title: "Archive ideas",
-        readOnlyHint: false,
-        destructiveHint: true,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
+      annotations: annotations("Archive ideas", { destructive: true, idempotent: true }),
     },
     async ({ ideaIds, expectedUpdatedAt, expectedStatus }) => {
       const missing = missingExpectedVersions(ideaIds, expectedUpdatedAt);
@@ -1656,26 +1539,11 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       title: "Restore archived ideas",
       description: "Restores archived ideas the person asked to restore or confirmed, returning each one to the status it was archived from (`active` if it had been accepted, `inbox` if it was archived from the inbox). Returns `restored` and `status`, which says where each idea went back to.",
       inputSchema: RestoreIdeasSchema,
-      annotations: {
-        title: "Restore archived ideas",
-        readOnlyHint: false,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
+      annotations: annotations("Restore archived ideas", { idempotent: true }),
     },
     async ({ ideaIds }) => {
       const entries = await store.restoreIdeas(ideaIds, { at: now().toISOString() });
-      const status: Record<string, "active" | "inbox"> = {};
-      for (const entry of entries) {
-        Object.defineProperty(status, entry.id, {
-          value: entry.status,
-          enumerable: true,
-          writable: true,
-          configurable: true,
-        });
-      }
-      return json({ restored: entries.map((e) => e.id), status });
+      return json({ restored: entries.map((e) => e.id), status: Object.fromEntries(entries.map((e) => [e.id, e.status])) });
     },
   );
 
@@ -1685,13 +1553,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       title: "View settings",
       description:
         "Returns the person's current settings: IANA time zone (`timeZone`, needed for the streak and for the first review on the next day) light session size (`sessionSize`) and the read-only personalizedExplanations preference.",
-      annotations: {
-        title: "View settings",
-        readOnlyHint: true,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
+      annotations: annotations("View settings", { readOnly: true, idempotent: true }),
     },
     async () => json(await store.getSettings()),
   );
@@ -1703,13 +1565,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       description:
         'Updates the person\'s settings: IANA time zone (`timeZone`, for example "Europe/Madrid", or `null` to remove it) and/or light session size (`sessionSize`, an integer between 1 and 100).',
       inputSchema: UpdateSettingsSchema,
-      annotations: {
-        title: "Change settings",
-        readOnlyHint: false,
-        destructiveHint: true,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
+      annotations: annotations("Change settings", { destructive: true, idempotent: true }),
     },
     async ({ timeZone, sessionSize }) => {
       const patch = {
@@ -1727,13 +1583,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       description: `Adds cards, new ways of asking about an existing idea (at most ${MAX_CARDS_PER_IDEA} cards per idea in total). Its progress does not change: what is scheduled is the idea. ` +
         '"recall" and "apply" cards carry their `answer`. `media` is shown with the question and `answerMedia` only after the person answers. It checks the cards for quality issues and media spoilers: if it returns warnings, nothing is saved.',
       inputSchema: AddCardsSchema,
-      annotations: {
-        title: "Add cards to an idea",
-        readOnlyHint: false,
-        destructiveHint: false,
-        idempotentHint: false,
-        openWorldHint: false,
-      },
+      annotations: annotations("Add cards to an idea", {}),
     },
     async ({ ideaId, cards, warningsReviewed }) => {
       const { promptUrls, allUrls } = collectMediaUrls([{ cards }]);
@@ -1742,7 +1592,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       if (!warningsReviewed) {
         const existingIdea = await store.getIdea(ideaId);
         if (!existingIdea) return fail(`Idea ${ideaId} does not exist.`);
-        const svgTextByUrl = promptUrls.length > 0 ? await resolveSvgTexts(mediaHost, promptUrls) : undefined;
+        const svgTextByUrl = await resolveSvgTexts(mediaHost, promptUrls);
         const warnings = [
           ...cardWarnings(`Idea ${ideaId}`, cards, { svgTextByUrl }),
           ...repeatedPromptWarnings(ideaId, cards, existingIdea.idea.cards),
@@ -1777,13 +1627,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       title: "Correct an idea",
       description: "Corrects an existing idea, for a change the person approved: its title, rubric, topics or cards. Whatever is not passed stays as it is, and the idea keeps its progress and its links. `expectedUpdatedAt` is the version that was read: if the idea changed since then, nothing is saved. `cards` replaces the whole list: a card with only its `id` stays as it is; one with its `id` and text is kept with that text, which replaces it entirely (including its `answer`); cards without an `id` are created and missing ones are retired. It checks the result the same way new ideas are checked: if it returns warnings, it has saved nothing.",
       inputSchema: UpdateIdeaSchema,
-      annotations: {
-        title: "Correct an idea",
-        readOnlyHint: false,
-        destructiveHint: true,
-        idempotentHint: false,
-        openWorldHint: false,
-      },
+      annotations: annotations("Correct an idea", { destructive: true }),
     },
     async ({ ideaId, title, rubric, topics, cards, expectedUpdatedAt, warningsReviewed }) => {
       if ([title, rubric, topics, cards].every((field) => field === undefined)) {
@@ -1892,7 +1736,9 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       if ("error" in outcome) return fail(outcome.error);
       if ("warnings" in outcome) return warningsFailure("update_idea", outcome.warnings);
       if (outcome.removedMedia.length > 0 && mediaHost?.onMediaRemoved) {
-        await Promise.resolve(mediaHost.onMediaRemoved(outcome.removedMedia)).catch(() => {});
+        await Promise.resolve(mediaHost.onMediaRemoved(outcome.removedMedia)).catch((err: unknown) => {
+          console.error("Could not clean up removed images", err instanceof Error ? err.message : "error");
+        });
       }
       return json({
         ideaId,
@@ -1913,13 +1759,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         "each other, without being either of the above. Contrast and related work both ways, and a pair has only one of the " +
         "two: if it is already contrast, related adds nothing, and marking it as contrast replaces related.",
       inputSchema: LinkIdeasSchema,
-      annotations: {
-        title: "Link ideas",
-        readOnlyHint: false,
-        destructiveHint: true,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
+      annotations: annotations("Link ideas", { destructive: true, idempotent: true }),
     },
     async ({ links }) => {
       if (links.some((l) => l.from === l.to)) return fail("An idea cannot be linked to itself.");
@@ -1963,13 +1803,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       title: "Remove links between ideas",
       description: "Removes links between ideas that the person asked to remove or confirmed, identified by the `from`, `to` and `type` they were created with. \"contrast\" and \"related\" links are removed from both ideas.",
       inputSchema: UnlinkIdeasSchema,
-      annotations: {
-        title: "Remove links between ideas",
-        readOnlyHint: false,
-        destructiveHint: true,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
+      annotations: annotations("Remove links between ideas", { destructive: true, idempotent: true }),
     },
     async ({ links }) => {
       const ids = [...new Set(links.flatMap((l) => [l.from, l.to]))];
@@ -2027,11 +1861,6 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
     if (!item) return { kind: "model" };
     const [notebook, failures] = await Promise.all([store.getNotebook(item.idea.notebookId), ideaFailures(ideaId)]);
     return { kind: "ask", request: askGrade(notebook?.language, failures + inSession > 0) };
-  }
-
-  function withPersonGrade<T extends { grade?: Grade | undefined; failureReason?: FailureReason | undefined }>(args: T, value: GradeAnswer): T {
-    const { failureReason: _ignored, ...rest } = args;
-    return { ...rest, grade: value.grade, ...(value.failureReason ? { failureReason: value.failureReason } : {}) } as T;
   }
 
   type PlanArgs = { notebookId?: string | undefined; limit?: number | undefined; pace: Pace; minutes?: 2 | 5 | 10 | undefined; allDue?: boolean | undefined };
@@ -2128,24 +1957,18 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       title: "Review session",
       description: 'Starts a review session: returns active due ideas ordered by recall probability and interleaved by topic, each with one card, plus the session `queue`. `card.media` goes with the question; `card.answer` and `card.answerMedia` reveal the answer. `light` pace is short (mental answer; optional `bridge` card outside `items`/`queue` for a settled idea due after the account\'s last review, recorded once with `bridge: true`, `pace: "deep"` and no `queue`). `deep` pace varies forms (written answer, default 50, max 100). Optional `minutes` (2, 5 or 10) or `allDue: true` (started due ideas only, max 100) bypasses `sessionSize` and returns `totalDue`, `hasMoreDue` and `estimatedMinutes`. When empty, `empty` reports `scheduled`, `nextDue` and `inbox`.',
       inputSchema: GetReviewSessionSchema,
-      annotations: {
-        title: "Review session",
-        readOnlyHint: true,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
+      annotations: annotations("Review session", { readOnly: true, idempotent: true }),
     },
     async ({ notebookId, limit, pace, minutes, allDue }) => {
       const plan = await planReview({ notebookId, limit, pace, minutes, allDue });
       if ("error" in plan) return plan.error;
       const { ideas, planned, failuresByIdea } = plan;
       const items = planned.items.map(({ entry, card }) =>
-        formatSessionItem(entry as StoredIdea, card, pace, failuresByIdea.get(entry.idea.id) ?? 0, false),
+        formatSessionItem(entry, card, pace, failuresByIdea.get(entry.idea.id) ?? 0, false),
       );
       const bridge = planned.bridge
         ? formatSessionItem(
-            planned.bridge.entry as StoredIdea,
+            planned.bridge.entry,
             planned.bridge.card,
             "deep",
             failuresByIdea.get(planned.bridge.entry.idea.id) ?? 0,
@@ -2213,7 +2036,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
           uniquePending.map((id): [string, IdeaStatus | "deleted"] => [id, ideasById.get(id)?.status ?? "deleted"]),
         );
       }
-      const reconciled = reconcileQueue(activeQueue, (id) => statusById!.get(id) ?? "deleted");
+      const reconciled = reconcileQueue(activeQueue, (id) => statusById!.get(id)!);
       activeQueue = reconciled.queue;
       removedFromQueue = reconciled.removed;
 
@@ -2351,20 +2174,16 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       title: "Record review",
       description: 'Records the person\'s grade for an active idea and reschedules it with FSRS (inbox, archived or deleted ideas are rejected). Optional unique `reviewId` (UUID, never a counter) makes identical retries idempotent (`duplicate: true`); reusing it for another review fails. With `queue`, reconciles active ideas (`removedFromQueue`), verifies `ideaId` is at the head and returns the updated queue and `nextIdeaId`. `bridge: true` uses `pace: "deep"` (or omitted) and no `queue`, ending the session (`sessionFinished: true`). Returns `feedback` (`repeatInSession`, `askWhy`).',
       inputSchema: RecordReviewSchema,
-      annotations: {
-        title: "Record review",
-        readOnlyHint: false,
-        destructiveHint: false,
-        idempotentHint: false,
-        openWorldHint: false,
-      },
+      annotations: annotations("Record review", {}),
     },
     async (args, ctx) => {
       const failures = args.queue?.failures;
       const asked = await personGrade(args.ideaId, failures && Object.hasOwn(failures, args.ideaId) ? failures[args.ideaId]! : 0, ctx);
       if (asked.kind === "ask") return asked.request;
       if (asked.kind === "declined") return json({ ideaId: args.ideaId, recorded: false, reason: "person_did_not_grade" });
-      const outcome = await recordReview(asked.kind === "answered" ? withPersonGrade(args, asked.value) : args);
+      const outcome = await recordReview(
+        asked.kind === "answered" ? { ...args, grade: asked.value.grade, failureReason: asked.value.failureReason } : args,
+      );
       return outcome.ok ? json(outcome.value) : outcome.error;
     },
   );
@@ -2530,13 +2349,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         'Starts a review session with hidden answers: returns only the first `question` (`prompt` and `media`) and an opaque `session`, without idea titles, answers or later cards. Same planning as the classic review session: `light` pace is short with a mental answer and may end with a bridge card in deep pace; `deep` pace varies forms with a written answer. Optional `minutes` (2, 5 or 10) or `allDue: true` (started due ideas only). When nothing is due, `empty` reports `scheduled`, `nextDue` and `inbox`.',
       inputSchema: GetReviewSessionSchema,
       _meta: apps.toolMeta("review"),
-      annotations: {
-        title: "Start review (hidden answers)",
-        readOnlyHint: true,
-        destructiveHint: false,
-        idempotentHint: false,
-        openWorldHint: false,
-      },
+      annotations: annotations("Start review (hidden answers)", { readOnly: true }),
     },
     async ({ notebookId, limit, pace, minutes, allDue }, ctx) => {
       const plan = await planReview({ notebookId, limit, pace, minutes, allDue });
@@ -2582,13 +2395,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       description:
         "Reveals the answer to the current question of a hidden-answer review session, for after the person has tried to answer: returns `answer` and `answerMedia`, the idea `title`, its `rubric` in deep pace or when the card has no answer of its own, and the updated `session` needed to record the grade. Records nothing.",
       inputSchema: RevealAnswerSchema,
-      annotations: {
-        title: "Reveal answer",
-        readOnlyHint: true,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
+      annotations: annotations("Reveal answer", { readOnly: true, idempotent: true }),
     },
     async ({ session }) => {
       const opened = await sessions.open(session);
@@ -2645,13 +2452,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       description:
         "Records the person's own grade for the current question of a hidden-answer review session once its answer has been revealed, reschedules the idea with FSRS and returns `feedback`, the next `question` and the updated `session` (`null` with `sessionFinished: true` at the end). The review id comes from the session, so a retry of the same step never records twice. In clients that support forms the person picks the grade in a form and `grade` is not used.",
       inputSchema: SubmitGradeSchema,
-      annotations: {
-        title: "Submit grade",
-        readOnlyHint: false,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
+      annotations: annotations("Submit grade", { idempotent: true }),
     },
     async ({ session, grade, failureReason, confidence }, ctx) => {
       const opened = await sessions.open(session);
@@ -2748,13 +2549,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
           "Resumes the most recent unfinished review session with hidden answers, including one started in another conversation or assistant. Returns its current `question` (`prompt` and `media`), an opaque `session`, `progress` and `startedAt`, without idea titles or answers. Ideas archived since then, or reviewed elsewhere after the session started, leave it (`removedFromQueue`). Sessions expire after a day without activity; with none open, `empty` says so.",
         inputSchema: ResumeReviewSchema,
         _meta: apps.toolMeta("review"),
-        annotations: {
-          title: "Resume review",
-          readOnlyHint: true,
-          destructiveHint: false,
-          idempotentHint: true,
-          openWorldHint: false,
-        },
+        annotations: annotations("Resume review", { readOnly: true, idempotent: true }),
       },
       async (_args, ctx) => {
         // Si otra conversación avanza la sesión mientras se pone al día, se vuelve a leer.
@@ -2805,13 +2600,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
       title: "Stats",
       description: "Summary of progress, weekly review highlights, streak (if there is a time zone in the settings), retention and calibration. Progress counts the first review per active idea, form and local day over 30 days. Weekly covers the last 7 local days with difficulty and spaced success examples. Optional practice suggestions exclude ideas due today or overdue.",
       _meta: apps.toolMeta("progress"),
-      annotations: {
-        title: "Stats",
-        readOnlyHint: true,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
+      annotations: annotations("Stats", { readOnly: true, idempotent: true }),
     },
     async () => {
       const [notebooks, ideas, reviews, settings, termReviews, paused] = await Promise.all([
@@ -2866,13 +2655,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         title: "Save SVG diagram",
         description: "Validates, sanitizes and hosts an SVG diagram (up to 32 KiB) and returns a permanent HTTPS URL for `media` or `answerMedia` on a card. The SVG needs a numeric `viewBox`. Cards are shown on a dark background, so a transparent background and clean strokes in #8FD1C7, #FFB38A, #F3EBDD or #FFE08A stay legible. Scripts, event handlers, styles and external links are rejected.",
         inputSchema: SaveDiagramSchema,
-        annotations: {
-          title: "Save SVG diagram",
-          readOnlyHint: false,
-          destructiveHint: false,
-          idempotentHint: false,
-          openWorldHint: false,
-        },
+        annotations: annotations("Save SVG diagram", {}),
       },
       async ({ svg, alt }) => {
         const checked = sanitizeSvg(svg);
@@ -2899,13 +2682,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
           title: "Create image upload link",
           description: "Creates a short-lived, single-use page where the person can paste or drop an image from the chat or their device (a photo, or an image generated or attached in the chat). Returns `uploadUrl`, the page for the person, and `mediaUrl`, the permanent URL the image has for `media` or `answerMedia` once it is uploaded.",
           inputSchema: CreateImageUploadLinkSchema,
-          annotations: {
-            title: "Create image upload link",
-            readOnlyHint: false,
-            destructiveHint: false,
-            idempotentHint: false,
-            openWorldHint: false,
-          },
+          annotations: annotations("Create image upload link", {}),
         },
         async ({ alt, side }) => {
           try {

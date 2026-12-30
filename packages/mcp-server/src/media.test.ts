@@ -52,6 +52,9 @@ describe("SVG sanitizer, image sniffing, and pixel-bomb guard", () => {
     expect(res.width).toBe(400);
     expect(res.height).toBe(200);
     expect(res.text).toBe("Cell schema ?");
+
+    const entities = sanitizeSvg(`<svg viewBox="0 0 9 9"><text>&#65;&#x42; &lt;&#1;&#xD800;&#x110000;C</text></svg>`);
+    expect(entities.ok && entities.text).toBe("AB <C");
   });
 
   it("rejects scripts, event handlers, foreignObject, image, use, style, external URLs, DOCTYPE, and oversized SVGs", () => {
@@ -150,7 +153,7 @@ describe("prompt spoiler warnings (SVG text, short answers, title/desc, and alt)
 });
 
 describe("MCP media tools, schemas, answerMedia, and io.modelcontextprotocol/files (2026-07-28)", () => {
-  function makeMediaHost(opts: { visible?: boolean; privateToolList?: boolean; failPrepare?: boolean } = {}) {
+  function makeMediaHost(opts: { visible?: boolean; failPrepare?: boolean } = {}) {
     const svgTexts = new Map<string, string>();
     const existing = new Set<string>();
     const removed: string[] = [];
@@ -184,7 +187,6 @@ describe("MCP media tools, schemas, answerMedia, and io.modelcontextprotocol/fil
       fileUpload: {
         maxSizeBytes: 5 * 1024 * 1024,
         ...(opts.visible !== undefined ? { visible: opts.visible } : {}),
-        ...(opts.privateToolList !== undefined ? { privateToolList: opts.privateToolList } : {}),
         async prepareUpload({ file }) {
           if (opts.failPrepare) throw new Error("secret internal s3 url https://secret.internal/sig=abc");
           const state = `state-${++seq}`;
@@ -214,7 +216,6 @@ describe("MCP media tools, schemas, answerMedia, and io.modelcontextprotocol/fil
     return {
       host,
       removed,
-      existing,
       markUploaded: (state: string) => {
         const s = staged.get(state);
         if (s) s.uploaded = true;
@@ -367,7 +368,7 @@ describe("MCP media tools, schemas, answerMedia, and io.modelcontextprotocol/fil
 
   it("completes io.modelcontextprotocol/files 2-step flow, gates visibility with cacheScope private, and hides internal exceptions", async () => {
     const store = memoryStore();
-    const { host, markUploaded } = makeMediaHost({ privateToolList: true });
+    const { host, markUploaded } = makeMediaHost();
 
     const rpc = (body: Record<string, unknown>, activeHost: MediaHost = host) => {
       const params = body.params as { name?: string } | undefined;
@@ -402,13 +403,18 @@ describe("MCP media tools, schemas, answerMedia, and io.modelcontextprotocol/fil
     expect(list.result.cacheScope).toBe("private");
 
     // When visible: false, upload_image is omitted from tools/list and rejected on tools/call.
-    const hiddenHost = makeMediaHost({ visible: false, privateToolList: true }).host;
+    const hiddenHost = makeMediaHost({ visible: false }).host;
     const hiddenList = (
       await (await rpc({ jsonrpc: "2.0", id: 3, method: "tools/list", params: { _meta: baseMeta } }, hiddenHost)).json()
     ) as any;
     expect(hiddenList.result.tools.some((t: any) => t.name === "upload_image")).toBe(false);
-
     const fileArg = { id: "file-1", name: "schema.png", mimeType: "image/png", size: 1234 };
+    const hiddenCall = await rpc(
+      { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "upload_image", arguments: { file: fileArg }, _meta: baseMeta } },
+      hiddenHost,
+    );
+    expect(((await hiddenCall.json()) as any).error).toEqual({ code: -32602, message: "Tool upload_image not found" });
+
     const withCapMeta = {
       "io.modelcontextprotocol/protocolVersion": "2026-07-28",
       "io.modelcontextprotocol/clientCapabilities": {

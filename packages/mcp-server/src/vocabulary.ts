@@ -9,6 +9,15 @@ const MAX_TERMS_PER_CALL = 30;
 const json = (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value) }] });
 const fail = (message: string) => ({ content: [{ type: "text" as const, text: message }], isError: true });
 
+/** Anotaciones de una herramienta, con las que cada cliente decide qué confirma con la persona. */
+export const annotations = (title: string, hints: { readOnly?: boolean; destructive?: boolean; idempotent?: boolean }) => ({
+  title,
+  readOnlyHint: hints.readOnly ?? false,
+  destructiveHint: hints.destructive ?? false,
+  idempotentHint: hints.idempotent ?? false,
+  openWorldHint: false,
+});
+
 const ListTerms = z.object({
   notebookId: Id.optional(),
   status: TermStatus.optional().describe('"proposed" (waiting for the person\'s decision) or "active" (in the vocabulary)'),
@@ -78,13 +87,6 @@ export const VOCABULARY_TOOLS: ReadonlySet<string> = new Set([
 export function registerVocabularyTools(server: McpServer, store: Store, now: () => Date): void {
   const vocabulary = store.vocabulary;
   if (!vocabulary) return;
-  const annotations = (title: string, hints: { readOnly?: boolean; destructive?: boolean; idempotent?: boolean }) => ({
-    title,
-    readOnlyHint: hints.readOnly ?? false,
-    destructiveHint: hints.destructive ?? false,
-    idempotentHint: hints.idempotent ?? false,
-    openWorldHint: false,
-  });
   const missing = (id: string) => fail(`Notebook ${id} does not exist. Pass its id, not its title.`);
 
   server.registerTool(

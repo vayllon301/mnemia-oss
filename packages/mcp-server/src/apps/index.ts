@@ -8,6 +8,7 @@ import {
 import { z } from "zod";
 import { FailureReason, Grade, Id, Timestamp } from "@mnemia/format";
 import type { Store } from "../store.js";
+import { annotations } from "../vocabulary.js";
 import { INBOX_SCRIPT } from "./inbox.js";
 import { PROGRESS_SCRIPT } from "./progress.js";
 import { REVIEW_SCRIPT } from "./review.js";
@@ -16,15 +17,14 @@ import { appDocument, MCP_APP_MIME } from "./runtime.js";
 /**
  * MCP Apps (extensión `io.modelcontextprotocol/ui`, especificación 2026-01-26): interfaz de Mnemia dentro del chat.
  *
- * - Tres páginas como recursos `ui://` (repaso, bandeja y progreso), enlazadas desde `start_review`, `list_inbox`,
- *   `add_ideas` y `get_stats` con `_meta.ui.resourceUri`.
+ * - Tres páginas como recursos `ui://` (repaso, bandeja y progreso), enlazadas desde `start_review`, `resume_review`,
+ *   `list_inbox`, `add_ideas` y `get_stats` con `_meta.ui.resourceUri`.
  * - Herramientas que solo puede llamar la página (`_meta.ui.visibility: ["app"]`): calificar, aceptar y archivar.
  *   La pulsación de la persona en la página es la decisión, así que no abren el formulario de la persona.
  * - ChatGPT habla el mismo puente; se añaden además sus claves de compatibilidad documentadas (`openai/*`).
  */
 
 export { MCP_APP_MIME, MCP_APPS_PROTOCOL_VERSION } from "./runtime.js";
-export { APP_LANGUAGES, APP_TEXTS } from "./i18n.js";
 
 /** Identificador de la extensión MCP Apps en las capacidades del cliente. */
 export const UI_EXTENSION_ID = "io.modelcontextprotocol/ui";
@@ -151,11 +151,7 @@ const AppSubmitGradeSchema = z.object({
 const AppIdeasSchema = z.object({ ideas: AppVersions });
 
 function versionMap(ideas: readonly { id: string; updatedAt: string | null }[]) {
-  const out: Record<string, string | null> = {};
-  for (const { id, updatedAt } of ideas) {
-    Object.defineProperty(out, id, { value: updatedAt, enumerable: true, writable: true, configurable: true });
-  }
-  return { ideaIds: [...new Set(ideas.map((i) => i.id))], expectedUpdatedAt: out };
+  return { ideaIds: [...new Set(ideas.map((i) => i.id))], expectedUpdatedAt: Object.fromEntries(ideas.map((i) => [i.id, i.updatedAt])) };
 }
 
 export interface AppsSetup {
@@ -204,7 +200,6 @@ export function setupApps(
     };
   }
   const origins = validOrigins(deps.options?.mediaOrigins);
-  const page = (app: AppName) => cachedPage(app, version);
   const supportOf = (ctx: ServerContext | undefined) => uiSupport(server, ctx, protocolVersion);
   const resourceMeta = {
     ui: { prefersBorder: true, ...(origins.length > 0 ? { csp: { resourceDomains: origins } } : {}) },
@@ -218,7 +213,7 @@ export function setupApps(
       `app_${app}`,
       uri,
       { title: APP_INFO[app].title, description: APP_INFO[app].description, mimeType: MCP_APP_MIME, _meta: resourceMeta },
-      async () => ({ contents: [{ uri, mimeType: MCP_APP_MIME, text: page(app), _meta: resourceMeta }] }),
+      async () => ({ contents: [{ uri, mimeType: MCP_APP_MIME, text: cachedPage(app, version), _meta: resourceMeta }] }),
     );
   }
 
@@ -276,7 +271,7 @@ export function setupApps(
           description:
             "Records the grade the person picked in Mnemia's review view for the current question of a hidden-answer review session, once its answer has been revealed, reschedules the idea with FSRS and returns the next question. Only the review view calls it.",
           inputSchema: AppSubmitGradeSchema,
-          annotations: { title: "Grade from the review view", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+          annotations: annotations("Grade from the review view", { idempotent: true }),
           _meta: appToolMeta,
         },
         async (args, ctx) => {
@@ -291,7 +286,7 @@ export function setupApps(
           description:
             "Accepts the inbox ideas the person ticked in Mnemia's inbox view, so that they become active and enter future review sessions. An idea whose version changed since the view loaded it is not accepted and comes back in `stale`. Only the inbox view calls it.",
           inputSchema: AppIdeasSchema,
-          annotations: { title: "Accept ideas from the inbox view", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+          annotations: annotations("Accept ideas from the inbox view", { idempotent: true }),
           _meta: appToolMeta,
         },
         async ({ ideas }, ctx) => {
@@ -306,7 +301,7 @@ export function setupApps(
           description:
             "Archives the inbox ideas the person ticked in Mnemia's inbox view, so that they stay out of review sessions. An idea whose version changed or that already left the inbox since the view loaded it is not archived and comes back in `stale`. Only the inbox view calls it.",
           inputSchema: AppIdeasSchema,
-          annotations: { title: "Archive ideas from the inbox view", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+          annotations: annotations("Archive ideas from the inbox view", { destructive: true, idempotent: true }),
           _meta: appToolMeta,
         },
         async ({ ideas }, ctx) => {

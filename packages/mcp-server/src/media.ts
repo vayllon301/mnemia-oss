@@ -31,7 +31,7 @@ export interface StoredMediaRef {
   mimeType: AllowedImageMime;
   width?: number | undefined;
   height?: number | undefined;
-  /** Visible text extracted from an SVG diagram (used to detect prompt spoilers). */
+  /** Visible text extracted from an SVG diagram; `upload_image` returns its start to the AI as `textPreview`. */
   svgText?: string | undefined;
 }
 
@@ -68,16 +68,13 @@ export interface MediaHost {
   /** Called when `update_idea` drops media URLs from an idea so unreferenced assets can be pruned. */
   onMediaRemoved?(removedUrls: readonly string[]): Promise<void> | void;
   /**
-   * Support for the `io.modelcontextprotocol/files` out-of-band upload extension.
-   * When `advertise` is true (default), `server/discover` advertises the extension; `visible` controls
-   * whether `upload_image` is listed for this specific caller (supports Anthropic test-account rollout).
+   * Support for the `io.modelcontextprotocol/files` out-of-band upload extension. `visible` controls whether
+   * `upload_image` is listed for this specific caller (supports Anthropic test-account rollout).
    */
   fileUpload?: {
     maxSizeBytes: number;
     /** Whether `upload_image` appears in `tools/list` for this account (defaults to `true`). */
     visible?: boolean;
-    /** Marks `tools/list` responses as `cacheScope: "private"` when visibility varies per account. */
-    privateToolList?: boolean;
     prepareUpload(input: {
       toolName: string;
       args: Record<string, unknown>;
@@ -328,19 +325,10 @@ const NAMED_ENTITIES: Record<string, string> = {
 
 function decodeXmlEntities(value: string): string {
   return value.replace(/&(#x[0-9a-fA-F]+|#\d+|[a-zA-Z]+);/g, (full, body: string) => {
-    if (body.startsWith("#x") || body.startsWith("#X")) {
-      const code = Number.parseInt(body.slice(2), 16);
-      if (Number.isInteger(code) && code >= 0x20 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff)) {
-        return String.fromCodePoint(code);
-      }
-      return "";
-    }
     if (body.startsWith("#")) {
-      const code = Number.parseInt(body.slice(1), 10);
-      if (Number.isInteger(code) && code >= 0x20 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff)) {
-        return String.fromCodePoint(code);
-      }
-      return "";
+      const code = body[1] === "x" ? Number.parseInt(body.slice(2), 16) : Number.parseInt(body.slice(1), 10);
+      const valid = code >= 0x20 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff);
+      return valid ? String.fromCodePoint(code) : "";
     }
     return NAMED_ENTITIES[body.toLowerCase()] ?? full;
   });
@@ -379,7 +367,6 @@ export type SanitizedSvgResult =
 export function sanitizeSvg(raw: string): SanitizedSvgResult {
   const withoutBom = raw.replace(/^\uFEFF/, "");
   const byteLength = Buffer.byteLength(withoutBom, "utf8");
-  if (byteLength === 0) return { ok: false, error: "The SVG diagram is empty." };
   if (byteLength > MAX_SVG_BYTES) {
     return { ok: false, error: `The SVG diagram is ${byteLength} bytes and the maximum is ${MAX_SVG_BYTES} bytes.` };
   }
@@ -517,7 +504,6 @@ export function sanitizeSvg(raw: string): SanitizedSvgResult {
         if (canonical !== "svg" || decodedVal !== "http://www.w3.org/2000/svg") {
           return { ok: false, error: 'The xmlns attribute on <svg> must be "http://www.w3.org/2000/svg".' };
         }
-        attrs.set("xmlns", "http://www.w3.org/2000/svg");
         continue;
       }
       if (FORBIDDEN_VALUE.test(decodedVal)) {
