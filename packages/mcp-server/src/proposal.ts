@@ -291,7 +291,8 @@ function isBinaryChoiceNorm(prompt: string, promptNfc: string, normAns: string):
   const stripped = normAns.replace(LEADING_ARTICLE, "");
   const ansForms = stripped !== normAns && stripped.length >= 2 && !STOPWORDS.has(stripped) ? [normAns, stripped] : [normAns];
 
-  const connector = PORTUGUESE_CUE.test(promptNfc) ? CHOICE_CONNECTOR_NO_O : CHOICE_CONNECTOR_WITH_O;
+  // «¿» solo se usa en español, donde «dos» es un número y «o» une las opciones.
+  const connector = !promptNfc.includes("¿") && PORTUGUESE_CUE.test(promptNfc) ? CHOICE_CONNECTOR_NO_O : CHOICE_CONNECTOR_WITH_O;
   for (const clause of prompt.split(/[:;,.!?\n—–]+/)) {
     connector.lastIndex = 0;
     let match: RegExpExecArray | null;

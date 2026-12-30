@@ -93,6 +93,7 @@ describe("avisos de una propuesta", () => {
     expect(isBinaryChoicePrompt("TCP or UDP: which guarantees ordered delivery?", "TCP")).toBe(true);
     expect(isBinaryChoicePrompt("¿Qué consume más memoria: un proceso o un hilo?", "Un proceso.")).toBe(true);
     expect(isBinaryChoicePrompt("A memória é volátil ou persistente?", "Volátil.")).toBe(true);
+    expect(isBinaryChoicePrompt("¿Cuál de los dos protocolos garantiza el orden: TCP o UDP?", "TCP")).toBe(true);
     expect(isBinaryChoicePrompt("Ist TCP zustandslos oder zustandsbehaftet?", "Zustandsbehaftet.")).toBe(true);
 
     // No avisa si la respuesta explica el porqué, si no elige una opción del enunciado, o con el artículo "o" en portugués.
