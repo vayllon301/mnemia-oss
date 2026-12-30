@@ -208,6 +208,41 @@ describe("app de la bandeja", () => {
     await app.close();
     await close();
   });
+
+  it("guarda por tandas una selección grande y, al vaciar la lista, trae las que quedaban", async () => {
+    const { store, clock, notebook } = await seededStore();
+    const { client, tool, close } = await connectClient(store, { ui: true, server: { now: () => clock.now } });
+    for (const n of [100, 30]) {
+      const ideas = Array.from({ length: n }, (_, i) => ({ ...RIBOSOMA, title: `Idea ${n}-${i}` }));
+      await tool("add_ideas", { notebookId: notebook.id, ideas, warningsReviewed: true });
+    }
+    const app = await openApp({ client, uri: APP_URIS.inbox, tool: { name: "list_inbox", arguments: { limit: 120 } } });
+    const all = await app.waitFor(() => app.doc.getElementById("pick-all") as unknown as { click(): void } | null, "select all");
+    expect(app.text()).toContain("Y 10 más en la bandeja.");
+    all.click();
+    await app.click("Aceptar seleccionadas");
+    await app.waitFor(() => app.text().includes("120 aceptadas"), "accepted in batches");
+    expect(app.doc.querySelectorAll("input[type=checkbox]")).toHaveLength(11);
+    expect(app.text()).not.toContain("más en la bandeja");
+    expect(app.text()).not.toContain("La bandeja está vacía");
+    expect((await tool("list_inbox")).data.total).toBe(10);
+    await app.close();
+    await close();
+  });
+
+  it("sin idioma del anfitrión usa el del cuaderno aunque no se guarde nada o la bandeja esté vacía", async () => {
+    const { store, clock, notebook } = await seededStore();
+    const { client, close } = await connectClient(store, { ui: true, server: { now: () => clock.now } });
+    const hostContext = { locale: undefined };
+    const blocked = { name: "add_ideas", arguments: { notebookId: notebook.id, ideas: [CLOROPLASTO] } };
+    const bad = await openApp({ client, uri: APP_URIS.inbox, tool: blocked, hostContext });
+    await bad.waitFor(() => bad.text().includes("No se ha guardado nada."), "nothing saved");
+    await bad.close();
+    const empty = await openApp({ client, uri: APP_URIS.inbox, tool: { name: "list_inbox" }, hostContext });
+    await empty.waitFor(() => empty.text().includes("La bandeja está vacía"), "empty inbox");
+    await empty.close();
+    await close();
+  });
 });
 
 describe("app de progreso", () => {
