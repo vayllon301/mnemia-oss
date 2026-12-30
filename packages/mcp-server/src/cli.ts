@@ -70,7 +70,7 @@ if (!args.http) {
     ...options,
     store,
     ...(token ? { token } : {}),
-    ...(local ? { allowedHosts: loopbackHosts(port) } : {}),
+    ...(local ? { allowedHosts: loopbackHosts(port, hostname) } : {}),
     allowedOrigins,
   });
   serve({ fetch, port, hostname }, (info) => {

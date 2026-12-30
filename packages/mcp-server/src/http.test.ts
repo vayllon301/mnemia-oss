@@ -5,7 +5,7 @@ import { memoryStore } from "./store.js";
 
 const BASE = "http://127.0.0.1:3333/mcp";
 
-function setup(opts: { token?: string; allowedOrigins?: string[] } = {}) {
+function setup(opts: { token?: string; allowedOrigins?: string[]; allowedHosts?: string[] } = {}) {
   const handler = createMcpFetchHandler({ store: memoryStore(), allowedHosts: loopbackHosts(3333), ...opts });
   // El cliente del SDK llama a este fetch en lugar de abrir un puerto.
   const fetch = (input: string | URL | Request, init?: RequestInit) => {
@@ -76,6 +76,8 @@ describe("MCP por HTTP", () => {
     expect((await handler(post({ origin: "https://evil.example" }))).status).toBe(403);
     expect((await handler(post({ origin: "https://app.mnemia.app" }))).status).toBe(200);
     expect((await handler(post({ host: "LOCALHOST:3333" }))).status).toBe(200);
+    const other = setup({ allowedHosts: loopbackHosts(3333, "127.0.0.2") }).handler;
+    expect((await other(post({ host: "127.0.0.2:3333" }))).status).toBe(200);
   });
 
   it("responde 405 a GET y 404 fuera de /mcp", async () => {

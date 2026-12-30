@@ -208,9 +208,9 @@ export function createMcpFetchHandler(options: McpHttpOptions): (request: Reques
   };
 }
 
-/** Hosts válidos para un servidor que escucha en loopback en `port`. */
-export function loopbackHosts(port: number): string[] {
-  return ["localhost", "127.0.0.1", "[::1]"].flatMap((h) => [h, `${h}:${port}`]);
+/** Hosts válidos para un servidor que escucha en loopback en `port`; `hostname`, si no es la dirección habitual. */
+export function loopbackHosts(port: number, hostname = "127.0.0.1"): string[] {
+  return ["localhost", "127.0.0.1", "[::1]", hostname].flatMap((h) => [h, `${h}:${port}`]);
 }
 
 /**
