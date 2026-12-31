@@ -1,6 +1,7 @@
 import type { Grade, Term, TermPrompt } from "@mnemia/format";
 import { compareCodePoints } from "./compare.js";
 import type { SchedulingState } from "./fsrs.js";
+import { interleaveBy } from "./session.js";
 
 /**
  * Repaso de vocabulario: términos sueltos (una palabra o unas siglas y su
@@ -63,28 +64,12 @@ function shuffled<T>(entries: readonly T[], random: () => number): T[] {
   return out;
 }
 
-/** Reparte los términos para que dos del mismo cuaderno vayan seguidos solo si no hay de otro (intercalado). */
-function interleave<T extends ScheduledTerm>(entries: readonly T[]): T[] {
-  const byNotebook = new Map<string, T[]>();
-  for (const e of entries) {
-    const own = byNotebook.get(e.term.notebookId);
-    if (own) own.push(e);
-    else byNotebook.set(e.term.notebookId, [e]);
-  }
-  const lists = [...byNotebook.values()];
-  const out: T[] = [];
-  for (let i = 0; out.length < entries.length; i += 1) {
-    for (const list of lists) if (i < list.length) out.push(list[i]!);
-  }
-  return out;
-}
-
 /**
- * Términos de una sesión. Al repasar, primero los empezados que tocan, del más
- * atrasado al que menos, y luego los nuevos. Con `practice` valen todos los que se
- * repasan, toquen o no, elegidos al azar y en un sentido al azar si ya se han visto:
- * esas respuestas no son repasos y no dejan rastro con el que rotar, así que otro
- * orden daría siempre los mismos.
+ * Términos de una sesión, alternados por cuaderno. Al repasar se eligen primero los
+ * empezados que tocan, del más atrasado al que menos, y los nuevos completan lo que
+ * queda. Con `practice` valen todos los que se repasan, toquen o no, elegidos al azar
+ * y en un sentido al azar si ya se han visto: esas respuestas no son repasos y no dejan
+ * rastro con el que rotar, así que otro orden daría siempre los mismos.
  */
 export function planVocabulary<T extends ScheduledTerm>(
   entries: readonly T[],
@@ -97,6 +82,7 @@ export function planVocabulary<T extends ScheduledTerm>(
   }: { practice?: boolean; limit?: number; newLimit?: number; random?: () => number } = {},
 ): PlannedTerm<T>[] {
   const nowMs = now.getTime();
+  const notebookOf = (e: T) => e.term.notebookId;
   const by = (key: (e: T) => string) => (a: T, b: T) => {
     const x = key(a);
     const y = key(b);
@@ -104,7 +90,7 @@ export function planVocabulary<T extends ScheduledTerm>(
   };
   const reviewed = entries.filter((e) => e.term.review);
   if (practice) {
-    return interleave(shuffled(reviewed, random).slice(0, limit)).map((entry) => ({ entry, prompt: entry.last && random() < 0.5 ? "meaning" : "term" }));
+    return interleaveBy(shuffled(reviewed, random).slice(0, limit), notebookOf).map((entry) => ({ entry, prompt: entry.last && random() < 0.5 ? "meaning" : "term" }));
   }
   const ready = reviewed.filter((e) => isDue(e.state, nowMs));
   const started = ready
@@ -115,7 +101,7 @@ export function planVocabulary<T extends ScheduledTerm>(
     .filter((e) => e.state.phase === "new")
     .sort(by((e) => e.term.createdAt))
     .slice(0, Math.min(newLimit, limit - started.length));
-  return interleave([...started, ...fresh]).map((entry) => ({ entry, prompt: nextTermPrompt(entry.last) }));
+  return interleaveBy([...started, ...fresh], notebookOf).map((entry) => ({ entry, prompt: nextTermPrompt(entry.last) }));
 }
 
 /**

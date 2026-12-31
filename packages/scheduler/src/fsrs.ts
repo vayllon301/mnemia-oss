@@ -110,11 +110,7 @@ export function newSchedulingState(now: Date = new Date()): SchedulingState {
 }
 
 export function createScheduler(options: SchedulerOptions = {}) {
-  const hasCustomOptions =
-    options.desiredRetention !== undefined ||
-    options.maximumIntervalDays !== undefined ||
-    options.fuzz !== undefined;
-  const engine = hasCustomOptions ? createFsrsEngine(options) : defaultFsrsEngine;
+  const engine = createFsrsEngine(options);
 
   const scheduler = {
     /** Aplica una respuesta y devuelve el nuevo estado. */

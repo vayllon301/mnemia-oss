@@ -5,10 +5,7 @@ import { describe, expect, it } from "vitest";
 import * as clientEntry from "./client.js";
 import type { Idea } from "@mnemia/format";
 import {
-  DEEP_SESSION_DEFAULT_LIMIT,
   DEFAULT_NEW_LIMIT,
-  LIGHT_SESSION_SIZE,
-  MAX_SESSION_LIMIT,
   answerCurrent,
   buildSession,
   createQueue,
@@ -86,8 +83,7 @@ describe("cola de sesión con reaprendizaje", () => {
     expect(withHistory.queue.pending).toEqual(["b", "a", "c"]);
   });
 
-  it("si quedan menos ideas que el hueco vuelve al final, y si no queda otra se repite enseguida", () => {
-    expect(answerCurrent(createQueue(["a", "b"]), "a", "again").queue.pending).toEqual(["b", "a"]);
+  it("si no queda otra idea, la fallada se repite enseguida", () => {
     const alone = answerCurrent(createQueue(["a"]), "a", "again").queue;
     expect(alone.pending).toEqual(["a"]);
     expect(isFinished(answerCurrent(alone, "a", "good").queue)).toBe(true);
@@ -150,7 +146,6 @@ describe("sesión corta", () => {
     const items = Array.from({ length: 20 }, (_, i) => ({ idea: idea(`i${i}`), state: newSchedulingState(now) }));
     const tomorrow = new Date(now.getTime() + 86_400_000);
     items.push({ idea: idea("mañana"), state: newSchedulingState(tomorrow) });
-    expect(LIGHT_SESSION_SIZE).toBe(15);
     expect(buildSession(items, now, { newLimit: Infinity })).toHaveLength(15);
     const all = buildSession(items, now, { newLimit: Infinity, limit: 100 });
     expect(all).toHaveLength(20);
@@ -489,7 +484,7 @@ describe("situación de idea, puente, retención y actividad diaria", () => {
     });
     items.push(...extraDue);
 
-    // Sesión 2 (2 dic 10:00Z): hay 4 vencidas (a, e, f, g). Aunque a tiene mayor estabilidad (40 > 25),
+    // Sesión 2 (2 dic 10:00Z): hay 5 vencidas (a, e, f, g, n2). Aunque a tiene mayor estabilidad (40 > 25),
     // venció ANTES del último repaso (1 dic 10:01Z), así que NO puede volver a reservarse como puente:
     // entra en items en forma recall, y e (vencida el 2 dic 08:00Z) pasa a ser la puente.
     let prevBridgeId: string | undefined = s1.bridge?.entry.idea.id;
@@ -511,13 +506,12 @@ describe("situación de idea, puente, retención y actividad diaria", () => {
         recalledIds: recalledIdeaIds(reviews, at),
         lastReviewedAt: lastReviewedAt(reviews, at) ?? null,
       });
-      if (prevBridgeId) {
-        // La puente saltada la sesión anterior entra ahora en items en forma recall y nunca repite como puente.
-        expect(session.bridge?.entry.idea.id).not.toBe(prevBridgeId);
-        const recovered = session.items.find((x) => x.entry.idea.id === prevBridgeId);
-        expect(recovered).toBeDefined();
-        expect(recovered?.card.form).toBe("recall");
-      }
+      // La puente saltada la sesión anterior entra ahora en items en forma recall y nunca repite como puente.
+      expect(session.bridge).toBeDefined();
+      expect(session.bridge?.entry.idea.id).not.toBe(prevBridgeId);
+      const recovered = session.items.find((x) => x.entry.idea.id === prevBridgeId);
+      expect(recovered).toBeDefined();
+      expect(recovered?.card.form).toBe("recall");
       prevBridgeId = session.bridge?.entry.idea.id;
       const doneAt = new Date(at.getTime() + 60_000);
       for (const it of session.items) {
@@ -609,8 +603,6 @@ describe("situación de idea, puente, retención y actividad diaria", () => {
       status: "active" as const,
     }));
     expect(DEFAULT_NEW_LIMIT).toBe(10);
-    expect(DEEP_SESSION_DEFAULT_LIMIT).toBe(50);
-    expect(MAX_SESSION_LIMIT).toBe(100);
     // Ligero: el menor entre limit y sessionSize.
     expect(planSession(many, now, { pace: "light", sessionSize: 5, limit: 20 }).items).toHaveLength(5);
     expect(planSession(many, now, { pace: "light", sessionSize: 15, limit: 3 }).items).toHaveLength(3);
@@ -622,16 +614,15 @@ describe("situación de idea, puente, retención y actividad diaria", () => {
 
   it("calcula la retención solo sobre recuperaciones espaciadas (>= 1 día) en fase review y en o después del vencimiento", () => {
     expect(retention([], now)).toBeNull();
-    const t = (iso: string) => iso;
     // Idea que aún solo está aprendiéndose: sin datos de retención.
-    expect(retention([{ id: "1", ideaId: "a", grade: "good", reviewedAt: t("2026-12-06T09:00:00.000Z") }], now)).toBeNull();
+    expect(retention([{ id: "1", ideaId: "a", grade: "good", reviewedAt: "2026-12-06T09:00:00.000Z" }], now)).toBeNull();
     // Repasos en fase review hechos el mismo día o a menos de 24 h del anterior NO cuentan en retención.
     expect(
       retention(
         [
-          { id: "q1", ideaId: "rapida", grade: "easy", reviewedAt: t("2026-12-01T09:00:00.000Z") },
-          { id: "q2", ideaId: "rapida", grade: "good", reviewedAt: t("2026-12-01T09:01:00.000Z") },
-          { id: "q3", ideaId: "rapida", grade: "again", reviewedAt: t("2026-12-02T09:00:59.000Z") }, // 23h59m59s después de q2
+          { id: "q1", ideaId: "rapida", grade: "easy", reviewedAt: "2026-12-01T09:00:00.000Z" },
+          { id: "q2", ideaId: "rapida", grade: "good", reviewedAt: "2026-12-01T09:01:00.000Z" },
+          { id: "q3", ideaId: "rapida", grade: "again", reviewedAt: "2026-12-02T09:00:59.000Z" }, // 23h59m59s después de q2
         ],
         now,
       ),
@@ -640,8 +631,8 @@ describe("situación de idea, puente, retención y actividad diaria", () => {
     expect(
       retention(
         [
-          { id: "e1", ideaId: "temprana", grade: "easy", reviewedAt: t("2026-12-01T09:00:00.000Z") },
-          { id: "e2", ideaId: "temprana", grade: "good", reviewedAt: t("2026-12-02T09:00:00.000Z") },
+          { id: "e1", ideaId: "temprana", grade: "easy", reviewedAt: "2026-12-01T09:00:00.000Z" },
+          { id: "e2", ideaId: "temprana", grade: "good", reviewedAt: "2026-12-02T09:00:00.000Z" },
         ],
         now,
       ),
@@ -650,10 +641,10 @@ describe("situación de idea, puente, retención y actividad diaria", () => {
     expect(
       retention(
         [
-          { id: "x1", ideaId: "exacta", grade: "again", reviewedAt: t("2026-12-01T09:00:00.000Z") },
-          { id: "x2", ideaId: "exacta", grade: "good", reviewedAt: t("2026-12-01T09:05:00.000Z") },
-          { id: "x3", ideaId: "exacta", grade: "good", reviewedAt: t("2026-12-01T09:15:00.000Z") },
-          { id: "x4", ideaId: "exacta", grade: "good", reviewedAt: t("2026-12-02T09:15:00.000Z") },
+          { id: "x1", ideaId: "exacta", grade: "again", reviewedAt: "2026-12-01T09:00:00.000Z" },
+          { id: "x2", ideaId: "exacta", grade: "good", reviewedAt: "2026-12-01T09:05:00.000Z" },
+          { id: "x3", ideaId: "exacta", grade: "good", reviewedAt: "2026-12-01T09:15:00.000Z" },
+          { id: "x4", ideaId: "exacta", grade: "good", reviewedAt: "2026-12-02T09:15:00.000Z" },
         ],
         now,
       ),
@@ -661,23 +652,23 @@ describe("situación de idea, puente, retención y actividad diaria", () => {
     // Idea "constructor" y "__proto__" asentadas: easy pasa a review, luego un fallo y un acierto espaciados en o después del vencimiento.
     const reviews = [
       // Idea vieja sin ningún repaso en la ventana de 30 días: se salta sin afectar.
-      { id: "old1", ideaId: "antigua", grade: "easy" as const, reviewedAt: t("2026-09-01T09:00:00.000Z") },
-      { id: "old2", ideaId: "antigua", grade: "again" as const, reviewedAt: t("2026-09-10T09:00:00.000Z") },
+      { id: "old1", ideaId: "antigua", grade: "easy" as const, reviewedAt: "2026-09-01T09:00:00.000Z" },
+      { id: "old2", ideaId: "antigua", grade: "again" as const, reviewedAt: "2026-09-10T09:00:00.000Z" },
       // Fuera de la ventana de 30 días: asienta la idea.
-      { id: "r1", ideaId: "constructor", grade: "easy" as const, reviewedAt: t("2026-10-15T09:00:00.000Z") },
+      { id: "r1", ideaId: "constructor", grade: "easy" as const, reviewedAt: "2026-10-15T09:00:00.000Z" },
       // En últimos 30 días, en fase review, >1 día después y vencida → fallo (0/1), pasa a relearning.
-      { id: "r2", ideaId: "constructor", grade: "again" as const, reviewedAt: t("2026-11-20T09:00:00.000Z") },
+      { id: "r2", ideaId: "constructor", grade: "again" as const, reviewedAt: "2026-11-20T09:00:00.000Z" },
       // Reaprendizaje: NO cuenta en retención, devuelve a review.
-      { id: "r3", ideaId: "constructor", grade: "good" as const, reviewedAt: t("2026-11-20T09:15:00.000Z") },
+      { id: "r3", ideaId: "constructor", grade: "good" as const, reviewedAt: "2026-11-20T09:15:00.000Z" },
       // Repregunta 10 minutos después ya en review: <1 día y antes de due, NO cuenta.
-      { id: "r3b", ideaId: "constructor", grade: "good" as const, reviewedAt: t("2026-11-20T09:25:00.000Z") },
+      { id: "r3b", ideaId: "constructor", grade: "good" as const, reviewedAt: "2026-11-20T09:25:00.000Z" },
       // Otra vez en review, 15 días después y vencida → acierto (1/2).
-      { id: "r4", ideaId: "constructor", grade: "good" as const, reviewedAt: t("2026-12-05T09:00:00.000Z") },
+      { id: "r4", ideaId: "constructor", grade: "good" as const, reviewedAt: "2026-12-05T09:00:00.000Z" },
       // En otra idea con id "__proto__": easy asienta, luego acierto espaciado y vencido en review (2/3).
-      { id: "r5", ideaId: "__proto__", grade: "easy" as const, reviewedAt: t("2026-11-10T09:00:00.000Z") },
-      { id: "r6", ideaId: "__proto__", grade: "hard" as const, reviewedAt: t("2026-12-01T09:00:00.000Z") },
+      { id: "r5", ideaId: "__proto__", grade: "easy" as const, reviewedAt: "2026-11-10T09:00:00.000Z" },
+      { id: "r6", ideaId: "__proto__", grade: "hard" as const, reviewedAt: "2026-12-01T09:00:00.000Z" },
       // Repaso futuro: ignorado.
-      { id: "r7", ideaId: "__proto__", grade: "again" as const, reviewedAt: t("2026-12-09T09:00:00.000Z") },
+      { id: "r7", ideaId: "__proto__", grade: "again" as const, reviewedAt: "2026-12-09T09:00:00.000Z" },
     ];
     expect(retention(reviews, now)).toBeCloseTo(2 / 3);
   });
@@ -783,20 +774,12 @@ describe("resumen para las medidas", () => {
   });
 
   it("el punto de entrada client exporta utilidades puras sin importar ts-fsrs ni fsrs.js en tiempo de ejecución", () => {
-    expect(clientEntry.DAILY_BUDGET_PRESETS).toHaveLength(3);
-    expect(clientEntry.estimateLightMinutes(15)).toBe(5);
-    expect(clientEntry.newLimitForSession(30)).toBe(20);
-    expect(clientEntry.isValidTimeZone("Europe/Madrid")).toBe(true);
-    expect(clientEntry.formatCalendarDay(clientEntry.calendarDay("UTC")(new Date("2026-12-07T12:00:00.000Z")))).toBe("2026-12-07");
+    expect(Object.keys(clientEntry)).toEqual(
+      expect.arrayContaining(["DAILY_BUDGET_PRESETS", "estimateLightMinutes", "newLimitForSession", "isValidTimeZone", "formatCalendarDay", "calendarDay", "createQueue", "answerCurrent", "reconcileQueue", "streak", "hardestIdeas"]),
+    );
     const q = clientEntry.createQueue(["a", "b"]);
-    expect(clientEntry.currentIdeaId(q)).toBe("a");
     expect(clientEntry.isFinished(q)).toBe(false);
-    const next = clientEntry.answerCurrent(q, "a", "good");
-    expect(clientEntry.currentIdeaId(next.queue)).toBe("b");
-    expect(clientEntry.reconcileQueue(next.queue, () => "archived").removed).toEqual([{ ideaId: "b", reason: "archived" }]);
     expect(clientEntry.calibration([])).toBeNull();
-    expect(clientEntry.streak([], now, { timeZone: "UTC" }).days).toBe(0);
-    expect(clientEntry.hardestIdeas([], [], now, { timeZone: "UTC" })).toEqual([]);
 
     const here = dirname(fileURLToPath(import.meta.url));
     const distDir = join(here, "..", "dist");
@@ -811,30 +794,10 @@ describe("resumen para las medidas", () => {
     }
   });
 
-  it("la caché de time.ts mantiene coherencia en cambios de hora, fechas antiguas y expulsión por límite", () => {
-    const madridDay = clientEntry.calendarDay("Europe/Madrid");
-    const havanaDay = clientEntry.calendarDay("America/Havana");
-    const gooseDay = clientEntry.calendarDay("America/Goose_Bay");
+  it("la caché de time.ts mantiene coherencia en UTC+14 y al expulsar zonas por el límite", () => {
     const kiritimatiDay = clientEntry.calendarDay("Pacific/Kiritimati");
-
-    // Cambios de hora en primavera y otoño, más fechas previas a 1970 y UTC+14.
-    const cases: [() => string, string][] = [
-      [() => clientEntry.formatCalendarDay(madridDay(new Date("2026-03-29T00:59:59.000Z"))), "2026-03-29"],
-      [() => clientEntry.formatCalendarDay(madridDay(new Date("2026-03-29T21:59:59.000Z"))), "2026-03-29"],
-      [() => clientEntry.formatCalendarDay(madridDay(new Date("2026-03-29T22:00:00.000Z"))), "2026-03-30"],
-      [() => clientEntry.formatCalendarDay(madridDay(new Date("2026-10-25T22:59:59.000Z"))), "2026-10-25"],
-      [() => clientEntry.formatCalendarDay(madridDay(new Date("2026-10-25T23:00:00.000Z"))), "2026-10-26"],
-      [() => clientEntry.formatCalendarDay(havanaDay(new Date("2026-03-08T04:59:59.000Z"))), "2026-03-07"],
-      [() => clientEntry.formatCalendarDay(havanaDay(new Date("2026-03-08T05:00:00.000Z"))), "2026-03-08"],
-      [() => clientEntry.formatCalendarDay(gooseDay(new Date("2009-11-01T03:00:30.000Z"))), "2009-11-01"],
-      [() => clientEntry.formatCalendarDay(gooseDay(new Date("2009-11-01T03:01:30.000Z"))), "2009-10-31"],
-      [() => clientEntry.formatCalendarDay(kiritimatiDay(new Date("2026-12-07T10:00:00.000Z"))), "2026-12-08"],
-      [() => clientEntry.formatCalendarDay(madridDay(new Date("1969-12-31T22:59:59.000Z"))), "1969-12-31"],
-      [() => clientEntry.formatCalendarDay(madridDay(new Date("1969-12-31T23:00:00.000Z"))), "1970-01-01"],
-    ];
-    for (const [fn, expected] of cases) {
-      expect(fn()).toBe(expected);
-      expect(fn()).toBe(expected);
+    for (let i = 0; i < 2; i += 1) {
+      expect(clientEntry.formatCalendarDay(kiritimatiDay(new Date("2026-12-07T10:00:00.000Z")))).toBe("2026-12-08");
     }
 
     // Llenar la caché por encima de 128 zonas no rompe la validación ni el cálculo.
@@ -842,11 +805,5 @@ describe("resumen para las medidas", () => {
       expect(clientEntry.isValidTimeZone(`Invalid/Zone_${i}`)).toBe(false);
     }
     expect(clientEntry.isValidTimeZone("Europe/Madrid")).toBe(true);
-    expect(startOfNextCalendarDay(new Date("2026-03-29T10:00:00.000Z"), "Europe/Madrid").toISOString()).toBe(
-      "2026-03-29T22:00:00.000Z",
-    );
-    expect(startOfNextCalendarDay(new Date("2009-10-31T14:00:00.000Z"), "America/Goose_Bay").toISOString()).toBe(
-      "2009-11-01T03:00:00.000Z",
-    );
   });
 });

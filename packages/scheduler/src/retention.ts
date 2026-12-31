@@ -43,6 +43,8 @@ export interface RetentionAnalysis {
   events: SpacedReviewEvent[];
 }
 
+type OrderedReview = RetentionReviewInput & { at: number };
+
 const MS_PER_DAY = 86_400_000;
 
 /**
@@ -56,7 +58,6 @@ export function analyzeRetention(
   now: Date = new Date(),
   { days = 30, scheduler }: RetentionOptions = {},
 ): RetentionAnalysis {
-  if (reviews.length === 0) return { rate: null, total: 0, hits: 0, events: [] };
   const nowMs = now.getTime();
   const cutoff = nowMs - days * MS_PER_DAY;
   const inWindowIds = new Set<string>();
@@ -65,7 +66,6 @@ export function analyzeRetention(
     const at = Date.parse(r.reviewedAt);
     if (at >= cutoff && at <= nowMs) inWindowIds.add(r.ideaId);
   }
-  if (inWindowIds.size === 0) return { rate: null, total: 0, hits: 0, events: [] };
   const byIdea = new Map<string, RetentionReviewInput[]>();
   for (const r of reviews) {
     if (!inWindowIds.has(r.ideaId)) continue;
@@ -77,19 +77,23 @@ export function analyzeRetention(
   let total = 0;
   let hits = 0;
   const events: SpacedReviewEvent[] = [];
+  const count = (r: OrderedReview, lastMs: number | undefined, dueMs: number, settled: boolean) => {
+    const elapsedMs = lastMs === undefined ? 0 : r.at - lastMs;
+    // Hipótesis: un repaso solo cuenta para retención si la idea ya había vencido (`r.at >= dueMs`).
+    if (r.at >= cutoff && settled && elapsedMs >= MS_PER_DAY && r.at >= dueMs) {
+      const { at, ...review } = r;
+      const hit = r.grade !== "again";
+      total += 1;
+      if (hit) hits += 1;
+      events.push({ ...review, elapsedDays: Math.floor(elapsedMs / MS_PER_DAY), hit });
+    }
+  };
   for (const list of byIdea.values()) {
-    if (list.length < 2) continue;
-    const ordered: { id: string; ideaId: string; grade: Review["grade"]; reviewedAt: string; form?: Review["form"]; at: number }[] = [];
-    let sorted = true;
-    let prevAt = -Infinity;
-    let prevId = "";
+    const ordered: OrderedReview[] = [];
     for (let i = 0; i < list.length; i++) {
       const r = list[i]!;
       const at = Date.parse(r.reviewedAt);
       if (at > nowMs) continue;
-      if (ordered.length > 0 && (at < prevAt || (at === prevAt && compareCodePoints(r.id, prevId) < 0))) {
-        sorted = false;
-      }
       ordered.push({
         id: r.id,
         ideaId: r.ideaId,
@@ -98,62 +102,22 @@ export function analyzeRetention(
         ...(r.form !== undefined ? { form: r.form } : {}),
         at,
       });
-      prevAt = at;
-      prevId = r.id;
     }
     if (ordered.length < 2) continue;
-    if (!sorted) {
-      ordered.sort((a, b) => a.at - b.at || compareCodePoints(a.id, b.id));
-    }
+    ordered.sort((a, b) => a.at - b.at || compareCodePoints(a.id, b.id));
     if (fsrsEngine) {
       let card = createEmptyCard(new Date(0));
       for (let i = 0; i < ordered.length; i++) {
         const r = ordered[i]!;
-        const elapsedMs = card.last_review ? r.at - card.last_review.getTime() : 0;
-        const dueMs = card.due.getTime();
-        // Hipótesis: un repaso solo cuenta para retención si la idea ya había vencido (`r.at >= dueMs`).
-        if (r.at >= cutoff && card.state === FsrsState.Review && elapsedMs >= MS_PER_DAY && r.at >= dueMs) {
-          const hit = r.grade !== "again";
-          total += 1;
-          if (hit) hits += 1;
-          events.push({
-            id: r.id,
-            ideaId: r.ideaId,
-            grade: r.grade,
-            reviewedAt: r.reviewedAt,
-            ...(r.form !== undefined ? { form: r.form } : {}),
-            elapsedDays: Math.floor(elapsedMs / MS_PER_DAY),
-            hit,
-          });
-        }
-        if (i + 1 < ordered.length) {
-          card = fsrsEngine.next(card, new Date(r.at), gradeToRating[r.grade]).card;
-        }
+        count(r, card.last_review?.getTime(), card.due.getTime(), card.state === FsrsState.Review);
+        if (i + 1 < ordered.length) card = fsrsEngine.next(card, new Date(r.at), gradeToRating[r.grade]).card;
       }
     } else {
       let state = newSchedulingState(new Date(0));
       for (let i = 0; i < ordered.length; i++) {
         const r = ordered[i]!;
-        const elapsedMs = state.lastReview ? r.at - Date.parse(state.lastReview) : 0;
-        const dueMs = Date.parse(state.due);
-        // Hipótesis: un repaso solo cuenta para retención si la idea ya había vencido (`r.at >= dueMs`).
-        if (r.at >= cutoff && state.phase === "review" && elapsedMs >= MS_PER_DAY && r.at >= dueMs) {
-          const hit = r.grade !== "again";
-          total += 1;
-          if (hit) hits += 1;
-          events.push({
-            id: r.id,
-            ideaId: r.ideaId,
-            grade: r.grade,
-            reviewedAt: r.reviewedAt,
-            ...(r.form !== undefined ? { form: r.form } : {}),
-            elapsedDays: Math.floor(elapsedMs / MS_PER_DAY),
-            hit,
-          });
-        }
-        if (i + 1 < ordered.length) {
-          state = scheduler!.review(state, r.grade, new Date(r.at));
-        }
+        count(r, state.lastReview ? Date.parse(state.lastReview) : undefined, Date.parse(state.due), state.phase === "review");
+        if (i + 1 < ordered.length) state = scheduler!.review(state, r.grade, new Date(r.at));
       }
     }
   }

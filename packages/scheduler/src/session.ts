@@ -1,14 +1,7 @@
 import type { Card, Form, Idea, IdeaStatus, Pace, Review } from "@mnemia/format";
-import {
-  DAILY_BUDGET_PRESETS,
-  DEFAULT_NEW_LIMIT,
-  LIGHT_SESSION_SIZE,
-  estimateLightMinutes,
-  newLimitForSession,
-} from "./light.js";
+import { forms } from "./attempts.js";
+import { DEFAULT_NEW_LIMIT, LIGHT_SESSION_SIZE, estimateLightMinutes, newLimitForSession } from "./light.js";
 import type { SchedulingState } from "./fsrs.js";
-
-export { DAILY_BUDGET_PRESETS, DEFAULT_NEW_LIMIT, LIGHT_SESSION_SIZE, newLimitForSession };
 
 /** Una idea con el progreso de una persona. */
 export interface ScheduledIdea {
@@ -194,14 +187,11 @@ function topicOf(idea: Idea): string {
   return idea.topics[0] ?? `notebook:${idea.notebookId}`;
 }
 
-/**
- * Reparte las ideas por temas y las saca por turnos, de forma que dos ideas
- * seguidas rara vez sean del mismo tema.
- */
-export function interleaveByTopic<T extends { idea: Idea }>(items: T[], limit = Infinity): T[] {
+/** Reparte los elementos por clave y los saca por turnos, de forma que dos seguidos rara vez tengan la misma. */
+export function interleaveBy<T>(items: readonly T[], keyOf: (item: T) => string, limit = Infinity): T[] {
   const buckets = new Map<string, T[]>();
   for (const item of items) {
-    const key = topicOf(item.idea);
+    const key = keyOf(item);
     const bucket = buckets.get(key);
     if (bucket) bucket.push(item);
     else buckets.set(key, [item]);
@@ -218,6 +208,11 @@ export function interleaveByTopic<T extends { idea: Idea }>(items: T[], limit = 
     active = nextActive;
   }
   return out;
+}
+
+/** `interleaveBy` por el tema de cada idea. */
+export function interleaveByTopic<T extends { idea: Idea }>(items: T[], limit?: number): T[] {
+  return interleaveBy(items, (item) => topicOf(item.idea), limit);
 }
 
 /**
@@ -239,17 +234,12 @@ export function interleaveByTopic<T extends { idea: Idea }>(items: T[], limit = 
  * las ideas nuevas con fecha futura, cuya espera es deliberada.
  */
 export function buildSession(items: ScheduledIdea[], now = new Date(), options: SessionOptions = {}): ScheduledIdea[] {
-  const { due, fresh, early, prereqBefore } = selectSession(items, now, options);
-  return orderSession(due, fresh, early, options.interleave ?? true, options.useLinks ?? false, prereqBefore);
+  const { limit = LIGHT_SESSION_SIZE } = options;
+  return arrangeSession(rankReady(items, now, limit, options), now, { ...options, limit }).ordered;
 }
 
-const FORM_ORDER: Record<Form, number> = {
-  recall: 0,
-  explain: 1,
-  apply: 2,
-  connect: 3,
-  tell: 4,
-};
+/** Lugar de la forma de una tarjeta en la escalera, de la más sencilla a la más exigente. */
+const ladder = (c: Card) => forms.indexOf(c.form);
 
 /** Idea vencida que se resiste: reaprendiéndose o con dos o más fallos previos. */
 function isStruggling(item: ScheduledIdea): boolean {
@@ -320,72 +310,80 @@ function hasUnstartedPrereq(item: ScheduledIdea, activeById: ReadonlyMap<string,
   });
 }
 
-// El plan reserva la puente antes de ordenar las vencidas. La selección de
-// nuevas sí necesita conocer todos los temas y prerrequisitos antes de aplicar ambos topes.
-function selectSession(
+/** De menor a mayor probabilidad de recuerdo; a igualdad, o sin ella, lo más atrasado primero. */
+function byRecall(items: ScheduledIdea[], now: Date, retrievability: SessionOptions["retrievability"]): ScheduledIdea[] {
+  return items
+    .map((item) => {
+      const dueMs = Date.parse(item.state.due);
+      return { item, dueMs, key: retrievability ? retrievability(item.state, now) : dueMs };
+    })
+    .sort((a, b) => a.key - b.key || a.dueMs - b.dueMs)
+    .map(({ item }) => item);
+}
+
+/** Las ideas activas y, de ellas, las vencidas en su orden y las nuevas cuya fecha ha llegado. Avisa de las `limit` primeras vencidas. */
+function rankReady(
   items: ScheduledIdea[],
-  now: Date = new Date(),
+  now: Date,
+  limit: number,
+  { retrievability, onPicked }: Pick<SessionOptions, "retrievability" | "onPicked">,
+) {
+  const active = items.filter((i) => !i.status || i.status === "active");
+  const ready = active.filter((i) => Date.parse(i.state.due) <= now.getTime());
+  const due = byRecall(ready.filter((i) => i.state.phase !== "new"), now, retrievability);
+  onPicked?.(due.slice(0, limit));
+  return { active, due, fresh: ready.filter((i) => i.state.phase === "new") };
+}
+
+/**
+ * Elige las ideas de una sesión, reserva la puente si se piden sus opciones y ordena el resto. La puente se aparta antes
+ * de ordenar las vencidas; las nuevas necesitan conocer todos los temas y prerrequisitos antes de aplicar ambos topes.
+ */
+function arrangeSession(
+  { active, due, fresh }: ReturnType<typeof rankReady>,
+  now: Date,
   {
-    limit = LIGHT_SESSION_SIZE,
+    limit,
     newLimit = DEFAULT_NEW_LIMIT,
     interleave = true,
     retrievability,
     ahead = false,
     useLinks = false,
-    onPicked,
-  }: SessionOptions,
-  dueOnly = false,
+  }: SessionOptions & { limit: number },
+  { dueOnly = false, bridge: bridgeOptions }: { dueOnly?: boolean; bridge?: BridgeOptions | undefined } = {},
 ) {
   const t = now.getTime();
-  const dueAt = (i: ScheduledIdea) => Date.parse(i.state.due);
-  const active = items.filter((i) => !i.status || i.status === "active");
   let activeById: Map<string, ScheduledIdea> | undefined;
   const getActiveById = () => (activeById ??= new Map(active.map((i) => [i.idea.id, i])));
-  // A igual probabilidad de recuerdo, lo más atrasado primero.
-  const dueEntries: { item: ScheduledIdea; dueMs: number; key: number }[] = [];
-  for (const item of active) {
-    if (item.state.phase === "new") continue;
-    const dueMs = dueAt(item);
-    if (dueMs <= t) {
-      dueEntries.push({ item, dueMs, key: retrievability ? retrievability(item.state, now) : dueMs });
-    }
-  }
-  dueEntries.sort((a, b) => a.key - b.key || a.dueMs - b.dueMs);
-  const totalDue = dueEntries.length;
-  const pickedDue = dueEntries.slice(0, limit).map(({ item }) => item);
-  onPicked?.(pickedDue);
-
+  const pickedDue = due.slice(0, limit);
   const prereqBefore = useLinks
     ? attachPrerequisites(pickedDue, getActiveById(), limit, t, dueOnly)
     : new Map<string, string[]>();
 
   const pickedIds = new Set(pickedDue.map((i) => i.idea.id));
   const slots = dueOnly ? 0 : Math.min(newLimit, Math.max(0, limit - pickedDue.length));
-  const fresh =
-    slots > 0 ? active.filter((i) => i.state.phase === "new" && dueAt(i) <= t && !pickedIds.has(i.idea.id)) : [];
+  const unpicked = slots > 0 ? fresh.filter((i) => !pickedIds.has(i.idea.id)) : [];
   // Prerrequisitos al introducir nuevas: una idea nueva cuyo prerrequisito activo
   // aún está sin empezar (`phase === "new"`) espera detrás de las que ya tienen base.
   // Si todas quedaran bloqueadas (por ejemplo por un ciclo), se relaja para no atascar la sesión.
-  const readyFresh = fresh.length > 0 ? fresh.filter((item) => !hasUnstartedPrereq(item, getActiveById())) : fresh;
-  const freshPool = readyFresh.length > 0 ? readyFresh : fresh;
+  const unblocked = unpicked.filter((item) => !hasUnstartedPrereq(item, getActiveById()));
+  const freshPool = unblocked.length > 0 ? unblocked : unpicked;
   const pickedFresh = interleave ? interleaveByTopic(freshPool, slots) : freshPool.slice(0, slots);
   for (const item of pickedFresh) pickedIds.add(item.idea.id);
 
   const room = dueOnly ? 0 : Math.max(0, limit - pickedDue.length - pickedFresh.length);
-  let pickedAhead: ScheduledIdea[] = [];
-  if (ahead && room > 0) {
-    const aheadEntries: { item: ScheduledIdea; dueMs: number; key: number }[] = [];
-    for (const item of active) {
-      if (item.state.phase === "new" || pickedIds.has(item.idea.id)) continue;
-      const dueMs = dueAt(item);
-      if (dueMs > t) {
-        aheadEntries.push({ item, dueMs, key: retrievability ? retrievability(item.state, now) : dueMs });
-      }
-    }
-    aheadEntries.sort((a, b) => a.key - b.key || a.dueMs - b.dueMs);
-    pickedAhead = aheadEntries.slice(0, room).map(({ item }) => item);
-  }
-  return { due: pickedDue, fresh: pickedFresh, early: pickedAhead, prereqBefore, totalDue };
+  const later =
+    ahead && room > 0
+      ? active.filter((i) => i.state.phase !== "new" && Date.parse(i.state.due) > t && !pickedIds.has(i.idea.id))
+      : [];
+  const early = byRecall(later, now, retrievability).slice(0, room);
+
+  const bridge =
+    bridgeOptions && pickedDue.length + pickedFresh.length >= 2 ? pickBridge(pickedDue, "light", bridgeOptions) : undefined;
+  const mix = (list: ScheduledIdea[]) => (interleave ? interleaveByTopic(list) : list);
+  const mixedDue = mix(bridge ? pickedDue.filter((i) => i.idea.id !== bridge.item.idea.id) : pickedDue);
+  const orderedDue = useLinks ? orderWithLinks(mixedDue, prereqBefore) : mixedDue;
+  return { ordered: [...orderedDue, ...pickedFresh, ...mix(early)], bridge };
 }
 
 /**
@@ -446,7 +444,7 @@ function orderWithLinks(items: ScheduledIdea[], prereqBefore: ReadonlyMap<string
     visiting.add(id);
     for (const prereqId of prereqBefore.get(id) ?? []) {
       const prereq = byId.get(prereqId);
-      if (prereq && !emitted.has(prereqId) && !visiting.has(prereqId)) emit(prereq);
+      if (prereq) emit(prereq);
     }
     visiting.delete(id);
     emitted.add(id);
@@ -454,20 +452,6 @@ function orderWithLinks(items: ScheduledIdea[], prereqBefore: ReadonlyMap<string
   };
   for (const item of paired) emit(item);
   return out;
-}
-
-function orderSession(
-  due: ScheduledIdea[],
-  fresh: ScheduledIdea[],
-  early: ScheduledIdea[],
-  interleave: boolean,
-  useLinks = false,
-  prereqBefore: ReadonlyMap<string, string[]> = new Map(),
-) {
-  const orderedDue = interleave ? interleaveByTopic(due) : [...due];
-  const finalDue = useLinks ? orderWithLinks(orderedDue, prereqBefore) : orderedDue;
-  const orderedEarly = interleave ? interleaveByTopic(early) : [...early];
-  return [...finalDue, ...fresh, ...orderedEarly];
 }
 
 /**
@@ -490,7 +474,6 @@ function orderSession(
 export function pickCard(idea: Idea, state: SchedulingState, pace: Pace = "light"): Card {
   if (idea.cards.length === 1) return idea.cards[0]!;
   const settled = state.phase === "review";
-  const ladder = (c: Card) => FORM_ORDER[c.form];
   let candidates: Card[];
   if (!settled) {
     const recall = idea.cards.filter((c) => c.form === "recall");
@@ -580,11 +563,6 @@ export interface BridgeOptions {
    * Instante del repaso más reciente de cualquier idea de la cuenta (ver
    * `lastReviewedAt`). Si se omite (`undefined`), se toma el `state.lastReview`
    * más reciente de las candidatas; `null` indica que no hay repasos previos.
-   *
-   * Hipótesis: solo se puede reservar como puente una idea cuyo vencimiento
-   * (`state.due`) sea posterior a este instante. Si la persona ya repasó algo
-   * estando la idea vencida (por ejemplo tras saltarla en la sesión anterior),
-   * entra en `items` en forma `recall` y nunca queda atrapada sesión tras sesión.
    */
   lastReviewedAt?: Date | string | null;
 }
@@ -621,7 +599,6 @@ export function pickBridge(
       : options.lastReviewedAt !== undefined
         ? new Date(options.lastReviewedAt).getTime()
         : latestStateReviewMs(candidates, nowMs);
-  const ladder = (c: Card) => FORM_ORDER[c.form];
   let best: { item: ScheduledIdea; deepCards: Card[]; hasWritten: boolean } | undefined;
   for (const item of candidates) {
     if (item.status && item.status !== "active") continue;
@@ -634,9 +611,7 @@ export function pickBridge(
       .filter((c) => c.form === "explain" || c.form === "connect" || c.form === "tell")
       .sort((a, b) => ladder(a) - ladder(b));
     const hasWritten = writtenCards.length > 0;
-    const deepCards = hasWritten
-      ? writtenCards
-      : item.idea.cards.filter((c) => c.form === "apply").sort((a, b) => ladder(a) - ladder(b));
+    const deepCards = hasWritten ? writtenCards : item.idea.cards.filter((c) => c.form === "apply");
     if (deepCards.length === 0) continue;
     if (
       !best ||
@@ -654,6 +629,18 @@ export function pickBridge(
     // En `review`, `reps` es al menos 1: empezar en 0 hace que la primera puente sea la forma más cercana (`explain`).
     card: best.deepCards[Math.max(0, best.item.state.reps - 1) % best.deepCards.length]!,
   };
+}
+
+/** Sin fecha del último repaso de la cuenta, vale la del último repaso de `items`. */
+function bridgeOptionsFor(
+  items: readonly ScheduledIdea[],
+  now: Date,
+  recalledIds: RecalledIds,
+  lastReviewedAt: BridgeOptions["lastReviewedAt"],
+): BridgeOptions {
+  if (lastReviewedAt !== undefined) return { now, recalledIds, lastReviewedAt };
+  const latest = latestStateReviewMs(items, now.getTime());
+  return { now, recalledIds, lastReviewedAt: latest === undefined ? null : new Date(latest) };
 }
 
 export interface PlanSessionOptions extends SessionOptions {
@@ -767,42 +754,26 @@ export function planSession(
   const effectiveNewLimit = allDue
     ? 0
     : newLimit ?? newLimitForSession(minutes !== undefined ? effectiveLimit : sessionSize);
-  const effectiveUseLinks = useLinks ?? pace === "deep";
 
-  const { due, fresh, early, prereqBefore, totalDue } = selectSession(
-    items,
+  const ready = rankReady(items, now, effectiveLimit, { retrievability, onPicked });
+  const { ordered, bridge } = arrangeSession(
+    ready,
     now,
+    { limit: effectiveLimit, newLimit: effectiveNewLimit, interleave, ahead, useLinks: useLinks ?? pace === "deep", retrievability },
     {
-      limit: effectiveLimit,
-      newLimit: effectiveNewLimit,
-      interleave,
-      ahead,
-      useLinks: effectiveUseLinks,
-      ...(retrievability ? { retrievability } : {}),
-      ...(onPicked ? { onPicked } : {}),
+      dueOnly: allDue,
+      bridge:
+        pace === "light" && !hasExplicitBudget && !ahead && recalledIds
+          ? bridgeOptionsFor(items, now, recalledIds, lastReviewOpt)
+          : undefined,
     },
-    allDue,
   );
-
-  // Hipótesis: solo reservamos puente si hay al menos otra idea en `items` y la
-  // candidata venció después del último repaso de la cuenta; si se salta tras
-  // repasar otras ideas, en la siguiente sesión ya no se reserva y entra en `items`.
-  let bridgePick: BridgeSelection | undefined;
-  if (pace === "light" && !hasExplicitBudget && !ahead && due.length + fresh.length >= 2 && recalledIds) {
-    const fallbackLastReviewMs = lastReviewOpt === undefined ? latestStateReviewMs(items, now.getTime()) : undefined;
-    const effectiveLastReviewedAt =
-      lastReviewOpt !== undefined ? lastReviewOpt : fallbackLastReviewMs !== undefined ? new Date(fallbackLastReviewMs) : null;
-    bridgePick = pickBridge(due, "light", { now, recalledIds, lastReviewedAt: effectiveLastReviewedAt });
-  }
-
-  const remainingDue = bridgePick ? due.filter((entry) => entry.idea.id !== bridgePick.item.idea.id) : due;
-  const ordered = orderSession(remainingDue, fresh, early, interleave, effectiveUseLinks, prereqBefore);
   const plannedItems = ordered.map((entry) => ({ entry, card: pickCard(entry.idea, entry.state, pace) }));
 
   if (!hasExplicitBudget) {
     return {
       items: plannedItems,
-      ...(bridgePick ? { bridge: { entry: bridgePick.item, card: bridgePick.card } } : {}),
+      ...(bridge ? { bridge: { entry: bridge.item, card: bridge.card } } : {}),
     };
   }
 
@@ -813,8 +784,8 @@ export function planSession(
   ).length;
   return {
     items: plannedItems,
-    totalDue,
-    hasMoreDue: totalDue > includedDue,
+    totalDue: ready.due.length,
+    hasMoreDue: ready.due.length > includedDue,
     estimatedMinutes: estimateSessionMinutes(plannedItems.length, pace, recentReviews ?? [], now),
   };
 }
@@ -908,18 +879,10 @@ export interface SessionPreview {
 
 export type NextSessions = Record<Pace, SessionPreview>;
 
-function firstTopics(first: ScheduledIdea[], second: ScheduledIdea[]): string[] {
-  const out: string[] = [];
-  for (const list of [first, second]) {
-    for (const item of list) {
-      const topic = item.idea.topics[0];
-      if (topic !== undefined && !out.includes(topic)) {
-        out.push(topic);
-        if (out.length === 3) return out;
-      }
-    }
-  }
-  return out;
+function summarize(ordered: ScheduledIdea[]) {
+  const fresh = ordered.filter((i) => i.state.phase === "new").length;
+  const topics = [...new Set(ordered.flatMap((i) => i.idea.topics.slice(0, 1)))].slice(0, 3);
+  return { due: ordered.length - fresh, new: fresh, topics };
 }
 
 /** Hoy cuenta la sesión sin la puente opcional. Se conserva la estimación
@@ -929,105 +892,27 @@ export function previewSessions(
   now: Date,
   options: Pick<PlanSessionOptions, "sessionSize" | "retrievability" | "recalledIds" | "lastReviewedAt" | "onPicked">,
 ) {
-  const t = now.getTime();
-  const sessionSize = options.sessionSize ?? LIGHT_SESSION_SIZE;
-  const effectiveNewLimit = newLimitForSession(sessionSize);
+  const { sessionSize = LIGHT_SESSION_SIZE, recalledIds, lastReviewedAt } = options;
+  const newLimit = newLimitForSession(sessionSize);
   const lightLimit = limitFor("light", sessionSize, undefined);
   const deepLimit = limitFor("deep", sessionSize, undefined);
-
-  const activeById = new Map<string, ScheduledIdea>();
-  const dueEntries: { item: ScheduledIdea; dueMs: number; key: number }[] = [];
-  const allReadyFresh: ScheduledIdea[] = [];
-  const needFallbackLastReview = options.lastReviewedAt === undefined;
-  let latestActiveReviewMs = -Infinity;
-
-  for (const item of items) {
-    if (item.status && item.status !== "active") continue;
-    activeById.set(item.idea.id, item);
-    if (needFallbackLastReview && item.state.lastReview) {
-      const ms = Date.parse(item.state.lastReview);
-      if (ms <= t && ms > latestActiveReviewMs) latestActiveReviewMs = ms;
-    }
-    const dueMs = Date.parse(item.state.due);
-    if (dueMs > t) continue;
-    if (item.state.phase === "new") {
-      allReadyFresh.push(item);
-    } else {
-      dueEntries.push({
-        item,
-        dueMs,
-        key: options.retrievability ? options.retrievability(item.state, now) : dueMs,
-      });
-    }
-  }
-
-  dueEntries.sort((a, b) => a.key - b.key || a.dueMs - b.dueMs);
-  options.onPicked?.(dueEntries.slice(0, Math.max(lightLimit, deepLimit)).map(({ item }) => item));
-
-  const unblockedFresh =
-    allReadyFresh.length > 0 ? allReadyFresh.filter((item) => !hasUnstartedPrereq(item, activeById)) : [];
-  const baseFreshPool = unblockedFresh.length > 0 ? unblockedFresh : allReadyFresh;
-
-  // Ritmo ligero
-  const lightDue = dueEntries.slice(0, lightLimit).map(({ item }) => item);
-  const lightSlots = Math.min(effectiveNewLimit, Math.max(0, lightLimit - lightDue.length));
-  const lightFresh = lightSlots > 0 ? interleaveByTopic(baseFreshPool, lightSlots) : [];
-  const effectiveLastReviewedAt =
-    options.lastReviewedAt !== undefined
-      ? options.lastReviewedAt
-      : Number.isFinite(latestActiveReviewMs)
-        ? new Date(latestActiveReviewMs)
-        : null;
-  const bridgePick =
-    lightDue.length + lightFresh.length >= 2 && options.recalledIds
-      ? pickBridge(lightDue, "light", { now, recalledIds: options.recalledIds, lastReviewedAt: effectiveLastReviewedAt })
-      : undefined;
-  const lightRemainingDue = bridgePick ? lightDue.filter((entry) => entry.idea.id !== bridgePick.item.idea.id) : lightDue;
-  const lightOrderedDue = interleaveByTopic(lightRemainingDue);
-  const lightCount = lightOrderedDue.length + lightFresh.length;
-  const light: SessionPreview = {
-    due: lightOrderedDue.length,
-    new: lightFresh.length,
-    topics: firstTopics(lightOrderedDue, lightFresh),
-    bridge: !!bridgePick,
-    estimatedMinutes: estimateLightMinutes(lightCount),
-  };
-
-  // Ritmo profundo
-  const deepDue = dueEntries.slice(0, deepLimit).map(({ item }) => item);
-  const prereqBefore = attachPrerequisites(deepDue, activeById, deepLimit, t);
-  const deepSlots = Math.min(effectiveNewLimit, Math.max(0, deepLimit - deepDue.length));
-  let deepFresh: ScheduledIdea[] = [];
-  if (deepSlots > 0) {
-    if (prereqBefore.size > 0) {
-      const deepPickedIds = new Set(deepDue.map((i) => i.idea.id));
-      const deepUnblocked = unblockedFresh.filter((i) => !deepPickedIds.has(i.idea.id));
-      const deepFreshPool =
-        deepUnblocked.length > 0 ? deepUnblocked : allReadyFresh.filter((i) => !deepPickedIds.has(i.idea.id));
-      deepFresh = interleaveByTopic(deepFreshPool, deepSlots);
-    } else {
-      deepFresh = interleaveByTopic(baseFreshPool, deepSlots);
-    }
-  }
-  const deepOrderedDue = orderWithLinks(interleaveByTopic(deepDue), prereqBefore);
-  let pulledNew = 0;
-  if (prereqBefore.size > 0) {
-    for (const item of deepOrderedDue) {
-      if (item.state.phase === "new") pulledNew += 1;
-    }
-  }
-  const deepNewCount = pulledNew + deepFresh.length;
+  // Una sola lectura de lo elegido para los dos ritmos.
+  const ready = rankReady(items, now, Math.max(lightLimit, deepLimit), options);
+  const { ordered, bridge } = arrangeSession(
+    ready,
+    now,
+    { limit: lightLimit, newLimit },
+    { bridge: recalledIds && bridgeOptionsFor(ready.active, now, recalledIds, lastReviewedAt) },
+  );
+  const light: SessionPreview = { ...summarize(ordered), bridge: !!bridge, estimatedMinutes: estimateLightMinutes(ordered.length) };
   const deep: SessionPreview = {
-    due: deepOrderedDue.length + deepFresh.length - deepNewCount,
-    new: deepNewCount,
-    topics: firstTopics(deepOrderedDue, deepFresh),
+    ...summarize(arrangeSession(ready, now, { limit: deepLimit, newLimit, useLinks: true }).ordered),
     bridge: false,
   };
-
   return {
-    due: dueEntries.length,
-    new: allReadyFresh.length,
+    due: ready.due.length,
+    new: ready.fresh.length,
     next: { light, deep },
-    estimatedMinutes: estimateLightMinutes(light.due + light.new + Number(light.bridge)),
+    estimatedMinutes: estimateLightMinutes(ordered.length + Number(light.bridge)),
   };
 }

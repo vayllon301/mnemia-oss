@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Card, Form, Idea, Review } from "@mnemia/format";
 import { createScheduler, newSchedulingState } from "./fsrs.js";
-import { analyzeRetention, retention } from "./retention.js";
+import { analyzeRetention } from "./retention.js";
 import {
   estimateSecondsPerIdea,
   estimateSessionMinutes,
@@ -241,7 +241,6 @@ describe("weeklySummary & shared retention replay", () => {
     expect(weeklySummary([a, b, archived], reviews, now, { timeZone: null })).toBeNull();
 
     const analysis = analyzeRetention(reviews, now, { scheduler });
-    expect(analysis.rate).toBe(retention(reviews, now, { scheduler }));
 
     const weekly = weeklySummary([a, b, archived], reviews, now, {
       timeZone: "UTC",

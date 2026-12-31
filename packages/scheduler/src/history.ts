@@ -17,24 +17,9 @@ type Reviewed = Pick<Review, "id" | "grade" | "reviewedAt">;
  * de id si empatan), desde que se creó.
  */
 export function replayReviews(scheduler: Scheduler, createdAt: Date, reviews: Reviewed[]): SchedulingState {
-  if (reviews.length === 0) return newSchedulingState(createdAt);
-  const ordered: { grade: Review["grade"]; id: string; at: number }[] = new Array(reviews.length);
-  let sorted = true;
-  let prevAt = -Infinity;
-  let prevId = "";
-  for (let i = 0; i < reviews.length; i++) {
-    const r = reviews[i]!;
-    const at = Date.parse(r.reviewedAt);
-    if (i > 0 && (at < prevAt || (at === prevAt && compareCodePoints(r.id, prevId) < 0))) {
-      sorted = false;
-    }
-    ordered[i] = { grade: r.grade, id: r.id, at };
-    prevAt = at;
-    prevId = r.id;
-  }
-  if (!sorted) {
-    ordered.sort((a, b) => a.at - b.at || compareCodePoints(a.id, b.id));
-  }
+  const ordered = reviews
+    .map((r) => ({ grade: r.grade, id: r.id, at: Date.parse(r.reviewedAt) }))
+    .sort((a, b) => a.at - b.at || compareCodePoints(a.id, b.id));
   const engine = getFsrsEngine(scheduler);
   if (engine) {
     let card = createEmptyCard(createdAt);
