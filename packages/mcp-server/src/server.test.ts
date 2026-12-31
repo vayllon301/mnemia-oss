@@ -294,10 +294,10 @@ describe("servidor MCP", () => {
   it("se presenta con nombre, web e icono, para que el cliente no ponga el icono genérico", async () => {
     const { client } = await connect();
     const info = client.getServerVersion();
-    expect(info).toMatchObject({ name: "silgori", title: "Silgori", version: SERVER_VERSION, websiteUrl: "https://mnemia.app" });
+    expect(info).toMatchObject({ name: "silgori", title: "Silgori", version: SERVER_VERSION, websiteUrl: "https://silgori.com" });
     expect(info?.icons?.map((i) => i.mimeType)).toEqual(["image/png", "image/png", "image/svg+xml"]);
     for (const icon of info?.icons ?? []) {
-      expect(icon.src).toMatch(/^https:\/\/mnemia\.app\//);
+      expect(icon.src).toMatch(/^https:\/\/silgori\.com\//);
       expect(icon).not.toHaveProperty("sizes");
     }
   });
@@ -321,7 +321,7 @@ describe("servidor MCP", () => {
     const json = raw.startsWith("{") ? raw : raw.split("\n").find((l) => l.startsWith("data:"))!.slice(5);
     const body = JSON.parse(json) as { result: { serverInfo: { title: string; icons: { src: string }[] } } };
     expect(body.result.serverInfo.title).toBe("Silgori");
-    expect(body.result.serverInfo.icons[0]!.src).toBe("https://mnemia.app/icon-512.png");
+    expect(body.result.serverInfo.icons[0]!.src).toBe("https://silgori.com/icon-512.png");
   });
 
   it("expone las herramientas, la versión actualizada y confirmación al archivar", async () => {

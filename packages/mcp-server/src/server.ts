@@ -99,11 +99,11 @@ export const SERVER_INFO = {
   title: "Silgori",
   version: SERVER_VERSION,
   description: "Spaced repetition for the ideas you learn talking with your AI",
-  websiteUrl: "https://mnemia.app",
+  websiteUrl: "https://silgori.com",
   icons: [
-    { src: "https://mnemia.app/icon-512.png", mimeType: "image/png" },
-    { src: "https://mnemia.app/icon-192.png", mimeType: "image/png" },
-    { src: "https://mnemia.app/favicon.svg", mimeType: "image/svg+xml" },
+    { src: "https://silgori.com/icon-512.png", mimeType: "image/png" },
+    { src: "https://silgori.com/icon-192.png", mimeType: "image/png" },
+    { src: "https://silgori.com/favicon.svg", mimeType: "image/svg+xml" },
   ],
 };
 

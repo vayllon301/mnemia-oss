@@ -14,7 +14,7 @@ describe("tarjeta del servidor (MCP Server Card)", () => {
       name: "io.github.vayllon301/silgori",
       title: "Silgori",
       version: SERVER_VERSION,
-      websiteUrl: "https://mnemia.app",
+      websiteUrl: "https://silgori.com",
       remotes: [{ type: "streamable-http", url: "https://api.silgori.test/mcp" }],
     });
     expect(card.name).toMatch(/^[a-zA-Z0-9.-]+\/[a-zA-Z0-9._-]+$/);

@@ -28,9 +28,9 @@ export interface ServerCardRemote {
 }
 
 const ICON_SIZES: Record<string, string[]> = {
-  "https://mnemia.app/icon-512.png": ["512x512"],
-  "https://mnemia.app/icon-192.png": ["192x192"],
-  "https://mnemia.app/favicon.svg": ["any"],
+  "https://silgori.com/icon-512.png": ["512x512"],
+  "https://silgori.com/icon-192.png": ["192x192"],
+  "https://silgori.com/favicon.svg": ["any"],
 };
 
 export function serverCard(remotes: readonly ServerCardRemote[]): Record<string, unknown> {
