@@ -1519,7 +1519,7 @@ describe("servidor MCP", () => {
     const sessDesc = tools.find((t) => t.name === "get_review_session")?.description ?? "";
     expect(sessDesc).toMatch(/bridge:\s*true/);
 
-    // Fallar la puente con bridge: true muestra explicación pero NO repite ni pide repeatGap, y termina la sesión.
+    // Fallar la puente con bridge: true NO repite ni pide repeatGap, y termina la sesión.
     const bridgeFail = await tool("record_review", {
       ideaId: later.bridge.ideaId,
       cardId: later.bridge.card.id,
