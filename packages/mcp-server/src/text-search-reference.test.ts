@@ -36,7 +36,6 @@ function random(seed: number) {
 }
 type Random = ReturnType<typeof random>;
 
-// prettier-ignore
 const WORDS = [
   "la", "mitocondria", "energía", "célula", "ATP", "Σίσυφος", "de", "produce", "ÁCIDO", "ácido", "C++", "C#", "or", "o", "ou",
   "oder", "yes", "no", "sí", "verdadero", "İstanbul", "ﬁn", "½", "CO₂", "CO2", "名前", "naïve", "e\u0301xito", "éxito",
