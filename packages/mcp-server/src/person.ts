@@ -1,4 +1,4 @@
-import { acceptedContent, inputRequired, inputResponse, type InputRequiredResult, type ServerContext } from "@modelcontextprotocol/server";
+import { inputRequired, inputResponse, type InputRequiredResult, type ServerContext } from "@modelcontextprotocol/server";
 import { FailureReason, Grade } from "@mnemia/format";
 
 /**
@@ -23,7 +23,7 @@ export function formLanguage(code: string | undefined): Lang {
 }
 
 // Los mismos textos que la web (app/web/src/i18n), para que la persona reconozca los botones.
-const TEXTS: Record<Lang, {
+export const formTexts: Record<Lang, {
   gradeMessage: string;
   grade: string;
   grades: Record<Grade, string>;
@@ -109,8 +109,6 @@ const TEXTS: Record<Lang, {
   },
 };
 
-export const formTexts = TEXTS;
-
 /**
  * Si el cliente de esta petición admite formularios por MRTR: protocolo 2026-07-28 o posterior y
  * `elicitation` declarado (vacío equivale a `form`, como dice la especificación).
@@ -136,8 +134,7 @@ function answered<T>(ctx: ServerContext | undefined, key: string, read: (content
   const view = inputResponse(ctx?.mcpReq.inputResponses, key);
   if (view.kind !== "elicit") return { kind: "ask" };
   if (view.action !== "accept") return { kind: "declined" };
-  const content = acceptedContent(ctx?.mcpReq.inputResponses, key) ?? view.content;
-  const value = content ? read(content) : undefined;
+  const value = view.content ? read(view.content) : undefined;
   // Un contenido que no encaja con el formulario no cuenta como respuesta: se vuelve a preguntar.
   return value === undefined ? { kind: "ask" } : { kind: "answered", value };
 }
@@ -159,7 +156,7 @@ export function gradeAnswer(ctx: ServerContext | undefined): PersonAnswer<GradeA
 
 /** Formulario de calificación. El motivo solo aparece si la idea ya falló antes, como piden las instrucciones. */
 export function askGrade(language: string | undefined, offerReason: boolean): InputRequiredResult {
-  const t = TEXTS[formLanguage(language)];
+  const t = formTexts[formLanguage(language)];
   const properties: Record<string, unknown> = {
     grade: {
       type: "string",
@@ -195,7 +192,7 @@ export function acceptAnswer(ctx: ServerContext | undefined, offered: readonly s
 
 /** Formulario para elegir qué ideas de la bandeja se aceptan; salen marcadas las que propuso la IA. */
 export function askAccept(language: string | undefined, ideas: readonly { id: string; title: string }[]): InputRequiredResult {
-  const t = TEXTS[formLanguage(language)];
+  const t = formTexts[formLanguage(language)];
   return inputRequired({
     inputRequests: {
       [ACCEPT_KEY]: inputRequired.elicit({

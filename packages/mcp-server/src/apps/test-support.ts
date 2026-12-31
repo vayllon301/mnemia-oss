@@ -1,5 +1,6 @@
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { createMcpHandler, InMemoryTransport } from "@modelcontextprotocol/server";
+import type { MediaHost } from "../media.js";
 import { createMnemiaServer, type MnemiaServerOptions } from "../server.js";
 import { memoryStore, type Store } from "../store.js";
 import { MCP_APP_MIME } from "./runtime.js";
@@ -72,6 +73,25 @@ export async function connectClient(store: Store, options: ClientOptions = {}) {
   };
   return { client, call, tool, forms, close };
 }
+
+/** Un almacén de imágenes con todas las formas de subirlas, para ver las herramientas que añade. */
+export const FAKE_MEDIA: MediaHost = {
+  saveSvg: async () => ({ url: "https://media.mnemia.test/m/a", mimeType: "image/svg+xml" }),
+  createUploadLink: async () => ({
+    uploadUrl: "https://api.mnemia.test/v1/media/drop/t",
+    mediaUrl: "https://media.mnemia.test/m/c",
+    expiresAt: "2026-12-09T12:00:00.000Z",
+  }),
+  fileUpload: {
+    maxSizeBytes: 5 * 1024 * 1024,
+    prepareUpload: async () => ({
+      ok: true,
+      target: { fileId: "f1", url: "https://api.mnemia.test/v1/media/upload/t", credentials: "omit" },
+      requestState: "state-1",
+    }),
+    completeUpload: async () => ({ ok: true, media: { url: "https://media.mnemia.test/m/d", mimeType: "image/png" } }),
+  },
+};
 
 export const MITOCONDRIA = {
   title: "La mitocondria produce ATP por respiración celular",

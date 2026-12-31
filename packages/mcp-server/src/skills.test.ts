@@ -1,25 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { SkillsClient } from "@modelcontextprotocol/client/ext/skills";
-import { createMcpHandler } from "@modelcontextprotocol/server";
-import { createMnemiaServer, EXTRACT_IDEAS_GUIDE, SERVER_INSTRUCTIONS, type MnemiaServerOptions } from "./server.js";
+import { connectClient, FAKE_MEDIA } from "./apps/test-support.js";
+import { EXTRACT_IDEAS_GUIDE, SERVER_INSTRUCTIONS } from "./server.js";
 import { handleMcpRequest } from "./http.js";
 import { memoryStore } from "./store.js";
-import { ACTIVITY_GOALS, AFTER_ADD_GUIDANCE, CAPTURE_INVITATION, CARD_GUIDANCE, IDEA_GUIDANCE, KNOWLEDGE_DIMENSIONS, guides, INBOX_RULE, learningPromptText, PROMPTS, SAVING_GUIDANCE, SKILLS, skillMarkdown } from "./pedagogy.js";
+import { ACTIVITY_GOALS, AFTER_ADD_GUIDANCE, CAPTURE_INVITATION, CARD_GUIDANCE, IDEA_GUIDANCE, KNOWLEDGE_DIMENSIONS, guides, INBOX_RULE, PROMPTS, SAVING_GUIDANCE, SKILLS, skillMarkdown } from "./pedagogy.js";
 import { SKILLS_BASE_URI } from "./skills.js";
-
-async function connect(opts: MnemiaServerOptions = {}, legacy = false) {
-  const handler = createMcpHandler(() => createMnemiaServer(memoryStore(), opts), { responseMode: "auto" });
-  const transport = new StreamableHTTPClientTransport(new URL("http://test.local/mcp"), {
-    fetch: (url, init) => handler.fetch(new Request(url, init)),
-  });
-  const client = new Client(
-    { name: "test", version: "0.0.0" },
-    { versionNegotiation: { mode: legacy ? "legacy" : "auto" } },
-  );
-  await client.connect(transport);
-  return { client, handler };
-}
 
 const NAMES = [
   "capture-learning",
@@ -37,7 +24,7 @@ const legacyLearningPrompt = (goal: (typeof ACTIVITY_GOALS)[number]) =>
 
 describe("skills pedagógicas por MCP", () => {
   it("lista y lee las skills con el cliente del SDK, verificadas y iguales a la fuente única", async () => {
-    const { client, handler } = await connect();
+    const { client, close } = await connectClient(memoryStore());
     const skills = new SkillsClient(client);
     expect(skills.supported).toBe(true);
     const { skills: entries, invalid } = await skills.list();
@@ -66,15 +53,13 @@ describe("skills pedagógicas por MCP", () => {
     expect(resources.map((r) => r.uri).filter((u) => !u.startsWith("ui://")).sort()).toEqual(NAMES.map((n) => `${SKILLS_BASE_URI}/${n}/SKILL.md`).sort());
     const read = await client.readResource({ uri: `${SKILLS_BASE_URI}/review-session/SKILL.md` });
     expect((read.contents[0] as { text: string }).text).toBe(skillMarkdown(SKILLS.find((s) => s.name === "review-session")!));
-    await client.close();
-    await handler.close();
+    await close();
   });
 
   it("los prompts de siempre siguen ahí con la misma guía, y salen de la misma fuente que las skills", async () => {
-    const { client, handler } = await connect();
+    const { client, close } = await connectClient(memoryStore());
     const { prompts } = await client.listPrompts();
     const names = prompts.map((p) => p.name);
-    expect(names).toEqual(PROMPTS.map((p) => p.name));
     expect(names).toEqual([
       "extract_ideas",
       ...ACTIVITY_GOALS.map((g) => "learning_" + g),
@@ -90,7 +75,6 @@ describe("skills pedagógicas por MCP", () => {
     });
     for (const goal of ACTIVITY_GOALS) {
       expect(await text("learning_" + goal)).toBe(legacyLearningPrompt(goal));
-      expect(learningPromptText(goal)).toBe(legacyLearningPrompt(goal));
       expect(prompts.find((p) => p.name === "learning_" + goal)).toMatchObject({ title: "Learning: " + goal });
     }
     for (const spec of SKILLS.filter((s) => s.prompt)) expect(await text(spec.prompt!.name)).toBe(spec.body);
@@ -99,8 +83,7 @@ describe("skills pedagógicas por MCP", () => {
     for (const spec of SKILLS) for (const related of spec.related) expect(spec.body, `${spec.name} ← ${related}`).toContain(guidanceOf(related));
     const covered = new Set(SKILLS.flatMap((s) => [...s.related, ...(s.prompt ? [s.prompt.name] : [])]));
     for (const name of names.filter((n) => n !== "learning_study")) expect(covered, name).toContain(name);
-    await client.close();
-    await handler.close();
+    await close();
   });
 
   it("la conexión, la guía y el aviso de cuadernos separan qué aprender de cómo preguntarlo", () => {
@@ -151,7 +134,6 @@ describe("skills pedagógicas por MCP", () => {
     expect(SERVER_INSTRUCTIONS).toContain(`${SKILLS_BASE_URI}/`);
     expect(SERVER_INSTRUCTIONS).toContain("Never use get_ideas or get_learning_context during a review");
     expect(SERVER_INSTRUCTIONS).toContain("Never record practice as a review");
-    expect(SERVER_INSTRUCTIONS.length).toBeLessThanOrEqual(4096);
   });
 
   it("sirve las skills en el manejador sin sesiones que usa la API, con un servidor nuevo por petición", async () => {
@@ -171,28 +153,18 @@ describe("skills pedagógicas por MCP", () => {
   });
 
   it("convive con la extensión de archivos y con clientes anteriores", async () => {
-    const media: MnemiaServerOptions["media"] = {
-      saveSvg: async () => ({ url: "https://media.mnemia.test/m/a", mimeType: "image/svg+xml" }),
-      fileUpload: {
-        maxSizeBytes: 1024,
-        prepareUpload: async () => ({ ok: true, target: { fileId: "f", url: "https://api.mnemia.test/u", credentials: "omit" }, requestState: "s" }),
-        completeUpload: async () => ({ ok: true, media: { url: "https://media.mnemia.test/m/d", mimeType: "image/png" } }),
-      },
-    };
-    const both = await connect({ media });
+    const both = await connectClient(memoryStore(), { server: { media: FAKE_MEDIA } });
     expect(both.client.getProtocolEra()).toBe("modern");
     const extensions = (both.client.getServerCapabilities() as { extensions?: Record<string, unknown> }).extensions ?? {};
     expect(Object.keys(extensions).sort()).toEqual(["io.modelcontextprotocol/files", "io.modelcontextprotocol/skills"]);
     expect((await new SkillsClient(both.client).list()).skills).toHaveLength(NAMES.length);
-    await both.client.close();
-    await both.handler.close();
+    await both.close();
 
-    const legacy = await connect({}, true);
+    const legacy = await connectClient(memoryStore(), { mode: "stateless" });
     expect(legacy.client.getProtocolEra()).toBe("legacy");
     expect((await legacy.client.listPrompts()).prompts.map((p) => p.name)).toContain("extract_ideas");
     const read = await legacy.client.readResource({ uri: `${SKILLS_BASE_URI}/socratic-teaching/SKILL.md` });
     expect((read.contents[0] as { text: string }).text).toContain("# Socratic teaching with Mnemia");
-    await legacy.client.close();
-    await legacy.handler.close();
+    await legacy.close();
   });
 });

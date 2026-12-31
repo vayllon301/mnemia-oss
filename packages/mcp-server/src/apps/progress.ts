@@ -134,8 +134,8 @@ export const PROGRESS_SCRIPT = String.raw`
       S.data = data;
       S.phase = "ready";
       draw();
-      // El idioma del cuaderno solo hace falta si el anfitrión no dice el suyo.
-      if (!M.context().locale) {
+      // El idioma del cuaderno solo hace falta si el anfitrión no dice el suyo o no lo tenemos.
+      if (!M.hostLanguage()) {
         M.callTool("list_notebooks", {}).then(function (list) {
           var all = Array.isArray(list) ? list : list && Array.isArray(list.notebooks) ? list.notebooks : [];
           var first = all[0] || null;

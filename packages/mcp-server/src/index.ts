@@ -21,6 +21,7 @@ export {
   activeRetiredForm,
   admitReview,
   applySettingsPatch,
+  countInNotebook,
   DEFAULT_SESSION_SIZE,
   defaultSettings,
   failuresOf,
@@ -36,10 +37,10 @@ export {
   normalizeReviewedAt,
   recalculatedFirstDue,
   RETIRED_CARD_TTL_MS,
-  shouldRecalculateFirstDue,
   STORE_VERSION,
   type AddIdeaInput,
   type JsonFileStoreOptions,
+  type NotebookCounts,
   type ReviewOutcome,
   type SetIdeaStatusCheckedOptions,
   type SetIdeaStatusResult,
@@ -67,6 +68,7 @@ export {
   serverCard,
   type ServerCardRemote,
 } from "./server-card.js";
+export { recordById } from "./record-by-id.js";
 export { outputSchemaFor, RESULT_CACHE_HINTS, STRUCTURED_TOOLS } from "./structured-output.js";
 export {
   ALLOWED_IMAGE_MIMES,
@@ -105,7 +107,6 @@ export {
 } from "./proposal.js";
 export {
   analyzeNotebookHealth,
-  duplicateProposalWarnings,
   cardTextCheck,
   duplicateSearch,
   findDuplicateMatches,

@@ -179,7 +179,7 @@ describe("herramientas de la app: la pulsación de la persona es la decisión", 
   });
 
   it("app_accept_ideas acepta lo marcado y devuelve en stale lo que cambió desde que la vista lo cargó", async () => {
-    const { store, clock, inboxIds } = await seededStore({ inbox: true });
+    const { store, clock } = await seededStore({ inbox: true });
     const { tool, forms, close } = await connectClient(store, {
       ui: true,
       form: () => ({ action: "accept", content: { ideas: [] } }),
@@ -195,7 +195,6 @@ describe("herramientas de la app: la pulsación de la persona es la decisión", 
     expect(forms).toHaveLength(0);
     expect((await store.getIdea(a!.id))!.status).toBe("active");
     expect((await store.getIdea(b!.id))!.status).toBe("inbox");
-    expect(inboxIds).toContain(a!.id);
     await close();
   });
 
@@ -222,7 +221,9 @@ describe("textos de las apps", () => {
   it("cada texto que usan las páginas está en la tabla", () => {
     const used = new Set<string>();
     for (const script of [REVIEW_SCRIPT, INBOX_SCRIPT, PROGRESS_SCRIPT]) {
-      for (const m of script.matchAll(/\bt\("((?:[^"\\]|\\.)*)"/g)) if (!m[1]!.endsWith(":")) used.add(m[1]!);
+      for (const m of script.matchAll(/\bt\("((?:[^"\\]|\\.)*)"/g)) if (!/^(grade|reason):$/.test(m[1]!)) used.add(m[1]!);
+      // Los nombres de las formas llegan a `t` por el mapa FORMS de cada página.
+      for (const m of script.match(/var FORMS = .*/)![0].matchAll(/"([^"]+)"/g)) used.add(m[1]!);
     }
     for (const g of Grade.options) used.add(`grade:${g}`);
     for (const r of FailureReason.options) used.add(`reason:${r}`);

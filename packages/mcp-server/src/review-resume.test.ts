@@ -2,27 +2,14 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { createMcpHandler } from "@modelcontextprotocol/server";
-import { createMnemiaServer } from "./server.js";
+import { connectClient } from "./apps/test-support.js";
 import { jsonFileStore, MAX_REVIEW_SESSIONS, memoryStore, STORE_VERSION, type Store } from "./store.js";
 import { decodeSessionRef, encodeSession, sessionFromWire } from "./review-session.js";
 
 let clock = new Date("2026-12-07T09:00:00.000Z");
 
 /** Un asistente conectado a la cuenta: cada uno es un cliente MCP distinto sobre el mismo almacén. */
-async function assistant(store: Store) {
-  const handler = createMcpHandler(() => createMnemiaServer(store, { now: () => clock }), { responseMode: "auto" });
-  const client = new Client({ name: "assistant", version: "0.0.0" }, { versionNegotiation: { mode: "auto" } });
-  await client.connect(
-    new StreamableHTTPClientTransport(new URL("http://test.local/mcp"), { fetch: (url, init) => handler.fetch(new Request(url, init)) }),
-  );
-  return async (name: string, args: Record<string, unknown> = {}) => {
-    const r = await client.callTool({ name, arguments: args });
-    const text = (r.content as { type: string; text: string }[])[0]!.text;
-    return { isError: r.isError === true, raw: text, data: r.isError ? text : JSON.parse(text) };
-  };
-}
+const assistant = async (store: Store) => (await connectClient(store, { server: { now: () => clock } })).tool;
 
 const ideas = [
   { title: "La mitocondria produce ATP", rubric: ["Por respiración celular"], topics: ["célula"], cards: [{ prompt: "¿Qué produce la mitocondria?", answer: "ATP" }] },
@@ -37,7 +24,7 @@ async function seeded(store: Store = memoryStore()) {
   const { ids } = (await setup("add_ideas", { notebookId: notebook.id, provider: "claude", ideas })).data;
   await setup("accept_ideas", { ideaIds: ids });
   clock = new Date("2026-12-08T09:00:00.000Z");
-  return { store, ids: ids as string[] };
+  return { store };
 }
 
 const stateOf = async (store: Store, token: string) =>
@@ -55,7 +42,7 @@ describe("retomar un repaso desde otro asistente", () => {
     const resumed = (await claude("resume_review")).data;
     expect(resumed).toMatchObject({ resumed: true, pace: "light", session: started.session, question: started.question, progress: { answered: 0, remaining: 3 } });
     expect(resumed.startedAt).toBe("2026-12-08T09:00:00.000Z");
-    for (const leak of ["\"answer\"", "\"title\"", "\"rubric\"", "ATP", "El cloroplasto", "En el ribosoma"]) expect(resumed.raw ?? JSON.stringify(resumed)).not.toContain(leak);
+    for (const leak of ["\"answer\"", "\"title\"", "\"rubric\"", "ATP", "El cloroplasto", "En el ribosoma"]) expect(JSON.stringify(resumed)).not.toContain(leak);
 
     // Quien retoma no vio la respuesta que se reveló en el otro chat: no puede calificar sin revelarla.
     const blind = await claude("submit_grade", { session: resumed.session, grade: "good" });
@@ -74,6 +61,7 @@ describe("retomar un repaso desde otro asistente", () => {
     const other = await chatgpt("submit_grade", { session: revealedInChatgpt.session, grade: "easy" });
     expect(other.isError).toBe(true);
     expect(other.data).toContain("already recorded with another grade");
+    expect(other.data).not.toContain("reviewId");
     expect(other.data).toContain(graded.session);
     // Revelar con el token viejo no enseña la respuesta de la pregunta siguiente.
     const late = await chatgpt("reveal_answer", { session: started.session });
@@ -116,7 +104,7 @@ describe("retomar un repaso desde otro asistente", () => {
   });
 
   it("al retomar, quita lo archivado y lo que se repasó en otra parte desde que empezó", async () => {
-    const { store, ids } = await seeded();
+    const { store } = await seeded();
     const a = await assistant(store);
     const started = (await a("start_review")).data;
     const order = (await stateOf(store, started.session)).q.pending;
@@ -137,7 +125,6 @@ describe("retomar un repaso desde otro asistente", () => {
     expect(resumed.progress).toEqual({ answered: 1, remaining: 1 });
     expect(resumed.question.failuresInSession).toBe(1);
     expect((await stateOf(store, resumed.session)).q.pending).toEqual([order[0]]);
-    expect(ids).toContain(order[0]);
     // Retomarla otra vez da lo mismo sin quitar nada más.
     const again = (await (await assistant(store))("resume_review")).data;
     expect(again).toMatchObject({ session: resumed.session, question: resumed.question });

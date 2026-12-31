@@ -21,7 +21,6 @@ export const REVIEW_SCRIPT = String.raw`
     notice: null,
     error: null,
     asked: 0,
-    position: 0,
     counts: { again: 0, hard: 0, good: 0, easy: 0 },
     firstTotal: 0,
     firstRecalled: 0,
@@ -50,7 +49,6 @@ export const REVIEW_SCRIPT = String.raw`
     S.revealed = null;
     S.typed = "";
     S.asked += 1;
-    S.position = S.asked;
     S.phase = "question";
     draw();
     if (!S.opened) {
@@ -71,9 +69,9 @@ export const REVIEW_SCRIPT = String.raw`
       if (!r) throw { tool: "" };
       S.notice = null;
       if (r.skipped && r.question) {
-        // La idea dejó de estar activa: se pasa a la siguiente sin enseñar nada.
+        // La idea dejó de estar activa o la sesión siguió en otro chat: se pasa a la siguiente sin enseñar nada.
         S.asked -= 1;
-        S.notice = { kind: "warn", text: t("Se ha saltado una idea que ya no está activa.") };
+        S.notice = { kind: "warn", text: r.reason === "step_already_done" ? t("Este repaso ha avanzado en otra conversación.") : t("Se ha saltado una idea que ya no está activa.") };
         showQuestion({ session: r.session, question: r.question, progress: r.progress, language: S.data.language });
         return;
       }
@@ -97,7 +95,7 @@ export const REVIEW_SCRIPT = String.raw`
     submit(grade);
   }
 
-  function submit(grade, reason) {
+  function submit(grade, reason, revealedAgain) {
     var q = question();
     var args = { session: S.data.session, grade: grade };
     if (reason) args.failureReason = reason;
@@ -114,12 +112,18 @@ export const REVIEW_SCRIPT = String.raw`
           S.firstTotal += 1;
           if (grade !== "again") S.firstRecalled += 1;
         }
-        if (grade === "again") { S.missed.push(S.position); S.missedPrompts.push(q.prompt); }
+        if (grade === "again") { S.missed.push(S.asked); S.missedPrompts.push(q.prompt); }
         if (r.feedback && r.feedback.repeatInSession) S.notice = { kind: "info", text: t("Volverá en esta sesión.") };
       }
       if (r.sessionFinished || !r.question) { finish(false); return; }
       showQuestion({ session: r.session, question: r.question, progress: r.progress, language: S.data.language });
-    }, function (err) { failure(err, function () { submit(grade, reason); }); });
+    }, function (err) {
+      var retry = function () { submit(grade, reason); };
+      // Otro chat retomó la sesión y hay que revelar otra vez. Aquí la persona ya vio la respuesta: su calificación vale.
+      if (!revealedAgain && err && /not been revealed/.test(err.tool)) {
+        M.callTool("reveal_answer", { session: args.session }).then(function () { submit(grade, reason, true); }, function (e) { failure(e, retry); });
+      } else failure(err, retry);
+    });
   }
 
   function finish(early) {
@@ -228,7 +232,7 @@ export const REVIEW_SCRIPT = String.raw`
       block.appendChild(h("div", { class: "stack" }, [
         h("p", { class: "label", id: "why", text: t("¿Por qué? (opcional)") }),
         h("div", { class: "row", role: "group", "aria-labelledby": "why" }, REASONS.map(function (reason) {
-          return h("button", { class: "btn ghost reason", type: "button", onclick: function () { submit("again", reason); }, text: t("reason:" + reason) });
+          return h("button", { class: "btn ghost", type: "button", onclick: function () { submit("again", reason); }, text: t("reason:" + reason) });
         })),
         h("button", { class: "btn", type: "button", onclick: function () { submit("again"); }, text: t("Guardar sin motivo") })
       ]));

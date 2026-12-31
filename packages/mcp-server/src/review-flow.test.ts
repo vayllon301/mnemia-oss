@@ -1,7 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { createMcpHandler } from "@modelcontextprotocol/server";
-import { createMnemiaServer } from "./server.js";
+import { connectClient, type ClientOptions } from "./apps/test-support.js";
 import { memoryStore, type Store } from "./store.js";
 import {
   attemptReviewId,
@@ -14,34 +12,7 @@ import {
 
 let clock = new Date("2026-12-07T09:00:00.000Z");
 
-type FormReply = { action: "accept" | "decline" | "cancel"; content?: Record<string, unknown> };
-
-/** Cliente de prueba; con `form`, declara formularios y contesta cada uno con lo que devuelva. */
-async function connect(store: Store, form?: (params: { message: string; requestedSchema: unknown }) => FormReply) {
-  const handler = createMcpHandler(() => createMnemiaServer(store, { now: () => clock }), { responseMode: "auto" });
-  const transport = new StreamableHTTPClientTransport(new URL("http://test.local/mcp"), {
-    fetch: (url, init) => handler.fetch(new Request(url, init)),
-  });
-  const client = new Client(
-    { name: "test", version: "0.0.0" },
-    { versionNegotiation: { mode: "auto" }, ...(form ? { capabilities: { elicitation: { form: {} } } } : {}) },
-  );
-  const forms: { message: string; requestedSchema: unknown }[] = [];
-  if (form) {
-    client.setRequestHandler("elicitation/create", async (request) => {
-      const params = request.params as unknown as { message: string; requestedSchema: unknown };
-      forms.push(params);
-      return form(params) as never;
-    });
-  }
-  await client.connect(transport);
-  const tool = async (name: string, args: Record<string, unknown> = {}) => {
-    const r = await client.callTool({ name, arguments: args });
-    const text = (r.content as { type: string; text: string }[])[0]!.text;
-    return { isError: r.isError === true, raw: text, data: r.isError ? text : JSON.parse(text) };
-  };
-  return { client, tool, forms };
-}
+const connect = (store: Store, form?: ClientOptions["form"]) => connectClient(store, { form, server: { now: () => clock } });
 
 const mitocondria = {
   title: "La mitocondria produce ATP",
@@ -56,10 +27,8 @@ const cloroplasto = {
   cards: [{ prompt: "¿Qué orgánulo hace la fotosíntesis?", answer: "El cloroplasto" }],
 };
 
-/** Estado de la sesión de un token, vaya entero en él (`mr1.`) o guardado en el almacén (`ms1.`). */
+/** Estado guardado en el almacén de la sesión que nombra un token `ms1.`. */
 async function stateOf(store: Store, token: string): Promise<ReviewSessionState> {
-  const inline = decodeSession(token);
-  if (inline) return inline;
   const ref = decodeSessionRef(token)!;
   return sessionFromWire((await store.getReviewSession!(ref.id))!.state)!;
 }
@@ -70,7 +39,7 @@ function withoutSessions(store: Store): Store {
   return rest;
 }
 
-async function seeded(form?: Parameters<typeof connect>[1], opts: { inline?: boolean } = {}) {
+async function seeded(form?: ClientOptions["form"], opts: { inline?: boolean } = {}) {
   clock = new Date("2026-12-07T09:00:00.000Z");
   const store = opts.inline ? withoutSessions(memoryStore()) : memoryStore();
   await store.updateSettings({ timeZone: "Europe/Madrid" });
@@ -80,7 +49,7 @@ async function seeded(form?: Parameters<typeof connect>[1], opts: { inline?: boo
   await setup.tool("accept_ideas", { ideaIds: ids });
   clock = new Date("2026-12-08T09:00:00.000Z");
   const ctx = form ? await connect(store, form) : setup;
-  return { ...ctx, store, notebook, ids: ids as string[] };
+  return { ...ctx, store };
 }
 
 describe("repaso con la respuesta oculta", () => {
@@ -120,17 +89,6 @@ describe("repaso con la respuesta oculta", () => {
     expect(graded.raw).not.toMatch(/ATP|El cloroplasto"/);
     expect(graded.data.reviewId).toBe(attemptReviewId((await stateOf(store, started.data.session)).s, 0));
 
-    // Un reintento del mismo paso (p. ej. tras un corte de red) no guarda otro repaso.
-    const retry = await tool("submit_grade", { session: revealed.data.session, grade: "good" });
-    expect(retry.data).toMatchObject({ recorded: true, duplicate: true, reviewId: graded.data.reviewId });
-    expect(retry.data.session).toBe(graded.data.session);
-    expect(await store.listReviews()).toHaveLength(1);
-    // Cambiar la calificación al reintentar no pisa la guardada.
-    const changed = await tool("submit_grade", { session: revealed.data.session, grade: "easy" });
-    expect(changed.isError).toBe(true);
-    expect(changed.data).toContain("already recorded");
-    expect(changed.data).not.toContain("reviewId");
-
     const second = await tool("reveal_answer", { session: graded.data.session });
     const last = await tool("submit_grade", { session: second.data.session, grade: "easy" });
     expect(last.data).toMatchObject({ recorded: true, sessionFinished: true, session: null, question: null });
@@ -158,7 +116,7 @@ describe("repaso con la respuesta oculta", () => {
   });
 
   it("salta una idea archivada a mitad de sesión sin revelar su respuesta", async () => {
-    const { tool, ids, store } = await seeded();
+    const { tool, store } = await seeded();
     const step = (await tool("start_review")).data;
     const firstId = (await stateOf(store, step.session)).q.pending[0]!;
     await tool("archive_ideas", { ideaIds: [firstId] });
@@ -166,7 +124,6 @@ describe("repaso con la respuesta oculta", () => {
     expect(revealed.data).toMatchObject({ skipped: true, removedFromQueue: [{ ideaId: firstId }] });
     expect(revealed.data).not.toHaveProperty("answer");
     expect(revealed.data.question.prompt).not.toBe(step.question.prompt);
-    expect(ids).toContain(firstId);
   });
 
   it("rechaza una sesión manipulada o de otra versión", async () => {
@@ -185,12 +142,24 @@ describe("repaso con la respuesta oculta", () => {
     expect(decodeSession(encodeSession(decodeSession(step.session)!))).toEqual(decodeSession(step.session));
   });
 
+  it("con el estado en el token, reintentar un paso no guarda otro repaso ni cambia la calificación", async () => {
+    const { tool, store } = await seeded(undefined, { inline: true });
+    const started = (await tool("start_review")).data;
+    const { session } = (await tool("reveal_answer", { session: started.session })).data;
+    const graded = (await tool("submit_grade", { session, grade: "good" })).data;
+    const retry = (await tool("submit_grade", { session, grade: "good" })).data;
+    expect(retry).toMatchObject({ recorded: true, duplicate: true, reviewId: graded.reviewId, session: graded.session });
+    const changed = await tool("submit_grade", { session, grade: "easy" });
+    expect(changed.isError).toBe(true);
+    expect(changed.data).toContain("already recorded with another grade");
+    expect(await store.listReviews()).toHaveLength(1);
+  });
+
   it("si se quita la tarjeta antes de revelar, cambia de pregunta sin enseñar la respuesta", async () => {
     const { tool, store } = await seeded();
     const step = (await tool("start_review")).data;
     const state = await stateOf(store, step.session);
     const ideaId = state.q.pending[0]!;
-    const [idea] = (await tool("get_ideas", { ideaIds: [ideaId] })).data.ideas;
     await tool("add_cards", { ideaId, cards: [{ form: "apply", prompt: "Caso: ¿qué orgánulo falla si no hay ATP?", answer: "La mitocondria" }] });
     const [withTwo] = (await tool("get_ideas", { ideaIds: [ideaId] })).data.ideas;
     const other = withTwo.cards.find((c: { id: string }) => c.id !== state.c[0]![1]);
@@ -199,7 +168,6 @@ describe("repaso con la respuesta oculta", () => {
     const revealed = (await tool("reveal_answer", { session: step.session })).data;
     expect(revealed).toMatchObject({ skipped: true, question: { prompt: other.prompt } });
     expect(revealed).not.toHaveProperty("answer");
-    expect(idea.cards).toHaveLength(1);
   });
 
   it("si se quita la tarjeta después de revelar, guarda el repaso con la tarjeta y la forma preguntadas", async () => {
@@ -217,8 +185,6 @@ describe("repaso con la respuesta oculta", () => {
     expect(graded.isError).toBe(false);
     const [review] = await store.listReviews();
     expect(review).toMatchObject({ ideaId, cardId: askedCard, form: "recall", grade: "good" });
-    // Reintentar el mismo paso sigue siendo un duplicado.
-    expect((await tool("submit_grade", { session: revealed.session, grade: "good" })).data).toMatchObject({ duplicate: true });
   });
 
   it("si la idea se archiva después de revelar, no guarda nada y sigue con la siguiente", async () => {

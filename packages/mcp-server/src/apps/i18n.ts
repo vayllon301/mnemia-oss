@@ -1,4 +1,4 @@
-import { FailureReason, Form, Grade } from "@mnemia/format";
+import { FailureReason, Grade } from "@mnemia/format";
 import { formTexts } from "../person.js";
 
 /**
@@ -98,6 +98,13 @@ const FIXED: Record<string, Row> = {
     "Uma ideia que não está mais ativa foi pulada.",
     "Une idée qui n’est plus active a été passée.",
     "Eine Idee, die nicht mehr aktiv ist, wurde übersprungen.",
+  ),
+  "Este repaso ha avanzado en otra conversación.": row(
+    "This review moved on in another conversation.",
+    "Este repaso ha avanzado en otra conversación.",
+    "Esta revisão avançou em outra conversa.",
+    "Cette révision a avancé dans une autre conversation.",
+    "Diese Wiederholung ging in einer anderen Unterhaltung weiter.",
   ),
   "Esta sesión ya no puede seguir: empieza otra.": row(
     "This session can't continue: start a new one.",
@@ -265,19 +272,8 @@ function fromForms(): Record<string, Row> {
   return out;
 }
 
-const FORM_KEYS: Record<Form, string> = {
-  recall: "Recordar",
-  explain: "Explicar",
-  apply: "Aplicar",
-  connect: "Conectar",
-  tell: "Contar",
-};
-
 /** Todas las claves, con sus cinco traducciones. */
 export const APP_TEXTS: Readonly<Record<string, Row>> = { ...FIXED, ...fromForms() };
-
-/** Nombre de cada forma en la tabla de textos. */
-export const APP_FORM_KEYS = FORM_KEYS;
 
 /** La tabla por idioma, como la lee la página. */
 export function textsByLanguage(): Record<AppLanguage, Record<string, string>> {

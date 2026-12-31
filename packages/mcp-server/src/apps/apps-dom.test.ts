@@ -120,6 +120,41 @@ describe("app de repaso", () => {
     await en.close();
     await empty.close();
   });
+
+  it("si otra conversación retoma la sesión después de revelar aquí, la calificación se guarda igual", async () => {
+    const { store, clock } = await seededStore();
+    const { client, close } = await connectClient(store, { ui: true, server: { now: () => clock.now } });
+    const other = await connectClient(store, { server: { now: () => clock.now } });
+    const app = await openApp({ client, uri: APP_URIS.review, tool: { name: "start_review" } });
+    await app.click("Mostrar respuesta");
+    await app.waitFor(() => app.button("Bien"), "grades");
+    await other.tool("resume_review");
+    await app.click("Bien");
+    await app.waitFor(() => app.text().includes("2 de 2"), "second question");
+    expect(await store.listReviews()).toHaveLength(1);
+    await app.close();
+    await other.close();
+    await close();
+  });
+
+  it("si la pregunta ya se calificó en otra conversación, lo dice y sigue con la siguiente", async () => {
+    const { store, clock } = await seededStore();
+    const { client, close } = await connectClient(store, { ui: true, server: { now: () => clock.now } });
+    const other = await connectClient(store, { server: { now: () => clock.now } });
+    const app = await openApp({ client, uri: APP_URIS.review, tool: { name: "start_review" }, hostContext: { safeAreaInsets: { top: 10, right: 0, bottom: 34, left: 0 } } });
+    await app.waitFor(() => app.button("Mostrar respuesta"), "first question");
+    const { session } = (await other.tool("resume_review")).data;
+    await other.tool("reveal_answer", { session });
+    await other.tool("submit_grade", { session, grade: "good" });
+    await app.click("Mostrar respuesta");
+    await app.waitFor(() => app.text().includes("Este repaso ha avanzado en otra conversación."), "moved notice");
+    expect(app.text()).toContain("2 de 2");
+    // El alto que se pide al anfitrión incluye sus márgenes seguros.
+    expect(app.log.sizes.at(-1)).toMatchObject({ height: 367 });
+    await app.close();
+    await other.close();
+    await close();
+  });
 });
 
 describe("app de la bandeja", () => {
@@ -208,6 +243,41 @@ describe("app de la bandeja", () => {
     await app.close();
     await close();
   });
+
+  it("guarda por tandas una selección grande y, al vaciar la lista, trae las que quedaban", async () => {
+    const { store, clock, notebook } = await seededStore();
+    const { client, tool, close } = await connectClient(store, { ui: true, server: { now: () => clock.now } });
+    for (const n of [100, 30]) {
+      const ideas = Array.from({ length: n }, (_, i) => ({ ...RIBOSOMA, title: `Idea ${n}-${i}` }));
+      await tool("add_ideas", { notebookId: notebook.id, ideas, warningsReviewed: true });
+    }
+    const app = await openApp({ client, uri: APP_URIS.inbox, tool: { name: "list_inbox", arguments: { limit: 120 } } });
+    const all = await app.waitFor(() => app.doc.getElementById("pick-all") as unknown as { click(): void } | null, "select all");
+    expect(app.text()).toContain("Y 10 más en la bandeja.");
+    all.click();
+    await app.click("Aceptar seleccionadas");
+    await app.waitFor(() => app.text().includes("120 aceptadas"), "accepted in batches");
+    expect(app.doc.querySelectorAll("input[type=checkbox]")).toHaveLength(11);
+    expect(app.text()).not.toContain("más en la bandeja");
+    expect(app.text()).not.toContain("La bandeja está vacía");
+    expect((await tool("list_inbox")).data.total).toBe(10);
+    await app.close();
+    await close();
+  });
+
+  it("sin idioma del anfitrión usa el del cuaderno aunque no se guarde nada o la bandeja esté vacía", async () => {
+    const { store, clock, notebook } = await seededStore();
+    const { client, close } = await connectClient(store, { ui: true, server: { now: () => clock.now } });
+    const hostContext = { locale: undefined };
+    const blocked = { name: "add_ideas", arguments: { notebookId: notebook.id, ideas: [CLOROPLASTO] } };
+    const bad = await openApp({ client, uri: APP_URIS.inbox, tool: blocked, hostContext });
+    await bad.waitFor(() => bad.text().includes("No se ha guardado nada."), "nothing saved");
+    await bad.close();
+    const empty = await openApp({ client, uri: APP_URIS.inbox, tool: { name: "list_inbox" }, hostContext });
+    await empty.waitFor(() => empty.text().includes("La bandeja está vacía"), "empty inbox");
+    await empty.close();
+    await close();
+  });
 });
 
 describe("app de progreso", () => {
@@ -224,6 +294,15 @@ describe("app de progreso", () => {
     expect(app.text()).toContain("Días con repasos: 1 de 7");
     expect(app.text()).toContain("Intentos: 2 · Otra vez: 1");
     expect(app.doc.querySelectorAll("svg.bar")).toHaveLength(1);
+    await app.close();
+    await close();
+  });
+
+  it("usa el idioma del cuaderno si no tenemos el del anfitrión", async () => {
+    const { store } = await seededStore();
+    const { client, close } = await connectClient(store, { ui: true });
+    const app = await openApp({ client, uri: APP_URIS.progress, tool: { name: "get_stats" }, hostContext: { locale: "it-IT" } });
+    await app.waitFor(() => app.text().includes("Tu progreso"), "Spanish from the notebook");
     await app.close();
     await close();
   });

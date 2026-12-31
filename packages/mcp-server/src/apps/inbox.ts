@@ -50,8 +50,7 @@ export const INBOX_SCRIPT = String.raw`
   }
 
   function language() {
-    var first = S.ideas[0];
-    var nb = first && S.notebooks[first.notebookId];
+    var nb = S.notebooks[S.ideas.length ? S.ideas[0].notebookId : S.input.notebookId] || S.notebooks[Object.keys(S.notebooks)[0]];
     return nb && nb.language;
   }
 
@@ -78,6 +77,18 @@ export const INBOX_SCRIPT = String.raw`
     });
   }
 
+  function addPage(data, offset) {
+    S.ideas = S.ideas.concat(data.ideas.map(function (i) { return fromFull(i, {}); }));
+    S.more = Math.max(0, (data.total || 0) - data.ideas.length - offset);
+  }
+
+  /** Cuando no queda ninguna por decidir a la vista y hay más en la bandeja, trae las siguientes. */
+  function loadMore() {
+    if (live().length || !S.more) return;
+    return M.callTool("list_inbox", { notebookId: S.input.notebookId, query: S.input.query, limit: S.input.limit })
+      .then(function (data) { addPage(data, 0); }, function () { /* sigue a la vista cuántas quedan */ });
+  }
+
   function act(kind) {
     var ids = pickedIds();
     if (!ids.length || S.busy) return;
@@ -87,25 +98,30 @@ export const INBOX_SCRIPT = String.raw`
     S.error = null;
     draw();
     var tool = kind === "accept" ? "app_accept_ideas" : "app_archive_ideas";
-    M.callTool(tool, { ideas: versions(ids) }).then(function (r) {
-      var done = (r && (kind === "accept" ? r.accepted : r.archived)) || [];
-      var untouched = ids.filter(function (id) { return done.indexOf(id) < 0; });
-      if (kind === "accept") S.accepted = S.accepted.concat(done); else S.archived = S.archived.concat(done);
-      S.ideas = S.ideas.filter(function (i) { return done.indexOf(i.id) < 0; });
-      done.forEach(function (id) { delete S.picked[id]; });
-      return refresh(untouched).then(function () {
-        S.busy = false;
-        var parts = [];
-        if (S.accepted.length) parts.push(t("{n} aceptada|{n} aceptadas", { n: S.accepted.length }));
-        if (S.archived.length) parts.push(t("{n} archivada|{n} archivadas", { n: S.archived.length }));
-        S.status = parts.join(" · ");
-        draw();
-        tell(untouched.length);
-      });
-    }, function () {
-      S.busy = false;
+    var stale = 0;
+    // De 50 en 50: es lo que admite "get_ideas", con la que se refresca lo que no se pudo guardar.
+    (function next(rest) {
+      var batch = rest.slice(0, 50);
+      if (!batch.length) return Promise.resolve();
+      return M.callTool(tool, { ideas: versions(batch) }).then(function (r) {
+        var done = (r && (kind === "accept" ? r.accepted : r.archived)) || [];
+        var untouched = batch.filter(function (id) { return done.indexOf(id) < 0; });
+        stale += untouched.length;
+        if (kind === "accept") S.accepted = S.accepted.concat(done); else S.archived = S.archived.concat(done);
+        S.ideas = S.ideas.filter(function (i) { return done.indexOf(i.id) < 0; });
+        done.forEach(function (id) { delete S.picked[id]; });
+        return refresh(untouched);
+      }).then(function () { return next(rest.slice(50)); });
+    })(ids).then(loadMore, function () {
       S.error = t("No se ha podido conectar con Mnemia. Inténtalo otra vez.");
+    }).then(function () {
+      S.busy = false;
+      var parts = [];
+      if (S.accepted.length) parts.push(t("{n} aceptada|{n} aceptadas", { n: S.accepted.length }));
+      if (S.archived.length) parts.push(t("{n} archivada|{n} archivadas", { n: S.archived.length }));
+      S.status = parts.join(" · ");
       draw();
+      tell(stale);
     });
   }
 
@@ -181,7 +197,7 @@ export const INBOX_SCRIPT = String.raw`
         S.error ? h("p", { class: "notice error", role: "alert", text: S.error }) : null,
         S.ideas.length
           ? h("section", { class: "panel" }, [h("ul", { class: "list" }, S.ideas.map(ideaEl))])
-          : h("p", { class: "muted", text: t("La bandeja está vacía") }),
+          : S.more ? null : h("p", { class: "muted", text: t("La bandeja está vacía") }),
         S.more ? h("p", { class: "muted small num", text: t("Y {n} más en la bandeja.", { n: S.more }) }) : null,
         shown.length ? h("div", { class: "row" }, [
           h("label", { class: "check small", for: "pick-all" }, [selectAll, h("span", { text: t("Seleccionar todas") })]),
@@ -207,13 +223,15 @@ export const INBOX_SCRIPT = String.raw`
       var data = M.data(result);
       if (!result || result.isError || !data) {
         S.phase = "nothing";
-        S.error = Array.isArray(S.input.ideas) ? t("No se ha guardado nada.") : t("No se ha podido conectar con Mnemia. Inténtalo otra vez.");
-        loadNotebooks().then(function () { M.setLanguage(); draw(); });
+        loadNotebooks().then(function () {
+          M.setLanguage(language());
+          S.error = Array.isArray(S.input.ideas) ? t("No se ha guardado nada.") : t("No se ha podido conectar con Mnemia. Inténtalo otra vez.");
+          draw();
+        });
         return;
       }
       if (Array.isArray(data.ideas)) {
-        S.ideas = data.ideas.map(function (i) { return fromFull(i, {}); });
-        S.more = data.hasMore && typeof data.total === "number" ? Math.max(0, data.total - S.ideas.length - (Number(S.input.offset) || 0)) : 0;
+        addPage(data, Number(S.input.offset) || 0);
         loadNotebooks().then(settle);
         return;
       }

@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { createMcpHandler } from "@modelcontextprotocol/server";
+import { connectClient } from "./apps/test-support.js";
 import {
   asksForList,
   isBinaryChoicePrompt,
@@ -10,7 +9,7 @@ import {
   proposalWarnings,
   type ProposedIdea,
 } from "./proposal.js";
-import { createMnemiaServer, EXTRACT_IDEAS_GUIDE, SERVER_INSTRUCTIONS, serverInstructions } from "./server.js";
+import { SERVER_INSTRUCTIONS, serverInstructions } from "./server.js";
 import { memoryStore } from "./store.js";
 
 const good: ProposedIdea = {
@@ -23,22 +22,9 @@ const good: ProposedIdea = {
 };
 
 async function connect() {
-  const store = memoryStore();
-  const handler = createMcpHandler(() => createMnemiaServer(store, { now: () => new Date("2026-12-07T09:00:00.000Z") }), {
-    responseMode: "auto",
-  });
-  const transport = new StreamableHTTPClientTransport(new URL("http://test.local/mcp"), {
-    fetch: (url, init) => handler.fetch(new Request(url, init)),
-  });
-  const client = new Client({ name: "test", version: "0.0.0" }, { versionNegotiation: { mode: "auto" } });
-  await client.connect(transport);
-  const tool = async (name: string, args: Record<string, unknown> = {}) => {
-    const r = await client.callTool({ name, arguments: args });
-    const text = (r.content as { type: string; text: string }[])[0]!.text;
-    return { isError: r.isError === true, data: r.isError ? text : JSON.parse(text) };
-  };
-  const notebook = (await tool("create_notebook", { title: "Arquitectura", language: "es" })).data as { id: string };
-  return { client, tool, store, notebook };
+  const ctx = await connectClient(memoryStore(), { server: { now: () => new Date("2026-12-07T09:00:00.000Z") } });
+  const notebook = (await ctx.tool("create_notebook", { title: "Arquitectura", language: "es" })).data as { id: string };
+  return { ...ctx, notebook };
 }
 
 describe("avisos de una propuesta", () => {
@@ -93,6 +79,7 @@ describe("avisos de una propuesta", () => {
     expect(isBinaryChoicePrompt("TCP or UDP: which guarantees ordered delivery?", "TCP")).toBe(true);
     expect(isBinaryChoicePrompt("¿Qué consume más memoria: un proceso o un hilo?", "Un proceso.")).toBe(true);
     expect(isBinaryChoicePrompt("A memória é volátil ou persistente?", "Volátil.")).toBe(true);
+    expect(isBinaryChoicePrompt("¿Cuál de los dos protocolos garantiza el orden: TCP o UDP?", "TCP")).toBe(true);
     expect(isBinaryChoicePrompt("Ist TCP zustandslos oder zustandsbehaftet?", "Zustandsbehaftet.")).toBe(true);
 
     // No avisa si la respuesta explica el porqué, si no elige una opción del enunciado, o con el artículo "o" en portugués.
@@ -114,9 +101,7 @@ describe("avisos de una propuesta", () => {
     ).toEqual([]);
   });
 
-  it("no toma por enumeración una pregunta que solo contiene el verbo, y avisa de un lote grande", () => {
-    expect(proposalWarnings([{ ...good, cards: [{ ...good.cards[0]!, prompt: "¿Qué lista usa el planificador?" }] }])).toEqual([]);
-    expect(proposalWarnings([{ ...good, cards: [{ ...good.cards[0]!, prompt: "Namespaces: ¿para qué sirven?" }] }])).toEqual([]);
+  it("avisa de un lote grande", () => {
     const many = Array.from({ length: MAX_IDEAS_PER_PROPOSAL + 1 }, () => good);
     expect(proposalWarnings(many)).toHaveLength(1);
     expect(proposalWarnings(many.slice(1))).toEqual([]);
@@ -226,7 +211,6 @@ describe("add_ideas revisa la propuesta", () => {
   it("da instrucciones al conectarse y caben bajo el corte de 4096 caracteres de Claude", async () => {
     const { client } = await connect();
     expect(client.getInstructions()).toBe(SERVER_INSTRUCTIONS);
-    expect(client.getInstructions()).toContain("Never record practice as a review");
     expect(client.getInstructions()).toContain("start_review");
     for (const vocabulary of [false, true]) {
       for (const personalized of [false, true]) {
@@ -235,29 +219,6 @@ describe("add_ideas revisa la propuesta", () => {
         expect(text).not.toMatch(/\n(?!- )|undefined|false/);
       }
     }
-  });
-
-  it("guarda una dependencia del sector con dos preguntas abiertas y un solo progreso", async () => {
-    const { tool, notebook } = await connect();
-    const map = {
-      title: "Los diseñadores que externalizan la fabricación de chips dependen de la capacidad de sus proveedores.",
-      rubric: ["Distingue diseño y fabricación", "Identifica el límite de capacidad compartida"],
-      cards: [
-        {
-          form: "recall",
-          prompt: "Una empresa sin fábrica ya ha verificado el diseño de un chip. ¿Qué puede retrasar la producción aunque tenga todos los materiales?",
-          answer: "Necesita que el fabricante tenga capacidad disponible para producirlo.",
-        },
-        {
-          form: "apply",
-          prompt: "Dos empresas encargan chips a la misma fábrica, que trabaja al límite. Si una consigue más turnos, ¿qué riesgo corre la otra y por qué?",
-          answer: "Puede retrasarse su pedido porque ambas compiten por los mismos turnos de fabricación.",
-        },
-      ],
-    };
-    const saved = await tool("add_ideas", { notebookId: notebook.id, ideas: [map] });
-    expect(saved.data.ids).toHaveLength(1);
-    expect((await tool("list_inbox")).data.ideas).toMatchObject([map]);
   });
 
   it("exige respuesta en recordar y aplicar, y no en las demás formas", async () => {

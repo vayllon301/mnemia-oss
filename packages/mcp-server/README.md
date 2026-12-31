@@ -166,12 +166,12 @@ an idea and a specific form to practice. Keep practice out of `submit_grade` and
 ## Interactive views in the chat (MCP Apps)
 
 In clients that render [MCP Apps](https://modelcontextprotocol.io/extensions/apps)
-(extension `io.modelcontextprotocol/ui`, revision `2026-01-26`), three tools open an
+(extension `io.modelcontextprotocol/ui`, revision `2026-01-26`), five tools open an
 interactive view in the conversation:
 
 | View | Resource | Opened by |
 | --- | --- | --- |
-| Review | `ui://mnemia/review.html` | `start_review` |
+| Review | `ui://mnemia/review.html` | `start_review`, `resume_review` |
 | Inbox | `ui://mnemia/inbox.html` | `list_inbox`, `add_ideas` |
 | Progress | `ui://mnemia/progress.html` | `get_stats` |
 

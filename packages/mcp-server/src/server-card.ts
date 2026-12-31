@@ -17,7 +17,7 @@ export const SERVER_CARD_MEDIA_TYPE = "application/mcp-server-card+json";
 export const AI_CATALOG_MEDIA_TYPE = "application/ai-catalog+json";
 /** Nombre en el registro de MCP: el dominio al revés y el nombre del servidor. */
 export const SERVER_CARD_NAME = "app.mnemia/mnemia";
-/** Versión 2026-07-28 (sin estado) y las de 2025 que el SDK sigue atendiendo. */
+/** Versión 2026-07-28 (sin estado) y las anteriores que el SDK sigue atendiendo. */
 export const SERVER_PROTOCOL_VERSIONS: readonly string[] = ["2026-07-28", ...SUPPORTED_PROTOCOL_VERSIONS];
 
 export interface ServerCardRemote {

@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { createMcpHandler } from "@modelcontextprotocol/server";
+import { connectClient } from "./apps/test-support.js";
 import { handleMcpRequest } from "./http.js";
 import {
   checkImageDimensions,
@@ -11,7 +10,6 @@ import {
   type MediaHost,
 } from "./media.js";
 import { proposalWarnings, svgRevealsAnswer } from "./proposal.js";
-import { createMnemiaServer } from "./server.js";
 import { memoryStore } from "./store.js";
 
 const VALID_SVG = `<?xml version="1.0" encoding="UTF-8"?>
@@ -52,6 +50,9 @@ describe("SVG sanitizer, image sniffing, and pixel-bomb guard", () => {
     expect(res.width).toBe(400);
     expect(res.height).toBe(200);
     expect(res.text).toBe("Cell schema ?");
+
+    const entities = sanitizeSvg(`<svg viewBox="0 0 9 9"><text>&#65;&#x42; &lt;&#1;&#xD800;&#x110000;C</text></svg>`);
+    expect(entities.ok && entities.text).toBe("AB <C");
   });
 
   it("rejects scripts, event handlers, foreignObject, image, use, style, external URLs, DOCTYPE, and oversized SVGs", () => {
@@ -75,6 +76,11 @@ describe("SVG sanitizer, image sniffing, and pixel-bomb guard", () => {
     }
   });
 
+  it("keeps an arrow in a label and still rejects an unclosed comment", () => {
+    expect(sanitizeSvg(`<svg viewBox="0 0 10 10"><text x="1" y="1">A --> B</text></svg>`)).toMatchObject({ ok: true, text: "A --> B" });
+    expect(sanitizeSvg(`<svg viewBox="0 0 10 10"><!-- A</svg>`).ok).toBe(false);
+  });
+
   it("sniffs magic bytes and rejects pixel decompression bombs", () => {
     expect(sniffImageBytes(makePngHeader(800, 600))).toBe("image/png");
     expect(sniffImageBytes(new Uint8Array([0xff, 0xd8, 0xff, 0xe0]))).toBe("image/jpeg");
@@ -82,6 +88,11 @@ describe("SVG sanitizer, image sniffing, and pixel-bomb guard", () => {
     expect(sniffImageBytes(new TextEncoder().encode("GIF89a\x10\x00\x10\x00"))).toBe("image/gif");
     expect(sniffImageBytes(new TextEncoder().encode(`<?xml version="1.0"?><svg viewBox='0 0 10 10'/>`))).toBe("image/svg+xml");
     expect(sniffImageBytes(new TextEncoder().encode("<html>nope</html>"))).toBeUndefined();
+    // A drawing program's comment comes first, and a diagram over the limit is still an SVG: the caller says it is too large.
+    const commented = `<?xml version="1.0"?><!-- ${"Generator ".repeat(100)}--><!-- b -->\n<svg viewBox="0 0 10 10"/>`;
+    expect(sniffImageBytes(new TextEncoder().encode(commented))).toBe("image/svg+xml");
+    expect(sanitizeSvg(commented).ok).toBe(true);
+    expect(sniffImageBytes(new TextEncoder().encode(`<svg viewBox="0 0 10 10"><path d="${"M0 0".repeat(MAX_SVG_BYTES)}"/></svg>`))).toBe("image/svg+xml");
 
     expect(checkImageDimensions(makePngHeader(1200, 800), "image/png")).toEqual({ ok: true, width: 1200, height: 800 });
     expect(checkImageDimensions(makePngHeader(20_000, 20_000), "image/png").ok).toBe(false);
@@ -140,7 +151,7 @@ describe("prompt spoiler warnings (SVG text, short answers, title/desc, and alt)
 });
 
 describe("MCP media tools, schemas, answerMedia, and io.modelcontextprotocol/files (2026-07-28)", () => {
-  function makeMediaHost(opts: { visible?: boolean; privateToolList?: boolean; failPrepare?: boolean } = {}) {
+  function makeMediaHost(opts: { visible?: boolean; failPrepare?: boolean } = {}) {
     const svgTexts = new Map<string, string>();
     const existing = new Set<string>();
     const removed: string[] = [];
@@ -174,7 +185,6 @@ describe("MCP media tools, schemas, answerMedia, and io.modelcontextprotocol/fil
       fileUpload: {
         maxSizeBytes: 5 * 1024 * 1024,
         ...(opts.visible !== undefined ? { visible: opts.visible } : {}),
-        ...(opts.privateToolList !== undefined ? { privateToolList: opts.privateToolList } : {}),
         async prepareUpload({ file }) {
           if (opts.failPrepare) throw new Error("secret internal s3 url https://secret.internal/sig=abc");
           const state = `state-${++seq}`;
@@ -204,7 +214,6 @@ describe("MCP media tools, schemas, answerMedia, and io.modelcontextprotocol/fil
     return {
       host,
       removed,
-      existing,
       markUploaded: (state: string) => {
         const s = staged.get(state);
         if (s) s.uploaded = true;
@@ -215,12 +224,7 @@ describe("MCP media tools, schemas, answerMedia, and io.modelcontextprotocol/fil
   it("advertises the exact Claude schema, rejects media it does not host, checks add_cards spoilers, and prunes removed media", async () => {
     const store = memoryStore();
     const { host, removed } = makeMediaHost();
-    const handler = createMcpHandler(() => createMnemiaServer(store, { media: host }), { responseMode: "auto" });
-    const transport = new StreamableHTTPClientTransport(new URL("http://test.local/mcp"), {
-      fetch: (url, init) => handler.fetch(new Request(url, init)),
-    });
-    const client = new Client({ name: "test", version: "0.0.0" }, { versionNegotiation: { mode: "auto" } });
-    await client.connect(transport);
+    const { client, tool: call, close } = await connectClient(store, { server: { media: host } });
     expect(client.getProtocolEra()).toBe("modern");
 
     const { tools } = await client.listTools();
@@ -236,12 +240,6 @@ describe("MCP media tools, schemas, answerMedia, and io.modelcontextprotocol/fil
     expect(fileSchema.properties.digest.properties.algorithm).toEqual({ const: "sha-256" });
     expect(fileSchema.required).toEqual(["id", "mimeType", "size"]);
 
-    const call = async (name: string, args: Record<string, unknown>) => {
-      const r = await client.callTool({ name, arguments: args });
-      const text = (r.content as { type: string; text: string }[])[0]!.text;
-      return { isError: r.isError === true, data: r.isError ? text : JSON.parse(text) };
-    };
-
     const diagUnlabeled = await call("save_diagram", { svg: VALID_SVG, alt: "Unlabeled diagram" });
     const diagLabeled = await call("save_diagram", {
       svg: VALID_SVG.replace(">?<", ">ATP<"),
@@ -250,7 +248,7 @@ describe("MCP media tools, schemas, answerMedia, and io.modelcontextprotocol/fil
     const nb = (await call("create_notebook", { title: "Biology", language: "en" })).data as { id: string };
 
     // Un-uploaded Mnemia URL is rejected before saving:
-    const drop = (await call("create_image_upload_link", { side: "prompt" })).data as { mediaUrl: string };
+    const drop = (await call("create_image_upload_link")).data as { mediaUrl: string };
     const missingUrlRes = await call("add_ideas", {
       notebookId: nb.id,
       provider: "gemini",
@@ -351,13 +349,12 @@ describe("MCP media tools, schemas, answerMedia, and io.modelcontextprotocol/fil
     });
     expect(kept.isError, String(kept.data)).toBe(false);
 
-    await client.close();
-    await handler.close();
+    await close();
   });
 
   it("completes io.modelcontextprotocol/files 2-step flow, gates visibility with cacheScope private, and hides internal exceptions", async () => {
     const store = memoryStore();
-    const { host, markUploaded } = makeMediaHost({ privateToolList: true });
+    const { host, markUploaded } = makeMediaHost();
 
     const rpc = (body: Record<string, unknown>, activeHost: MediaHost = host) => {
       const params = body.params as { name?: string } | undefined;
@@ -392,13 +389,18 @@ describe("MCP media tools, schemas, answerMedia, and io.modelcontextprotocol/fil
     expect(list.result.cacheScope).toBe("private");
 
     // When visible: false, upload_image is omitted from tools/list and rejected on tools/call.
-    const hiddenHost = makeMediaHost({ visible: false, privateToolList: true }).host;
+    const hiddenHost = makeMediaHost({ visible: false }).host;
     const hiddenList = (
       await (await rpc({ jsonrpc: "2.0", id: 3, method: "tools/list", params: { _meta: baseMeta } }, hiddenHost)).json()
     ) as any;
     expect(hiddenList.result.tools.some((t: any) => t.name === "upload_image")).toBe(false);
-
     const fileArg = { id: "file-1", name: "schema.png", mimeType: "image/png", size: 1234 };
+    const hiddenCall = await rpc(
+      { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "upload_image", arguments: { file: fileArg }, _meta: baseMeta } },
+      hiddenHost,
+    );
+    expect(((await hiddenCall.json()) as any).error).toEqual({ code: -32602, message: "Tool upload_image not found" });
+
     const withCapMeta = {
       "io.modelcontextprotocol/protocolVersion": "2026-07-28",
       "io.modelcontextprotocol/clientCapabilities": {
@@ -426,7 +428,6 @@ describe("MCP media tools, schemas, answerMedia, and io.modelcontextprotocol/fil
     const failedBody = (await failed.json()) as any;
     expect(failedBody.result.isError).toBe(true);
     expect(failedBody.result.content[0].text).toBe("The image upload failed.");
-    expect(failedBody.result.content[0].text).not.toContain("secret");
 
     // Full 2-step upload completes cleanly.
     const first = (

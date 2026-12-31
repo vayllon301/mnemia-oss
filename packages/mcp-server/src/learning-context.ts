@@ -1,11 +1,8 @@
-import type { FailureReason, Notebook, Review } from "@mnemia/format";
+import type { Notebook, Review } from "@mnemia/format";
 import { interleaveBy } from "@mnemia/scheduler";
-import { notebookHealthSteps, type CardTextCheck } from "./health.js";
+import { missSummary, notebookHealthSteps, recentMissesByIdea, type CardTextCheck } from "./health.js";
 import { applyExercise, guides, pairExercise, type ActivityGoal } from "./pedagogy.js";
 import type { CardFlag, StoredIdea } from "./store.js";
-
-export { goals, guides } from "./pedagogy.js";
-type Goal = ActivityGoal;
 
 /** Intercala primero por cuaderno y, dentro de cada cuaderno, por tema, para que un cuaderno grande no tape al resto. */
 function interleaveAcrossNotebooks(items: StoredIdea[], limit: number): StoredIdea[] {
@@ -17,49 +14,25 @@ export function* learningContextSteps(
   ideas: StoredIdea[],
   reviews: Review[],
   now: Date,
-  goal: Exclude<Goal, "teach">,
+  goal: Exclude<ActivityGoal, "teach">,
   limit: number,
   offset: number,
-  focusId?: string,
-  notebooks: Notebook[] = [],
+  focusId: string | undefined,
+  notebooks: Notebook[],
   timeZone?: string | null,
   cardChecks?: ReadonlyMap<string, CardTextCheck>,
   flags?: readonly CardFlag[],
+  externalStates?: ReadonlyMap<string, StoredIdea>,
 ) {
   const active = ideas.filter((i) => i.status === "active");
   const activeById = new Map(active.map((i) => [i.idea.id, i]));
   const notebookTitles = new Map(notebooks.map((n) => [n.id, n.title]));
   const nowMs = now.getTime();
-  const since = nowMs - 30 * 86_400_000;
-  const misses = new Map<string, { count: number; last: string; lastMs: number; reasons: Map<FailureReason, number> }>();
-  for (const r of reviews) {
-    if (r.grade !== "again") continue;
-    const t = Date.parse(r.reviewedAt);
-    if (!Number.isFinite(t) || t < since || t > nowMs) continue;
-    let prev = misses.get(r.ideaId);
-    if (prev) {
-      prev.count += 1;
-      if (t >= prev.lastMs) {
-        prev.last = r.reviewedAt;
-        prev.lastMs = t;
-      }
-    } else {
-      prev = { count: 1, last: r.reviewedAt, lastMs: t, reasons: new Map() };
-      misses.set(r.ideaId, prev);
-    }
-    if (r.failureReason) {
-      prev.reasons.set(r.failureReason, (prev.reasons.get(r.failureReason) ?? 0) + 1);
-    }
-  }
+  const misses = recentMissesByIdea(reviews, nowMs);
 
   const summary = ({ idea, state }: StoredIdea) => {
     const miss = misses.get(idea.id);
     const notebookTitle = notebookTitles.get(idea.notebookId);
-    let reasons: Partial<Record<FailureReason, number>> | undefined;
-    if (miss && miss.reasons.size > 0) {
-      reasons = {};
-      for (const [k, v] of miss.reasons) reasons[k] = v;
-    }
     return {
       id: idea.id,
       notebookId: idea.notebookId,
@@ -69,7 +42,7 @@ export function* learningContextSteps(
       ...(idea.links.length > 0 ? { links: idea.links } : {}),
       phase: state.phase,
       due: state.due,
-      ...(miss ? { recentMisses: { count: miss.count, last: miss.last, ...(reasons ? { reasons } : {}) } } : {}),
+      ...(miss ? { recentMisses: missSummary(miss) } : {}),
     };
   };
   const base = {
@@ -121,7 +94,7 @@ export function* learningContextSteps(
     };
   }
   if (goal === "health") {
-    const { flagged, candidates } = yield* notebookHealthSteps(active, reviews, now, { timeZone, cardChecks, flags, keep: offset + limit });
+    const { flagged, candidates } = yield* notebookHealthSteps(active, reviews, now, { timeZone, cardChecks, flags, externalStates, keep: offset + limit });
     const formatted = page(candidates).map((c) => {
       const item = c.item as StoredIdea;
       return {
@@ -149,9 +122,7 @@ export function* learningContextSteps(
   const suffix = goal === "apply" ? applyExercise : pairExercise;
   const enoughSettled =
     goal === "apply"
-      ? focus
-        ? focus.state.phase === "review"
-        : settled.length >= 1
+      ? settled.length >= 1
       : goal === "analogy" && focus?.state.phase === "review"
         ? true
         : known.length >= (goal === "analogy" || focus ? 1 : 2);

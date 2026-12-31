@@ -47,7 +47,6 @@ body{background:var(--color-background-primary,var(--m-bg));color:var(--color-te
   font-family:var(--font-sans,"Geist",ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif);
   font-size:15px;line-height:1.5;-webkit-font-smoothing:antialiased}
 .app{padding:16px;max-width:760px;margin:0 auto}
-.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 .head{display:flex;align-items:center;gap:10px;margin:0 0 12px}
 .head h1{font-size:17px;font-weight:600;letter-spacing:-.02em;margin:0;flex:1}
 .mark{width:28px;height:23px;flex:none}
@@ -81,7 +80,7 @@ body{background:var(--color-background-primary,var(--m-bg));color:var(--color-te
 .grade.hard{background:var(--m-hard-bg);color:var(--m-spark-text);box-shadow:inset 0 0 0 1.5px color-mix(in srgb,var(--m-spark) 40%,transparent)}
 .grade.good{background:var(--m-good-bg);color:var(--m-good-text);box-shadow:inset 0 0 0 1.5px color-mix(in srgb,var(--m-good) 40%,transparent)}
 .grade.easy{background:var(--m-easy-bg);color:var(--m-easy-text);box-shadow:inset 0 0 0 1.5px color-mix(in srgb,var(--m-easy) 40%,transparent)}
-.grade[disabled],.reason[disabled]{opacity:.45;cursor:not-allowed}
+.grade[disabled]{opacity:.45;cursor:not-allowed}
 .prompt{font-size:22px;font-weight:600;letter-spacing:-.02em;line-height:1.3;margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
 .answer{border-top:2px solid var(--m-apricot);padding-top:14px;animation:draw .7s cubic-bezier(.2,.8,.2,1) both}
 .answer .label{color:var(--m-apricot-text);font-size:14px;font-weight:600;margin:0}
@@ -149,13 +148,13 @@ const RUNTIME = String.raw`
     if (c.indexOf("en") === 0) return "en";
     return null;
   }
+  M.hostLanguage = function () { return supported(ctx.locale); };
   /** Idioma de la interfaz: el del anfitrión si lo tenemos; si no, el del cuaderno; si no, inglés. */
   M.setLanguage = function (fallback) {
-    lang = supported(ctx.locale) || supported(fallback) || "en";
+    lang = M.hostLanguage() || supported(fallback) || "en";
     document.documentElement.lang = lang;
     return lang;
   };
-  M.lang = function () { return lang; };
   M.t = function (key, vars) {
     var table = TEXTS[lang] || TEXTS.en;
     var s = table[key];
@@ -163,9 +162,7 @@ const RUNTIME = String.raw`
     if (s.indexOf("|") >= 0) {
       var parts = s.split("|");
       var n = vars && typeof vars.n === "number" ? vars.n : 0;
-      var one = false;
-      try { one = new Intl.PluralRules(lang).select(n) === "one"; } catch (e) { one = n === 1; }
-      s = one ? parts[0] : parts[1];
+      s = new Intl.PluralRules(lang).select(n) === "one" ? parts[0] : parts[1];
     }
     if (vars) s = s.replace(/\{(\w+)\}/g, function (m, k) { return vars[k] !== undefined ? String(vars[k]) : m; });
     return s;
@@ -178,7 +175,7 @@ const RUNTIME = String.raw`
     try { return new Intl.DateTimeFormat(lang, opts).format(d); } catch (e) { return d.toISOString().slice(0, 10); }
   };
   M.percent = function (x) {
-    try { return new Intl.NumberFormat(lang, { style: "percent", maximumFractionDigits: 0 }).format(x); } catch (e) { return Math.round(x * 100) + "%"; }
+    return new Intl.NumberFormat(lang, { style: "percent", maximumFractionDigits: 0 }).format(x);
   };
 
   /** Crea un elemento. El texto siempre va como texto: nada de HTML desde los datos. */
@@ -223,11 +220,6 @@ const RUNTIME = String.raw`
     });
     return out;
   };
-  M.announce = function (text) {
-    var live = document.getElementById("live");
-    live.textContent = "";
-    setTimeout(function () { live.textContent = text; }, 30);
-  };
 
   // ---- Puente JSON-RPC con el anfitrión ----
   function post(msg) {
@@ -242,7 +234,6 @@ const RUNTIME = String.raw`
       if (m.id !== undefined && m.id !== null) {
         if (m.method === "ui/resource-teardown" || m.method === "ping") {
           post({ jsonrpc: "2.0", id: m.id, result: {} });
-          if (m.method === "ui/resource-teardown" && handlers.teardown) handlers.teardown();
         } else {
           post({ jsonrpc: "2.0", id: m.id, error: { code: -32601, message: "Method not found" } });
         }
@@ -335,14 +326,14 @@ const RUNTIME = String.raw`
       document.body.style.padding = [inset.top, inset.right, inset.bottom, inset.left].map(function (x) { return (Number(x) || 0) + "px"; }).join(" ");
     }
   };
-  M.context = function () { return ctx; };
 
   // ---- Tamaño: el anfitrión ajusta el alto del marco a lo que mide la página ----
   var lastSize = "";
   M.reportSize = function () {
-    var app = document.getElementById("app");
-    var height = Math.ceil(app.getBoundingClientRect().height + 2);
-    var width = Math.ceil(document.documentElement.scrollWidth || app.getBoundingClientRect().width);
+    // El cuerpo entero: lleva como relleno los márgenes seguros que pide el anfitrión.
+    var box = document.body.getBoundingClientRect();
+    var height = Math.ceil(box.height + 2);
+    var width = Math.ceil(document.documentElement.scrollWidth || box.width);
     var key = width + "x" + height;
     if (key === lastSize || height <= 2) return;
     lastSize = key;
@@ -369,13 +360,11 @@ const RUNTIME = String.raw`
   M.start = function (app) {
     M.on("ui/notifications/tool-input", function (p) { if (app.onToolInput) app.onToolInput(p.arguments || {}); });
     M.on("ui/notifications/tool-result", function (p) { app.onToolResult(p); });
-    M.on("ui/notifications/tool-cancelled", function () { if (app.onCancelled) app.onCancelled(); });
     M.on("ui/notifications/host-context-changed", function (p) { M.applyContext(p); if (app.onContextChanged) app.onContextChanged(); });
     M.applyContext({});
     if (window.ResizeObserver) new ResizeObserver(scheduleSize).observe(document.getElementById("app"));
     var ready = function (result) {
-      M.host = result || {};
-      M.applyContext(M.host.hostContext);
+      M.applyContext(result && result.hostContext);
       M.setLanguage();
       if (app.onReady) app.onReady();
       M.notify("ui/notifications/initialized", {});
@@ -390,23 +379,19 @@ const RUNTIME = String.raw`
 })();
 `;
 
-// Marca para que las pruebas encuentren el código compartido sin depender de su texto.
-const RUNTIME_MARK = "/* mnemia-app-runtime */";
 // Los textos van como JSON en un <script type="application/json">: `<` escapado para que nada cierre la etiqueta.
 const TEXTS_JSON = JSON.stringify(textsByLanguage()).replace(/</g, "\\u003c");
-const escapeTitle = (value: string) => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 
 /** Página completa de una app: estilos, textos, puente y el código de la app. */
 export function appDocument(input: { name: string; title: string; version: string; script: string }): string {
-  const safeVersion = JSON.stringify(input.version).replace(/</g, "\\u003c");
-  const runtime = RUNTIME.replace('"__MNEMIA_APP_VERSION__"', safeVersion);
+  const runtime = RUNTIME.replace('"__MNEMIA_APP_VERSION__"', JSON.stringify(input.version));
   return (
     `<!doctype html><html lang="en" data-theme="dark"><head><meta charset="utf-8">` +
     `<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark light">` +
-    `<title>${escapeTitle(input.title)}</title><style>${CSS}</style></head><body>` +
-    `<main id="app" class="app" aria-busy="true"></main><div id="live" class="sr-only" aria-live="polite"></div>` +
+    `<title>${input.title}</title><style>${CSS}</style></head><body>` +
+    `<main id="app" class="app" aria-busy="true"></main>` +
     `<template id="mnemia-mark">${MARK}</template>` +
     `<script type="application/json" id="mnemia-texts">${TEXTS_JSON}</script>` +
-    `<script>${RUNTIME_MARK}${runtime}</script><script>${input.script}</script></body></html>`
+    `<script>${runtime}</script><script>${input.script}</script></body></html>`
   );
 }

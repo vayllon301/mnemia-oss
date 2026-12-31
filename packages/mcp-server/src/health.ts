@@ -108,7 +108,7 @@ export interface AnalyzeHealthOptions {
   /** Questions the person flagged as having a problem. */
   flags?: readonly CardFlag[] | undefined;
   /** Optional status/state for linked prerequisite ideas outside `ideas` (e.g. another notebook). */
-  externalStates?: ReadonlyMap<string, Pick<HealthIdeaInput, "status" | "state">>;
+  externalStates?: ReadonlyMap<string, Pick<HealthIdeaInput, "status" | "state">> | undefined;
 }
 
 const MAX_POSTINGS_PER_TOKEN = 40;
@@ -167,8 +167,7 @@ function setOverlap(a: readonly string[], bSet: ReadonlySet<string>): number {
 }
 
 function jaccard(shared: number, sizeA: number, sizeB: number): number {
-  const union = sizeA + sizeB - shared;
-  return union <= 0 ? 0 : shared / union;
+  return shared / (sizeA + sizeB - shared);
 }
 
 const NO_IDS: ReadonlySet<string> = new Set();
@@ -402,7 +401,6 @@ export function duplicateSearch(
   };
   return {
     add(existing) {
-      if (candidates.length === 0) return;
       const { idea } = existing;
       const exactTitle = exactKey(idea.title);
       const titleTokens = tokens.size > 0 ? contentTokens(idea.title) : [];
@@ -452,21 +450,10 @@ export const proposalDuplicateSearch = (proposed: readonly ProposedForDuplicates
  * enrichment guidance so the AI can enrich existing ideas via `add_cards` / `update_idea`
  * (preserving progress) instead of creating duplicates.
  */
-export function duplicateProposalWarnings(
-  proposed: readonly ProposedForDuplicates[],
-  existing: Iterable<HealthIdeaInput>,
-): string[] {
-  const search = proposalDuplicateSearch(proposed);
-  for (const item of existing) search.add(item);
-  return duplicateResultWarnings(proposed, search.results());
-}
-
-/** `duplicateProposalWarnings` for a search that is already done. */
 export function duplicateResultWarnings(
   proposed: readonly ProposedForDuplicates[],
   results: readonly DuplicateCheckResult[],
 ): string[] {
-  if (proposed.length === 0) return [];
   const warnings: string[] = [];
 
   for (const { index, matches } of results) {
@@ -593,38 +580,17 @@ export interface HealthAnalysis {
   candidates: HealthCandidate[];
 }
 
-/** Ideas looked at between two pauses. */
-const HEALTH_STEP = 200;
-
-/**
- * Pure bounded health analysis over active ideas and recent 30-day reviews.
- * Shared by MCP `get_learning_context` (`goal: "health"`) and API `GET /v1/notebooks/:id/suggestions`.
- */
-export function analyzeNotebookHealth(
-  ideas: readonly HealthIdeaInput[],
-  reviews: readonly Review[],
-  now: Date,
-  options: AnalyzeHealthOptions = {},
-): HealthAnalysis {
-  return runSteps(notebookHealthSteps(ideas, reviews, now, options));
+interface RecentMisses {
+  count: number;
+  last: string;
+  lastMs: number;
+  reasons: Map<FailureReason, number>;
 }
 
-/** `analyzeNotebookHealth` for a server that has to answer others in between. */
-export function* notebookHealthSteps(
-  ideas: readonly HealthIdeaInput[],
-  reviews: readonly Review[],
-  now: Date,
-  options: AnalyzeHealthOptions = {},
-): Steps<HealthAnalysis> {
-  const active = ideas.filter((i) => i.status === "active");
-  const activeById = new Map(active.map((i) => [i.idea.id, i]));
-  const nowMs = now.getTime();
+/** The misses of each idea in the last 30 days. */
+export function recentMissesByIdea(reviews: readonly Review[], nowMs: number): Map<string, RecentMisses> {
   const since = nowMs - 30 * 86_400_000;
-
-  const misses = new Map<
-    string,
-    { count: number; last: string; lastMs: number; reasons: Map<FailureReason, number> }
-  >();
+  const misses = new Map<string, RecentMisses>();
   for (const r of reviews) {
     if (r.grade !== "again") continue;
     const t = Date.parse(r.reviewedAt);
@@ -643,6 +609,41 @@ export function* notebookHealthSteps(
       entry.reasons.set(r.failureReason, (entry.reasons.get(r.failureReason) ?? 0) + 1);
     }
   }
+  return misses;
+}
+
+export const missSummary = ({ count, last, reasons }: RecentMisses): RecentMissSummary => ({
+  count,
+  last,
+  ...(reasons.size > 0 ? { reasons: Object.fromEntries(reasons) } : {}),
+});
+
+/** Ideas looked at between two pauses. */
+const HEALTH_STEP = 200;
+
+/** `notebookHealthSteps` in one go. */
+export function analyzeNotebookHealth(
+  ideas: readonly HealthIdeaInput[],
+  reviews: readonly Review[],
+  now: Date,
+  options: AnalyzeHealthOptions = {},
+): HealthAnalysis {
+  return runSteps(notebookHealthSteps(ideas, reviews, now, options));
+}
+
+/**
+ * Pure bounded health analysis over active ideas and recent 30-day reviews, in steps so a server can answer others in
+ * between. Shared by MCP `get_learning_context` (`goal: "health"`) and API `GET /v1/notebooks/:id/suggestions`.
+ */
+export function* notebookHealthSteps(
+  ideas: readonly HealthIdeaInput[],
+  reviews: readonly Review[],
+  now: Date,
+  options: AnalyzeHealthOptions = {},
+): Steps<HealthAnalysis> {
+  const active = ideas.filter((i) => i.status === "active");
+  const activeById = new Map(active.map((i) => [i.idea.id, i]));
+  const misses = recentMissesByIdea(reviews, now.getTime());
 
   const recurring = options.timeZone && [...misses.values()].some(m => m.reasons.has("did_not_understand"))
     ? repeatedFirstMisses(activeById, reviews, now, options.timeZone)
@@ -772,17 +773,6 @@ export function* notebookHealthSteps(
     }
     const relatedIds = [...relatedSet].slice(0, MAX_MATCHES_PER_ITEM);
 
-    let recentMisses: RecentMissSummary | undefined;
-    if (miss) {
-      const reasonsObj: Partial<Record<FailureReason, number>> = {};
-      for (const [k, v] of miss.reasons) reasonsObj[k] = v;
-      recentMisses = {
-        count: miss.count,
-        last: miss.last,
-        ...(miss.reasons.size > 0 ? { reasons: reasonsObj } : {}),
-      };
-    }
-
     let priority = 0;
     for (const s of signals) priority += SIGNAL_WEIGHT[s];
 
@@ -793,7 +783,7 @@ export function* notebookHealthSteps(
       sameTitleIds,
       overlapIds,
       relatedIds,
-      ...(recentMisses ? { recentMisses } : {}),
+      ...(miss ? { recentMisses: missSummary(miss) } : {}),
       ...(flags ? { flags } : {}),
       priority,
     });
