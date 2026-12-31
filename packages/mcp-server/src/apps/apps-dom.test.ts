@@ -157,6 +157,27 @@ describe("app de repaso", () => {
   });
 });
 
+describe("app de repaso, calificada distinto en otra conversación", () => {
+  it("vale la primera calificación y la vista sigue con la siguiente pregunta", async () => {
+    const { store, clock } = await seededStore();
+    const { client, close } = await connectClient(store, { ui: true, server: { now: () => clock.now } });
+    const other = await connectClient(store, { server: { now: () => clock.now } });
+    const app = await openApp({ client, uri: APP_URIS.review, tool: { name: "start_review" } });
+    await app.click("Mostrar respuesta");
+    await app.waitFor(() => app.button("Bien"), "grades");
+    const { session } = (await other.tool("resume_review")).data;
+    await other.tool("reveal_answer", { session });
+    await other.tool("submit_grade", { session, grade: "good" });
+    await app.click("Otra vez");
+    await app.waitFor(() => app.text().includes("Este repaso ha avanzado en otra conversación."), "moved notice");
+    expect(app.text()).toContain("2 de 2");
+    expect((await store.listReviews()).map((r) => r.grade)).toEqual(["good"]);
+    await app.close();
+    await other.close();
+    await close();
+  });
+});
+
 describe("app de la bandeja", () => {
   it("acepta y archiva lo que marca la persona y vuelve a enseñar lo que cambió en otra parte", async () => {
     const { store, clock, inboxIds } = await seededStore({ inbox: true });

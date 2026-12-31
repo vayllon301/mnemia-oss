@@ -122,6 +122,9 @@ export const REVIEW_SCRIPT = String.raw`
       // Otro chat retomó la sesión y hay que revelar otra vez. Aquí la persona ya vio la respuesta: su calificación vale.
       if (!revealedAgain && err && /not been revealed/.test(err.tool)) {
         M.callTool("reveal_answer", { session: args.session }).then(function () { submit(grade, reason, true); }, function (e) { failure(e, retry); });
+      } else if (err && /recorded with another grade/.test(err.tool)) {
+        // Se calificó distinto en otro chat y vale lo de allí: «reveal» ve que este paso ya está hecho y sigue con el siguiente.
+        reveal();
       } else failure(err, retry);
     });
   }

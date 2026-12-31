@@ -347,14 +347,24 @@ const countFailures = (reviews: readonly Review[]) => countBy(reviews.filter((r)
 
 const pausedNotebooks = async (store: Store): Promise<Set<string>> => new Set(await store.listPausedNotebooks?.());
 
-/** Los requisitos que las ideas activas de un cuaderno tienen en otros. */
-async function prerequisitesOutside(store: Store, ideas: StoredIdea[]): Promise<Map<string, StoredIdea>> {
+/** Ideas que se leen enteras de una vez al mirar los requisitos de otros cuadernos. */
+const PREREQUISITE_STEP = 100;
+
+/** En qué punto están los requisitos que las ideas activas de un cuaderno tienen en otros. */
+async function prerequisitesOutside(store: Store, ideas: StoredIdea[]): Promise<Map<string, Pick<StoredIdea, "status" | "state">>> {
   const inside = new Set(ideas.map((i) => i.idea.id));
-  const ids = ideas
+  const outside = ideas
     .filter((i) => i.status === "active")
     .flatMap((i) => i.idea.links.filter((l) => l.type === "prerequisite" && !inside.has(l.ideaId)).map((l) => l.ideaId));
-  const found = await Promise.all([...new Set(ids)].map((id) => store.getIdea(id)));
-  return new Map(found.filter((i) => i !== undefined).map((i) => [i.idea.id, i]));
+  const ids = [...new Set(outside)];
+  const out = new Map<string, Pick<StoredIdea, "status" | "state">>();
+  for (let i = 0; i < ids.length; i += PREREQUISITE_STEP) {
+    if (i > 0) await new Promise((resolve) => setTimeout(resolve, 0));
+    const step = ids.slice(i, i + PREREQUISITE_STEP);
+    const found = store.getIdeas ? await store.getIdeas(step) : await Promise.all(step.map((id) => store.getIdea(id)));
+    for (const item of found) if (item) out.set(item.idea.id, { status: item.status, state: item.state });
+  }
+  return out;
 }
 
 /** Con estas lecturas, una sesión se elige entre las ideas activas sin leer su texto (`listIdeasToPlan`). */

@@ -22,7 +22,7 @@ export function* learningContextSteps(
   timeZone?: string | null,
   cardChecks?: ReadonlyMap<string, CardTextCheck>,
   flags?: readonly CardFlag[],
-  externalStates?: ReadonlyMap<string, StoredIdea>,
+  externalStates?: ReadonlyMap<string, Pick<StoredIdea, "status" | "state">>,
 ) {
   const active = ideas.filter((i) => i.status === "active");
   const activeById = new Map(active.map((i) => [i.idea.id, i]));
