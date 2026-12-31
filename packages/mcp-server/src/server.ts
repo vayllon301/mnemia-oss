@@ -716,7 +716,7 @@ const SessionInput = z.string().min(1).max(64_000).describe("Opaque `session` re
 
 const RevealAnswerSchema = memoizeToolSchema(z.object({ session: SessionInput }));
 
-const ResumeReviewSchema = memoizeToolSchema(z.object({}));
+const NoInputSchema = memoizeToolSchema(z.object({}));
 
 const SubmitGradeSchema = memoizeToolSchema(z.object({
   session: SessionInput,
@@ -730,11 +730,6 @@ const SubmitGradeSchema = memoizeToolSchema(z.object({
 const SaveDiagramSchema = memoizeToolSchema(z.object({
   svg: z.string().min(1).describe('Complete SVG markup starting with <svg viewBox="...">'),
   alt: z.string().trim().max(400).optional().describe("Short accessible description of the diagram"),
-}));
-
-const CreateImageUploadLinkSchema = memoizeToolSchema(z.object({
-  alt: z.string().trim().max(400).optional().describe("Intended accessible alt text for the image"),
-  side: z.enum(["prompt", "answer"]).optional().describe('Which side of the card the image is for ("prompt" or "answer")'),
 }));
 
 const MAX_TOOLS_LIST_CACHE = 64;
@@ -2480,7 +2475,7 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         title: "Resume review",
         description:
           "Resumes the most recent unfinished review session with hidden answers, including one started in another conversation or assistant. Returns its current `question` (`prompt` and `media`), an opaque `session`, `progress` and `startedAt`, without idea titles or answers. Ideas archived since then, or reviewed elsewhere after the session started, leave it (`removedFromQueue`). Sessions expire after a day without activity; with none open, `empty` says so.",
-        inputSchema: ResumeReviewSchema,
+        inputSchema: NoInputSchema,
         _meta: apps.toolMeta("review"),
         annotations: annotations("Resume review", { readOnly: true, idempotent: true }),
       },
@@ -2614,12 +2609,12 @@ export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {})
         {
           title: "Create image upload link",
           description: "Creates a short-lived, single-use page where the person can paste or drop an image from the chat or their device (a photo, or an image generated or attached in the chat). Returns `uploadUrl`, the page for the person, and `mediaUrl`, the permanent URL the image has for `media` or `answerMedia` once it is uploaded.",
-          inputSchema: CreateImageUploadLinkSchema,
+          inputSchema: NoInputSchema,
           annotations: annotations("Create image upload link", {}),
         },
-        async ({ alt, side }) => {
+        async () => {
           try {
-            const created = await createLink({ alt, side });
+            const created = await createLink();
             return json({
               uploadUrl: created.uploadUrl,
               mediaUrl: created.mediaUrl,

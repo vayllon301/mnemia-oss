@@ -248,7 +248,7 @@ describe("MCP media tools, schemas, answerMedia, and io.modelcontextprotocol/fil
     const nb = (await call("create_notebook", { title: "Biology", language: "en" })).data as { id: string };
 
     // Un-uploaded Mnemia URL is rejected before saving:
-    const drop = (await call("create_image_upload_link", { side: "prompt" })).data as { mediaUrl: string };
+    const drop = (await call("create_image_upload_link")).data as { mediaUrl: string };
     const missingUrlRes = await call("add_ideas", {
       notebookId: nb.id,
       provider: "gemini",

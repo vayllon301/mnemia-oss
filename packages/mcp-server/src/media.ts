@@ -93,7 +93,7 @@ export interface MediaHost {
   /**
    * Short-lived browser upload link fallback for hosts without binary MCP uploads (e.g. Gemini web).
    */
-  createUploadLink?: (input: { alt?: string | undefined; side?: "prompt" | "answer" | undefined }) => Promise<{
+  createUploadLink?: () => Promise<{
     uploadUrl: string;
     mediaUrl: string;
     expiresAt: string;
