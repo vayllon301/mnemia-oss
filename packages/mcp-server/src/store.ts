@@ -448,8 +448,11 @@ export interface Store {
    */
   saveReviewSession?(session: StoredReviewSession, expectedStep: number | null): Promise<boolean>;
   getReviewSession?(id: string): Promise<StoredReviewSession | undefined>;
-  /** La sesión sin terminar con el cambio más reciente desde `updatedSinceIso`, si la hay. */
-  latestOpenReviewSession?(updatedSinceIso: string): Promise<StoredReviewSession | undefined>;
+  /** La sesión sin terminar con el cambio más reciente desde `updatedSinceIso`, si la hay; con `accepts`, de las que admite. */
+  latestOpenReviewSession?(
+    updatedSinceIso: string,
+    accepts?: (session: StoredReviewSession) => boolean,
+  ): Promise<StoredReviewSession | undefined>;
   /** Vocabulario de los cuadernos, aparte de las ideas. Opcional: sin él, no hay herramientas de términos. */
   vocabulary?: VocabularyStore;
 }
@@ -1246,11 +1249,11 @@ function documentStore(
         const found = d.reviewSessions ? getOwn(d.reviewSessions, id) : undefined;
         return found ? structuredClone(found) : undefined;
       }),
-    latestOpenReviewSession: (updatedSinceIso) =>
+    latestOpenReviewSession: (updatedSinceIso, accepts) =>
       read((d) => {
         let latest: StoredReviewSession | undefined;
         for (const s of Object.values(d.reviewSessions ?? {})) {
-          if (s.finished || s.updatedAt < updatedSinceIso) continue;
+          if (s.finished || s.updatedAt < updatedSinceIso || accepts?.(s) === false) continue;
           if (!latest || s.updatedAt > latest.updatedAt) latest = s;
         }
         return latest ? structuredClone(latest) : undefined;
