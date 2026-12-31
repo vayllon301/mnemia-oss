@@ -20,6 +20,7 @@ import {
   hasControlChars,
   isWellFormedUnicode,
   parseCollectionFile,
+  termKey,
   type IdeaContent,
 } from "./index.js";
 
@@ -85,6 +86,9 @@ describe("formato", () => {
     // Volver a normalizar no cambia nada: lo que se guarda se encuentra con lo que se escribió.
     const caron = "J\u030C";
     expect(Topic.parse(Topic.parse(caron))).toBe(Topic.parse(caron));
+    // Lo mismo con los términos: «ǰ» solo existe compuesta en minúscula.
+    expect(termKey(caron)).toBe(termKey("\u01F0"));
+    expect(termKey("  Papá\n frita ")).toBe("papá frita");
   });
 
   it("las fechas van en UTC y con milisegundos como mucho; los textos no pueden ser solo espacios", () => {

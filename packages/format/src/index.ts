@@ -365,9 +365,10 @@ export type TermReview = z.infer<typeof TermReview>;
 
 /**
  * Clave con la que dos términos de un cuaderno son el mismo: sin distinguir mayúsculas ni espacios de más. Los
- * acentos sí cuentan («papa» y «papá»).
+ * acentos sí cuentan («papa» y «papá»). Se normaliza al final: hay letras, como «ǰ», que solo existen compuestas en
+ * minúscula.
  */
-export const termKey = (term: string): string => term.normalize("NFC").trim().replace(/\s+/g, " ").toLowerCase();
+export const termKey = (term: string): string => term.trim().replace(/\s+/g, " ").toLowerCase().normalize("NFC");
 
 /** Al sincronizar, la tarjeta guardada puede determinar la forma que falta. */
 export const PushReview = z.object({ ...Review.shape, form: Form.optional() }).superRefine(checkReview);
