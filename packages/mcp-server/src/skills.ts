@@ -5,11 +5,11 @@ import { PROMPTS, SKILLS, skillMarkdown } from "./pedagogy.js";
 /**
  * Sirve la guía pedagógica de `pedagogy.ts` de dos maneras: como prompts (todos los clientes) y como skills de la
  * extensión `io.modelcontextprotocol/skills` (SEP-2640) para los clientes que la entienden. Las skills viven en
- * `skill://mnemia/<nombre>/SKILL.md`, un solo archivo cada una, y son iguales para todo el mundo.
+ * `skill://silgori/<nombre>/SKILL.md`, un solo archivo cada una, y son iguales para todo el mundo.
  */
 
-/** Prefijo de las skills: `skill://mnemia/<nombre>/SKILL.md`. */
-export const SKILLS_BASE_URI = "skill://mnemia";
+/** Prefijo de las skills: `skill://silgori/<nombre>/SKILL.md`. */
+export const SKILLS_BASE_URI = "skill://silgori";
 
 const MIME = "text/markdown";
 
@@ -20,7 +20,7 @@ const files = new Map(SKILLS.map((s) => [`${SKILLS_BASE_URI}/${s.name}/SKILL.md`
 let entries: Promise<readonly Skill[]> | undefined;
 const skillEntries = () =>
   (entries ??= Promise.all(
-    SKILLS.map((s) => skillEntry(`mnemia/${s.name}`, { "SKILL.md": files.get(`${SKILLS_BASE_URI}/${s.name}/SKILL.md`)! })),
+    SKILLS.map((s) => skillEntry(`silgori/${s.name}`, { "SKILL.md": files.get(`${SKILLS_BASE_URI}/${s.name}/SKILL.md`)! })),
   ));
 let cachedResources: Promise<readonly { uri: string; name: string; description: string; mimeType: string; size: number }[]> | undefined;
 const skillResources = () =>

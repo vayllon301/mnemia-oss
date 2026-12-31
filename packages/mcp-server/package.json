@@ -1,5 +1,5 @@
 {
-  "name": "@mnemia/mcp-server",
+  "name": "@silgori/mcp-server",
   "version": "0.7.0",
   "description": "Self-hosted MCP server for spaced repetition: your AI proposes ideas worth remembering, you accept them and review them in the chat",
   "keywords": [
@@ -15,16 +15,16 @@
   ],
   "license": "AGPL-3.0-only",
   "author": "Víctor Fernández Ayllón",
-  "homepage": "https://github.com/vayllon301/mnemia-oss/tree/main/packages/mcp-server#readme",
-  "bugs": "https://github.com/vayllon301/mnemia-oss/issues",
+  "homepage": "https://github.com/vayllon301/silgori-oss/tree/main/packages/mcp-server#readme",
+  "bugs": "https://github.com/vayllon301/silgori-oss/issues",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/vayllon301/mnemia-oss.git",
+    "url": "git+https://github.com/vayllon301/silgori-oss.git",
     "directory": "packages/mcp-server"
   },
   "type": "module",
   "bin": {
-    "mnemia-mcp": "dist/cli.js"
+    "silgori-mcp": "dist/cli.js"
   },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -53,8 +53,8 @@
   },
   "dependencies": {
     "@hono/node-server": "^2.1.0",
-    "@mnemia/format": "workspace:^",
-    "@mnemia/scheduler": "workspace:^",
+    "@silgori/format": "workspace:^",
+    "@silgori/scheduler": "workspace:^",
     "@modelcontextprotocol/server": "^2.5.0",
     "hono": "^4.13.28",
     "zod": "^4.1.0"

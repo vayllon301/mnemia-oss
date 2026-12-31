@@ -26,7 +26,7 @@ export interface ImageDimensions {
 }
 
 export interface StoredMediaRef {
-  /** Permanent HTTPS URL of the stored media asset (valid in `@mnemia/format`). */
+  /** Permanent HTTPS URL of the stored media asset (valid in `@silgori/format`). */
   url: string;
   mimeType: AllowedImageMime;
   width?: number | undefined;
@@ -52,13 +52,13 @@ export interface MediaUploadTarget {
 }
 
 /**
- * Optional media adapter plugged into `@mnemia/mcp-server` by a host (e.g. cloud API + R2/S3)
+ * Optional media adapter plugged into `@silgori/mcp-server` by a host (e.g. cloud API + R2/S3)
  * so the OSS package stays cloud-agnostic and offline-friendly by default.
  */
 export interface MediaHost {
   /** Stores an already-sanitized SVG diagram and returns its permanent HTTPS URL. */
   saveSvg(input: { svg: string; svgText: string; alt?: string | undefined }): Promise<StoredMediaRef>;
-  /** Looks up extracted SVG text for an owned Mnemia media URL (for prompt spoiler checks). */
+  /** Looks up extracted SVG text for an owned Silgori media URL (for prompt spoiler checks). */
   getSvgText?(url: string): Promise<string | undefined> | string | undefined;
   /**
    * Returns the URLs that are not media stored by this host for this account: images on other websites

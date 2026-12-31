@@ -1,5 +1,5 @@
 {
-  "name": "@mnemia/scheduler",
+  "name": "@silgori/scheduler",
   "version": "0.7.0",
   "description": "FSRS spaced-repetition scheduling per idea, with session planning, topic interleaving, in-session relearning, retention and calibration",
   "keywords": [
@@ -12,11 +12,11 @@
   ],
   "license": "MIT",
   "author": "Víctor Fernández Ayllón",
-  "homepage": "https://github.com/vayllon301/mnemia-oss/tree/main/packages/scheduler#readme",
-  "bugs": "https://github.com/vayllon301/mnemia-oss/issues",
+  "homepage": "https://github.com/vayllon301/silgori-oss/tree/main/packages/scheduler#readme",
+  "bugs": "https://github.com/vayllon301/silgori-oss/issues",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/vayllon301/mnemia-oss.git",
+    "url": "git+https://github.com/vayllon301/silgori-oss.git",
     "directory": "packages/scheduler"
   },
   "type": "module",
@@ -48,7 +48,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@mnemia/format": "workspace:^",
+    "@silgori/format": "workspace:^",
     "ts-fsrs": "^5.4.2"
   }
 }

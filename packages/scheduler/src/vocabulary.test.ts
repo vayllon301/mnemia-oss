@@ -1,4 +1,4 @@
-import type { Grade, TermPrompt } from "@mnemia/format";
+import type { Grade, TermPrompt } from "@silgori/format";
 import { describe, expect, it } from "vitest";
 import { createScheduler, newSchedulingState, type SchedulingState } from "./fsrs.js";
 import { nextTermPrompt, planVocabulary, termReviewCounts, vocabularyCounts, VOCABULARY_NEW_LIMIT, type ScheduledTerm } from "./vocabulary.js";

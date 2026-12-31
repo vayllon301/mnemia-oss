@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { Id, Pace } from "@mnemia/format";
+import { Id, Pace } from "@silgori/format";
 
 /**
  * Estado de un repaso con la respuesta oculta. Solo lleva ids, nunca texto de tarjetas: la IA no ve la
@@ -135,7 +135,7 @@ export function decodeSessionRef(token: string): { id: string; step: number } | 
  * misma calificación por un fallo de red da el mismo id y el almacén no lo guarda dos veces.
  */
 export function attemptReviewId(sessionId: string, attempt: number): string {
-  const h = createHash("sha256").update(`mnemia-review:${sessionId}:${attempt}`).digest("hex");
+  const h = createHash("sha256").update(`silgori-review:${sessionId}:${attempt}`).digest("hex");
   const variant = ((parseInt(h[16]!, 16) & 0x3) | 0x8).toString(16);
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-5${h.slice(13, 16)}-${variant}${h.slice(17, 20)}-${h.slice(20, 32)}`;
 }

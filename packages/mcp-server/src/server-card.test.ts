@@ -8,14 +8,14 @@ const CARD = "http://127.0.0.1:3333/mcp/server-card";
 
 describe("tarjeta del servidor (MCP Server Card)", () => {
   it("cumple las reglas del esquema de la tarjeta", () => {
-    const card = serverCard([{ url: "https://api.mnemia.app/mcp" }]);
+    const card = serverCard([{ url: "https://api.silgori.test/mcp" }]);
     expect(card).toMatchObject({
       $schema: SERVER_CARD_SCHEMA,
-      name: "app.mnemia/mnemia",
-      title: "Mnemia",
+      name: "io.github.vayllon301/silgori",
+      title: "Silgori",
       version: SERVER_VERSION,
       websiteUrl: "https://mnemia.app",
-      remotes: [{ type: "streamable-http", url: "https://api.mnemia.app/mcp" }],
+      remotes: [{ type: "streamable-http", url: "https://api.silgori.test/mcp" }],
     });
     expect(card.name).toMatch(/^[a-zA-Z0-9.-]+\/[a-zA-Z0-9._-]+$/);
     expect((card.description as string).length).toBeLessThanOrEqual(100);
@@ -30,16 +30,16 @@ describe("tarjeta del servidor (MCP Server Card)", () => {
     }
     // Sin herramientas, capacidades ni instalación: eso lo da el servidor al conectar.
     for (const key of ["tools", "capabilities", "packages", "prompts"]) expect(card).not.toHaveProperty(key);
-    expect(aiCatalog("https://api.mnemia.app/mcp/server-card")).toEqual({
+    expect(aiCatalog("https://api.silgori.test/mcp/server-card")).toEqual({
       specVersion: "0.9",
-      host: { displayName: "Mnemia" },
+      host: { displayName: "Silgori" },
       entries: [
         {
-          identifier: "urn:air:mnemia.app:mnemia:mcp",
-          displayName: "Mnemia",
+          identifier: "urn:air:vayllon301.github.io:silgori:mcp",
+          displayName: "Silgori",
           description: card.description,
           type: "application/mcp-server-card+json",
-          url: "https://api.mnemia.app/mcp/server-card",
+          url: "https://api.silgori.test/mcp/server-card",
         },
       ],
     });

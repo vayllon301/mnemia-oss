@@ -1,5 +1,5 @@
-import type { FailureReason, Form, Grade, Notebook, Review } from "@mnemia/format";
-import { createScheduler } from "@mnemia/scheduler";
+import type { FailureReason, Form, Grade, Notebook, Review } from "@silgori/format";
+import { createScheduler } from "@silgori/scheduler";
 import { DISABLED_GUIDE, EVIDENCE_GUIDE, guides, MEMORY_GOALS, type MemoryGoal } from "./pedagogy.js";
 import type { RunSteps } from "./steps.js";
 import { listOutlines, reviewsFor, type Store, type StoredIdea } from "./store.js";

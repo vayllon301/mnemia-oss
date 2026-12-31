@@ -1,4 +1,4 @@
-# Mnemia OSS
+# Silgori OSS
 
 - This folder must work on its own: no dependencies outside `packages/`.
 - `format` and `scheduler` (MIT) never depend on `mcp-server` (AGPL). See LICENSING.md.

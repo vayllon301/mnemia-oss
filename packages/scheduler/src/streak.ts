@@ -1,4 +1,4 @@
-import type { Review } from "@mnemia/format";
+import type { Review } from "@silgori/format";
 import { calendarDayMs, formatCalendarDay } from "./time.js";
 
 const MS_PER_DAY = 86_400_000;

@@ -1,4 +1,4 @@
-import type { Card, Form, Idea, IdeaStatus, Pace, Review } from "@mnemia/format";
+import type { Card, Form, Idea, IdeaStatus, Pace, Review } from "@silgori/format";
 import { forms } from "./attempts.js";
 import { DEFAULT_NEW_LIMIT, LIGHT_SESSION_SIZE, estimateLightMinutes, newLimitForSession } from "./light.js";
 import type { SchedulingState } from "./fsrs.js";

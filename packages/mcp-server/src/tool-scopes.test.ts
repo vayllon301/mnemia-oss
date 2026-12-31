@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { InMemoryTransport, type AuthInfo } from "@modelcontextprotocol/server";
 import { handleMcpRequest } from "./http.js";
-import { createMnemiaServer } from "./server.js";
+import { createSilgoriServer } from "./server.js";
 import { memoryStore, type Store } from "./store.js";
 import type { ToolScopeChallenge } from "./tool-scopes.js";
 
@@ -115,7 +115,7 @@ describe("toolScopeChallenge", () => {
 
   it("refuses the call inside the protocol too when a transport skips the HTTP challenge", async () => {
     const store = memoryStore();
-    const server = createMnemiaServer(store, { toolScopeChallenge: check });
+    const server = createSilgoriServer(store, { toolScopeChallenge: check });
     const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
     await server.connect(serverSide);
     const c = new Client({ name: "t", version: "0" });

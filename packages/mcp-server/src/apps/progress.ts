@@ -6,7 +6,7 @@
 export const PROGRESS_SCRIPT = String.raw`
 (function () {
   "use strict";
-  var M = window.Mnemia, h = M.h, t = M.t;
+  var M = window.Silgori, h = M.h, t = M.t;
   var FORMS = { recall: "Recordar", explain: "Explicar", apply: "Aplicar", connect: "Conectar", tell: "Contar" };
   var S = { phase: "loading", data: null, language: null, sent: false, error: null };
 
@@ -86,11 +86,11 @@ export const PROGRESS_SCRIPT = String.raw`
 
   function askPractice() {
     S.error = null;
-    M.sendMessage(t("Quiero practicar la idea que me sugiere Mnemia.")).then(function () {
+    M.sendMessage(t("Quiero practicar la idea que me sugiere Silgori.")).then(function () {
       S.sent = true;
       draw();
     }, function () {
-      S.error = t("No se ha podido conectar con Mnemia. Inténtalo otra vez.");
+      S.error = t("No se ha podido conectar con Silgori. Inténtalo otra vez.");
       draw();
     });
   }
@@ -99,7 +99,7 @@ export const PROGRESS_SCRIPT = String.raw`
     var root;
     var d = S.data;
     if (S.phase === "loading" || !d) {
-      root = h("div", null, [M.header(t("Tu progreso")), h("p", { class: "muted", text: S.phase === "error" ? t("No se ha podido conectar con Mnemia. Inténtalo otra vez.") : t("Cargando…") })]);
+      root = h("div", null, [M.header(t("Tu progreso")), h("p", { class: "muted", text: S.phase === "error" ? t("No se ha podido conectar con Silgori. Inténtalo otra vez.") : t("Cargando…") })]);
     } else {
       var s = d.streak;
       var streakSub = s ? (s.todayDone ? t("Hoy ya cuenta") : t("Falta {n} repaso para hoy|Faltan {n} repasos para hoy", { n: s.remainingToday })) : null;

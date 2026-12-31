@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Mnemia MCP Apps preview</title>
+<title>Silgori MCP Apps preview</title>
 <style>
   :root { color-scheme: dark; --bg: #0e1420; --panel: #161e2d; --text: #e8edf5; --muted: #95a1b5; --line: #2a3447; --accent: #f2a774; }
   [data-theme="light"] { color-scheme: light; --bg: #f4f1ec; --panel: #ffffff; --text: #1b2230; --muted: #5d6676; --line: #ddd6cb; --accent: #c4692e; }
@@ -31,7 +31,7 @@
 </head>
 <body>
 <header>
-  <h1>Mnemia · MCP Apps preview</h1>
+  <h1>Silgori · MCP Apps preview</h1>
   <div class="group" id="presets" role="group" aria-label="View"></div>
   <div class="group">
     <button id="theme" type="button">Theme: dark</button>
@@ -121,7 +121,7 @@ window.addEventListener("message", async (ev) => {
     case "ui/initialize":
       reply({
         protocolVersion: "2026-01-26",
-        hostInfo: { name: "mnemia-apps-preview", version: "0.0.0" },
+        hostInfo: { name: "silgori-apps-preview", version: "0.0.0" },
         hostCapabilities: { serverTools: {}, updateModelContext: { text: {} }, message: { text: {} } },
         hostContext: hostContext(),
       });

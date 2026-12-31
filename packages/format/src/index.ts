@@ -1,9 +1,9 @@
 /**
- * @mnemia/format — formato abierto de Mnemia.
+ * @silgori/format — formato abierto de Silgori.
  *
  * Es la "lingua franca" entre el servidor MCP, el backend, las apps y las
  * colecciones publicadas. Cualquiera debe poder leer y escribir datos de
- * Mnemia sin depender de nuestro código.
+ * Silgori sin depender de nuestro código.
  *
  * Las fechas van siempre en UTC con `Z` (ISO 8601), sin desplazamiento horario
  * y con milisegundos como mucho.
@@ -422,7 +422,7 @@ export type Collection = z.infer<typeof Collection>;
 /** Archivo portable de una colección: lo que se exporta, importa y publica. Sin progreso. */
 export const CollectionFile = z
   .object({
-    format: z.literal("mnemia.collection"),
+    format: z.literal("silgori.collection"),
     version: z.literal(FORMAT_VERSION),
     collection: Collection,
     ideas: z.array(IdeaContent),
@@ -459,7 +459,7 @@ export function parseCollectionFile(data: unknown): CollectionFile {
 export function createCollectionFile(collection: Collection, ideas: IdeaContent[]): CollectionFile {
   const ids = new Set(ideas.map((i) => i.id));
   return CollectionFile.parse({
-    format: "mnemia.collection",
+    format: "silgori.collection",
     version: FORMAT_VERSION,
     collection,
     ideas: ideas.map((idea) => ({ ...idea, links: idea.links.filter((l) => ids.has(l.ideaId) && l.ideaId !== idea.id) })),

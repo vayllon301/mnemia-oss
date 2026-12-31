@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/server";
-import { Grade, Id, SourceProvider, Term, TermPrompt, TermStatus } from "@mnemia/format";
-import { planVocabulary, vocabularyCounts } from "@mnemia/scheduler";
+import { Grade, Id, SourceProvider, Term, TermPrompt, TermStatus } from "@silgori/format";
+import { planVocabulary, vocabularyCounts } from "@silgori/scheduler";
 import { z } from "zod";
 import type { Store, TermReviewFailure } from "./store.js";
 

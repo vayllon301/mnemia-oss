@@ -1,7 +1,7 @@
 /**
  * Compara dos cadenas por orden de punto de código Unicode (idéntico al orden
- * binario UTF-8 de SQLite). Copia interna para evitar importar `@mnemia/format`
- * en tiempo de ejecución desde `@mnemia/scheduler`.
+ * binario UTF-8 de SQLite). Copia interna para evitar importar `@silgori/format`
+ * en tiempo de ejecución desde `@silgori/scheduler`.
  */
 export function compareCodePoints(a: string, b: string): number {
   if (a === b) return 0;

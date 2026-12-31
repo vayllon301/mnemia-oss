@@ -1,7 +1,7 @@
 {
-  "name": "mnemia-oss",
+  "name": "silgori-oss",
   "private": true,
-  "description": "Open core of Mnemia: idea format, FSRS scheduler and self-hosted MCP server",
+  "description": "Open core of Silgori: idea format, FSRS scheduler and self-hosted MCP server",
   "packageManager": "pnpm@10.28.0",
   "engines": {
     "node": ">=22.13"

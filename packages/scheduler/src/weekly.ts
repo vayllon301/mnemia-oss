@@ -1,4 +1,4 @@
-import type { FailureReason, Form, Grade, Review } from "@mnemia/format";
+import type { FailureReason, Form, Grade, Review } from "@silgori/format";
 import { before, firstAttempts, forms, type DatedReview } from "./attempts.js";
 import { compareCodePoints } from "./compare.js";
 import type { Scheduler } from "./fsrs.js";

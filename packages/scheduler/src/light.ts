@@ -1,4 +1,4 @@
-import type { Grade } from "@mnemia/format";
+import type { Grade } from "@silgori/format";
 
 export const GRADE_LABELS: Record<Grade, string> = {
   again: "Otra vez",

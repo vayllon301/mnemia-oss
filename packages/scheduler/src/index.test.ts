@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import type { Idea } from "@mnemia/format";
+import type { Idea } from "@silgori/format";
 import {
   buildSession,
   calendarDay,
@@ -404,7 +404,7 @@ describe("planificador", () => {
     expect(formatCalendarDay(madrid(new Date("1969-12-31T22:30:00.000Z")))).toBe("1969-12-31");
   });
 
-  it("el paquete compilado no importa @mnemia/format ni zod en tiempo de ejecución", () => {
+  it("el paquete compilado no importa @silgori/format ni zod en tiempo de ejecución", () => {
     const here = dirname(fileURLToPath(import.meta.url));
     const distDir = join(here, "..", "dist");
     if (!existsSync(distDir)) return;
@@ -412,9 +412,9 @@ describe("planificador", () => {
     expect(jsFiles.length).toBeGreaterThan(0);
     for (const file of jsFiles) {
       const code = readFileSync(join(distDir, file), "utf8");
-      expect(code, file).not.toMatch(/from\s+["']@mnemia\/format["']/);
+      expect(code, file).not.toMatch(/from\s+["']@silgori\/format["']/);
       expect(code, file).not.toMatch(/from\s+["']zod["']/);
-      expect(code, file).not.toMatch(/require\(["'](@mnemia\/format|zod)["']\)/);
+      expect(code, file).not.toMatch(/require\(["'](@silgori\/format|zod)["']\)/);
     }
   });
 });

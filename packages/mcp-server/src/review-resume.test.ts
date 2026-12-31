@@ -238,7 +238,7 @@ describe("sesiones guardadas en el archivo JSON", () => {
   });
 
   it("otro proceso retoma la sesión, el archivo sigue en la misma versión y guarda solo ids", async () => {
-    dir = await mkdtemp(join(tmpdir(), "mnemia-sessions-"));
+    dir = await mkdtemp(join(tmpdir(), "silgori-sessions-"));
     const path = join(dir, "store.json");
     const { store } = await seeded(jsonFileStore(path, { now: () => clock }));
     const started = (await (await assistant(store))("start_review")).data;

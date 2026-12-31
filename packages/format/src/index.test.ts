@@ -115,11 +115,11 @@ describe("formato", () => {
     // Metadatos opcionales de medios y `answerMedia` separado (nunca se guarda vacío).
     const rich = Card.parse({
       ...card,
-      media: [{ kind: "image", url: "https://media.mnemia.app/m/unlabeled", alt: "Unlabeled", mimeType: " image/svg+xml " }],
+      media: [{ kind: "image", url: "https://media.silgori.test/m/unlabeled", alt: "Unlabeled", mimeType: " image/svg+xml " }],
       answerMedia: [
         {
           kind: "image",
-          url: "https://media.mnemia.app/m/labeled",
+          url: "https://media.silgori.test/m/labeled",
           alt: "Labeled",
           mimeType: " image/svg+xml ",
           attribution: " Wikimedia Commons ",
@@ -129,14 +129,14 @@ describe("formato", () => {
     });
     expect(rich.media[0]).toEqual({
       kind: "image",
-      url: "https://media.mnemia.app/m/unlabeled",
+      url: "https://media.silgori.test/m/unlabeled",
       alt: "Unlabeled",
       mimeType: "image/svg+xml",
     });
     expect(rich.answerMedia).toEqual([
       {
         kind: "image",
-        url: "https://media.mnemia.app/m/labeled",
+        url: "https://media.silgori.test/m/labeled",
         alt: "Labeled",
         mimeType: "image/svg+xml",
         attribution: "Wikimedia Commons",
@@ -235,7 +235,7 @@ describe("formato", () => {
   });
 
   it("rechaza colecciones con ids repetidos o enlaces rotos", () => {
-    const file = { format: "mnemia.collection", version: 2, collection };
+    const file = { format: "silgori.collection", version: 2, collection };
     expect(() => parseCollectionFile({ ...file, ideas: [idea("a"), idea("a")] })).toThrow();
     expect(() =>
       parseCollectionFile({ ...file, ideas: [idea("a", { links: [{ type: "related", ideaId: "x" }] })] }),
@@ -258,7 +258,7 @@ describe("formato", () => {
     expect(Idea.safeParse({ ...base, cards: mkCards(51) }).success).toBe(false);
     expect(() =>
       parseCollectionFile({
-        format: "mnemia.collection",
+        format: "silgori.collection",
         version: 2,
         collection,
         ideas: [{ id: "a", title: "t", rubric: ["x"], cards: mkCards(51) }],
@@ -269,7 +269,7 @@ describe("formato", () => {
     const legacyExpl = Idea.parse({ ...base, cards: mkCards(1), explanation: "porque sí" });
     expect("explanation" in legacyExpl).toBe(false);
     const colLegacy = parseCollectionFile({
-      format: "mnemia.collection",
+      format: "silgori.collection",
       version: 2,
       collection,
       ideas: [{ id: "a", title: "t", rubric: ["x"], explanation: "antes", cards: mkCards(1) }],

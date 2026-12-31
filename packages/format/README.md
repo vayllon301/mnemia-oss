@@ -1,11 +1,15 @@
-# `@mnemia/format`
+# `@silgori/format`
 
-The open format of [Mnemia](https://github.com/vayllon301/mnemia-oss): Zod
+The open format of [Silgori](https://github.com/vayllon301/silgori-oss): Zod
 schemas and TypeScript types for spaced-repetition ideas, and a portable file to
 share them.
 
+From the public repository root, run `pnpm install --frozen-lockfile` and
+`pnpm pack:all`. In your own project, install the resulting local packages
+from the same build:
+
 ```bash
-npm install @mnemia/format
+npm install /path/to/silgori-oss/artifacts/silgori-format-*.tgz
 ```
 
 ESM, with types included. It has no Node-specific code, so it also runs in the browser.
@@ -26,7 +30,7 @@ ESM, with types included. It has no Node-specific code, so it also runs in the b
 ## Example
 
 ```ts
-import { createCollectionFile, Idea, parseCollectionFile } from "@mnemia/format";
+import { createCollectionFile, Idea, parseCollectionFile } from "@silgori/format";
 
 const idea = Idea.parse({
   id: "atp",
@@ -49,10 +53,10 @@ console.log(ideas[0]?.title);
 ```
 
 `language` is a BCP 47 code. It defaults to `"en"`, so set it if your content is in
-another language. Files written by Mnemia always carry it. Validation messages are in
+another language. Files written by Silgori always carry it. Validation messages are in
 English.
 
-A collection file carries `format: "mnemia.collection"` and a `version`
+A collection file carries `format: "silgori.collection"` and a `version`
 (`FORMAT_VERSION`). Files with a different version are rejected. The version only goes
 up when an older reader could no longer read the file (adding an optional field does
 not change it), and readers keep accepting every version from 2 onward.

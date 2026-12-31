@@ -1,5 +1,5 @@
-import type { Notebook, Review } from "@mnemia/format";
-import { interleaveBy } from "@mnemia/scheduler";
+import type { Notebook, Review } from "@silgori/format";
+import { interleaveBy } from "@silgori/scheduler";
 import { missSummary, notebookHealthSteps, recentMissesByIdea, type CardTextCheck } from "./health.js";
 import { applyExercise, guides, pairExercise, type ActivityGoal } from "./pedagogy.js";
 import type { CardFlag, StoredIdea } from "./store.js";

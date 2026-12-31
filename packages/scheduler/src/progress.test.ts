@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Review } from "@mnemia/format";
+import type { Review } from "@silgori/format";
 import { newSchedulingState } from "./fsrs.js";
 import type { ScheduledIdea } from "./session.js";
 import { learningProgress } from "./progress.js";

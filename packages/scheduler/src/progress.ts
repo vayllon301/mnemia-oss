@@ -1,4 +1,4 @@
-import type { Form, Review } from "@mnemia/format";
+import type { Form, Review } from "@silgori/format";
 import type { PracticeRecord, ScheduledIdea } from "./session.js";
 import { before, firstAttempts, forms, type DatedReview } from "./attempts.js";
 import { calendarDayMs, startOfNextCalendarDay } from "./time.js";

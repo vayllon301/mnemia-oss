@@ -9,7 +9,7 @@
 export const REVIEW_SCRIPT = String.raw`
 (function () {
   "use strict";
-  var M = window.Mnemia, h = M.h, t = M.t;
+  var M = window.Silgori, h = M.h, t = M.t;
   var GRADES = ["again", "hard", "good", "easy"];
   var REASONS = ["forgot", "confused", "could_not_apply", "did_not_understand", "unclear_card"];
   var FORMS = { recall: "Recordar", explain: "Explicar", apply: "Aplicar", connect: "Conectar", tell: "Contar" };
@@ -39,7 +39,7 @@ export const REVIEW_SCRIPT = String.raw`
   function failure(err, retry) {
     var text = err && typeof err.tool === "string" ? err.tool : "";
     if (/session/i.test(text)) S.error = { text: t("Esta sesión ya no puede seguir: empieza otra.") };
-    else S.error = { text: t("No se ha podido conectar con Mnemia. Inténtalo otra vez."), retry: retry };
+    else S.error = { text: t("No se ha podido conectar con Silgori. Inténtalo otra vez."), retry: retry };
     S.phase = "error";
     draw();
   }
@@ -54,7 +54,7 @@ export const REVIEW_SCRIPT = String.raw`
     if (!S.opened) {
       S.opened = true;
       M.updateModelContext(
-        "Mnemia's review view is open in this conversation: the person answers, reveals and grades each question in it (" +
+        "Silgori's review view is open in this conversation: the person answers, reveals and grades each question in it (" +
           remaining() + " to go). Answers are shown only to the person, not in chat."
       );
     }
@@ -136,7 +136,7 @@ export const REVIEW_SCRIPT = String.raw`
     draw();
     var c = S.counts;
     var text =
-      "Mnemia review in the interactive view " + (early ? "stopped by the person" : "finished") + ": " +
+      "Silgori review in the interactive view " + (early ? "stopped by the person" : "finished") + ": " +
       reviewed() + " reviews recorded (again " + c.again + ", hard " + c.hard + ", good " + c.good + ", easy " + c.easy + ")." +
       (S.missed.length ? " Graded Again: question" + (S.missed.length > 1 ? "s " : " ") + S.missed.join(", ") + " in the order they were asked." : "") +
       (left ? " " + left + " left unanswered." : "") +

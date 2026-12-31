@@ -1,4 +1,4 @@
-import type { Form, Media } from "@mnemia/format";
+import type { Form, Media } from "@silgori/format";
 import { hasMoreWordsThan, normalizeForMatch } from "./text.js";
 
 /**

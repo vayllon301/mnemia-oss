@@ -1,4 +1,4 @@
-import type { FailureReason, Review } from "@mnemia/format";
+import type { FailureReason, Review } from "@silgori/format";
 import { DISABLED_GUIDE, guides } from "./pedagogy.js";
 import type { RunSteps, Steps } from "./steps.js";
 import { listOutlines, reviewsFor, type Store, type StoredIdea } from "./store.js";

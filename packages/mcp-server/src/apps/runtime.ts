@@ -1,7 +1,7 @@
 import { textsByLanguage } from "./i18n.js";
 
 /**
- * Lo que comparten las apps MCP de Mnemia: la hoja de estilos de Marea, el puente con el anfitrión
+ * Lo que comparten las apps MCP de Silgori: la hoja de estilos de Marea, el puente con el anfitrión
  * (JSON-RPC 2.0 por `postMessage`, extensión MCP Apps 2026-01-26) y los textos en los cinco idiomas.
  *
  * Cada app es una página HTML autónoma: sin recursos externos salvo las imágenes de las tarjetas, que el
@@ -19,23 +19,23 @@ export const MCP_APPS_PROTOCOL_VERSION = "2026-01-26";
 // fondo, texto y letra; los acentos, las calificaciones y las formas son siempre los de la marca.
 const CSS = `
 :root,[data-theme=dark]{
-  --m-bg:#081B21;--m-surface:#0E2830;--m-raised:#13363F;--m-active:#19434E;
-  --m-line:#F3EBDD1A;--m-line-strong:#F3EBDD2E;--m-text:#F3EBDD;--m-muted:#A4BFC4;
-  --m-apricot:#FFB38A;--m-apricot-hover:#FFD2B8;--m-apricot-text:#FFB38A;
-  --m-foam:#8FD1C7;--m-foam-text:#8FD1C7;--m-spark:#FFE08A;--m-spark-text:#FFE08A;
+  --m-bg:#211F2B;--m-surface:#2B2937;--m-raised:#343141;--m-active:#403B4F;
+  --m-line:#FAF6ED1A;--m-line-strong:#FAF6ED2E;--m-text:#FAF6ED;--m-muted:#C3BBCC;
+  --m-apricot:#FF987C;--m-apricot-hover:#FFB59D;--m-apricot-text:#FF987C;
+  --m-foam:#97D9C5;--m-foam-text:#97D9C5;--m-spark:#FFD17D;--m-spark-text:#FFD17D;
   --m-good:#86DBA9;--m-good-text:#86DBA9;--m-again:#F5959A;--m-again-text:#F5959A;
-  --m-easy:#8FD1C7;--m-easy-text:#8FD1C7;--m-on-accent:#081B21;
+  --m-easy:#97D9C5;--m-easy-text:#97D9C5;--m-on-accent:#211F2B;
   --m-again-bg:rgba(245,149,154,.15);--m-hard-bg:rgba(255,224,138,.15);--m-good-bg:rgba(134,219,169,.15);--m-easy-bg:rgba(143,209,199,.15);
   --m-shadow:inset 0 1px 0 rgba(243,235,221,.07);--m-shadow-sm:inset 0 1px 0 rgba(243,235,221,.07);
   color-scheme:dark;
 }
 [data-theme=light]{
-  --m-bg:#F6F1E8;--m-surface:#FCFAF5;--m-raised:#FFFFFF;--m-active:#ECE4D6;
-  --m-line:#0E28301A;--m-line-strong:#0E28302E;--m-text:#0E2830;--m-muted:#4A666C;
-  --m-apricot:#E8804F;--m-apricot-hover:#EF9A70;--m-apricot-text:#A8461C;
-  --m-foam:#2E8076;--m-foam-text:#1F6A60;--m-spark:#D99A1E;--m-spark-text:#855C00;
-  --m-good:#3E9A68;--m-good-text:#24734A;--m-again:#D9575E;--m-again-text:#AE3540;
-  --m-easy:#2E8076;--m-easy-text:#1F6A60;--m-on-accent:#081B21;
+  --m-bg:#FAF6ED;--m-surface:#FFFDF8;--m-raised:#FFFFFF;--m-active:#EEE7DB;
+  --m-line:#2925341A;--m-line-strong:#2925342E;--m-text:#292534;--m-muted:#625968;
+  --m-apricot:#ED8165;--m-apricot-hover:#F49A7E;--m-apricot-text:#AC392C;
+  --m-foam:#237466;--m-foam-text:#185F54;--m-spark:#D99A1E;--m-spark-text:#795008;
+  --m-good:#3E9A68;--m-good-text:#216645;--m-again:#D9575E;--m-again-text:#A02E3A;
+  --m-easy:#237466;--m-easy-text:#185F54;--m-on-accent:#211F2B;
   --m-again-bg:#FBE3E4;--m-hard-bg:#FBEDCC;--m-good-bg:#DCF0E3;--m-easy-bg:#DDEFEC;
   --m-shadow:0 1px 2px rgba(14,40,48,.05),0 12px 32px -8px rgba(14,40,48,.14);
   --m-shadow-sm:0 1px 2px rgba(14,40,48,.05),0 6px 18px -6px rgba(14,40,48,.10);
@@ -49,8 +49,8 @@ body{background:var(--color-background-primary,var(--m-bg));color:var(--color-te
 .app{padding:16px;max-width:760px;margin:0 auto}
 .head{display:flex;align-items:center;gap:10px;margin:0 0 12px}
 .head h1{font-size:17px;font-weight:600;letter-spacing:-.02em;margin:0;flex:1}
-.mark{width:28px;height:23px;flex:none}
-.mark .b{fill:var(--m-apricot)}.mark .l{stroke:var(--m-foam)}.mark .n{fill:var(--m-text)}.mark .s{fill:var(--m-spark)}
+.mark{width:30px;height:30px;flex:none}
+.mark path:first-child{stroke:var(--m-apricot-text)}.mark path:last-child{stroke:var(--m-text)}
 .muted{color:var(--color-text-secondary,var(--m-muted))}
 .small{font-size:14px}
 .num{font-variant-numeric:tabular-nums}
@@ -121,18 +121,18 @@ figcaption{font-size:13px;margin-top:4px}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 `;
 
-// El símbolo de la marca (mnemia-simbolo.svg) con los colores de la paleta, para el claro y el oscuro.
-const MARK = `<svg class="mark" viewBox="16 25.5 83.7 68" aria-hidden="true" focusable="false"><path class="b" d="M48.97 28.07C49.31 28.02 49.65 28 50 28C54.42 28 58 31.58 58 36V69.6Q51.64 69.6 47.09 72.47Q42.72 75.23 41.67 79.42Q41.38 80.58 41.82 81.31Q42.25 82.04 43.42 82.33Q45.75 82.91 46.33 80.58Q46.91 78.27 49.66 76.53Q53.03 74.4 58 74.4V83C58 87.42 54.42 91 50 91C49.65 91 49.31 90.98 48.97 90.93C47.28 91.62 45.43 92 43.5 92C35.49 92 29 85.51 29 77.5C29 76.49 29.1 75.51 29.3 74.56C22.53 72.9 17.5 66.78 17.5 59.5C17.5 52.22 22.53 46.1 29.3 44.44C29.1 43.49 29 42.51 29 41.5C29 33.49 35.49 27 43.5 27C45.43 27 47.28 27.38 48.97 28.07ZM27 54.4Q24.4 54.4 24.4 57Q24.4 59.6 27 59.6Q34.52 59.6 39.59 55.68Q44.66 51.76 45.57 45.37Q45.94 42.79 43.37 42.43Q40.79 42.06 40.43 44.63Q39.81 48.94 36.41 51.57Q32.74 54.4 27 54.4Z"/><g fill="none" class="l" stroke-width="4.4" stroke-linecap="round"><path d="M69 36L88 47M69 36L73 60M88 47L91 69M88 47L73 60M73 60L91 69M73 60L70 83M91 69L70 83"/></g><circle class="n" cx="69" cy="36" r="7.2"/><circle class="n" cx="88" cy="47" r="6.8"/><circle class="s" cx="73" cy="60" r="6.2"/><circle class="n" cx="91" cy="69" r="7.2"/><circle class="n" cx="70" cy="83" r="6.8"/></svg>`;
+// El símbolo de la marca con los colores de la paleta, para el claro y el oscuro.
+const MARK = `<svg class="mark" viewBox="0 0 120 120" aria-hidden="true" focusable="false"><g fill="none" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"><path d="M19 54C36 53 73 38 73 24C73 10 46 15 46 32C46 51 84 54 100 48C113 43 103 29 89 36"/><path d="M18 54C22 78 35 100 60 100C84 100 97 82 102 65C77 77 51 77 36 68"/></g></svg>`;
 
 /**
- * El puente con el anfitrión y las utilidades de la página, en `window.Mnemia`. Es JavaScript de navegador en
+ * El puente con el anfitrión y las utilidades de la página, en `window.Silgori`. Es JavaScript de navegador en
  * texto: sin módulos ni sintaxis que dependa de una compilación.
  */
 const RUNTIME = String.raw`
 (function () {
   "use strict";
-  var TEXTS = JSON.parse(document.getElementById("mnemia-texts").textContent);
-  var M = (window.Mnemia = {});
+  var TEXTS = JSON.parse(document.getElementById("silgori-texts").textContent);
+  var M = (window.Silgori = {});
   var lang = "en";
   var pending = Object.create(null);
   var nextId = 1;
@@ -202,7 +202,7 @@ const RUNTIME = String.raw`
     return el;
   };
   M.header = function (title, extra) {
-    var mark = document.getElementById("mnemia-mark").content.firstElementChild.cloneNode(true);
+    var mark = document.getElementById("silgori-mark").content.firstElementChild.cloneNode(true);
     return M.h("header", { class: "head" }, [mark, M.h("h1", { text: title }), extra || null]);
   };
   /** Imágenes, audio o vídeo de una tarjeta. Solo https: lo demás no se pinta. */
@@ -269,7 +269,7 @@ const RUNTIME = String.raw`
    * no hay, el JSON del texto. */
   M.data = function (result) {
     if (!result || typeof result !== "object") return null;
-    var view = result._meta && typeof result._meta === "object" ? result._meta["app.mnemia/view"] : null;
+    var view = result._meta && typeof result._meta === "object" ? result._meta["app.silgori/view"] : null;
     if (result.structuredContent && typeof result.structuredContent === "object") {
       return view && typeof view === "object" ? Object.assign({}, result.structuredContent, view) : result.structuredContent;
     }
@@ -286,7 +286,7 @@ const RUNTIME = String.raw`
     for (var i = 0; i < content.length; i++) if (content[i] && content[i].type === "text") return String(content[i].text);
     return "";
   };
-  /** Llama a una herramienta del servidor de Mnemia. Rechaza con "{ tool: texto }" si la herramienta falla. */
+  /** Llama a una herramienta del servidor de Silgori. Rechaza con "{ tool: texto }" si la herramienta falla. */
   M.callTool = function (name, args) {
     return M.request("tools/call", { name: name, arguments: args || {} }).then(function (result) {
       if (!result || result.isError) throw { tool: M.errorText(result) };
@@ -372,7 +372,7 @@ const RUNTIME = String.raw`
     };
     M.request("ui/initialize", {
       protocolVersion: ${JSON.stringify(MCP_APPS_PROTOCOL_VERSION)},
-      appInfo: { name: "mnemia-" + app.name, version: "__MNEMIA_APP_VERSION__" },
+      appInfo: { name: "silgori-" + app.name, version: "__SILGORI_APP_VERSION__" },
       appCapabilities: { availableDisplayModes: ["inline"] }
     }, 15000).then(ready, function () { ready(null); });
   };
@@ -384,14 +384,14 @@ const TEXTS_JSON = JSON.stringify(textsByLanguage()).replace(/</g, "\\u003c");
 
 /** Página completa de una app: estilos, textos, puente y el código de la app. */
 export function appDocument(input: { name: string; title: string; version: string; script: string }): string {
-  const runtime = RUNTIME.replace('"__MNEMIA_APP_VERSION__"', JSON.stringify(input.version));
+  const runtime = RUNTIME.replace('"__SILGORI_APP_VERSION__"', JSON.stringify(input.version));
   return (
     `<!doctype html><html lang="en" data-theme="dark"><head><meta charset="utf-8">` +
     `<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark light">` +
     `<title>${input.title}</title><style>${CSS}</style></head><body>` +
     `<main id="app" class="app" aria-busy="true"></main>` +
-    `<template id="mnemia-mark">${MARK}</template>` +
-    `<script type="application/json" id="mnemia-texts">${TEXTS_JSON}</script>` +
+    `<template id="silgori-mark">${MARK}</template>` +
+    `<script type="application/json" id="silgori-texts">${TEXTS_JSON}</script>` +
     `<script>${runtime}</script><script>${input.script}</script></body></html>`
   );
 }

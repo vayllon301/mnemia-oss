@@ -4,7 +4,7 @@ import { APP_URIS } from "./index.js";
 import { openApp } from "./fake-host.js";
 import { CLOROPLASTO, connectClient, MITOCONDRIA, RIBOSOMA, SECRETS, seededStore } from "./test-support.js";
 
-// Las páginas corren en happy-dom con un anfitrión de mentira que pasa sus llamadas a un servidor de Mnemia real.
+// Las páginas corren en happy-dom con un anfitrión de mentira que pasa sus llamadas a un servidor de Silgori real.
 
 describe("app de repaso", () => {
   it("hace un repaso entero: revela, califica, repite lo fallado, pide el motivo y resume sin contar respuestas al modelo", async () => {
@@ -13,7 +13,7 @@ describe("app de repaso", () => {
     const app = await openApp({ client, uri: APP_URIS.review, tool: { name: "start_review" } });
 
     const firstPrompt = await app.waitFor(() => app.doc.getElementById("prompt")?.textContent, "first question");
-    expect(app.log.initialize).toMatchObject({ protocolVersion: "2026-01-26", appInfo: { name: "mnemia-review" }, appCapabilities: { availableDisplayModes: ["inline"] } });
+    expect(app.log.initialize).toMatchObject({ protocolVersion: "2026-01-26", appInfo: { name: "silgori-review" }, appCapabilities: { availableDisplayModes: ["inline"] } });
     expect(app.doc.documentElement.getAttribute("lang")).toBe("es");
     expect(app.doc.documentElement.getAttribute("data-theme")).toBe("dark");
     expect(app.text()).toContain("1 de 2");
@@ -350,7 +350,7 @@ describe("app de progreso", () => {
     expect(app.doc.querySelectorAll("svg.bar")).toHaveLength(2);
     await app.click("Travailler cette idée");
     await app.waitFor(() => app.text().includes("Message envoyé."), "sent");
-    expect(app.log.messages).toEqual([{ role: "user", content: [{ type: "text", text: "Je voudrais m’entraîner sur l’idée que Mnemia me suggère." }] }]);
+    expect(app.log.messages).toEqual([{ role: "user", content: [{ type: "text", text: "Je voudrais m’entraîner sur l’idée que Silgori me suggère." }] }]);
     await app.close();
     await close();
   });

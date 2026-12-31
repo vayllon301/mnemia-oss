@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import * as clientEntry from "./client.js";
-import type { Idea } from "@mnemia/format";
+import type { Idea } from "@silgori/format";
 import {
   DEFAULT_NEW_LIMIT,
   answerCurrent,
@@ -786,10 +786,10 @@ describe("resumen para las medidas", () => {
     const distEntry = join(distDir, "client.js");
     if (existsSync(distEntry)) {
       const entryCode = readFileSync(distEntry, "utf8");
-      expect(entryCode).not.toMatch(/ts-fsrs|fsrs\.js|@mnemia\/format/);
+      expect(entryCode).not.toMatch(/ts-fsrs|fsrs\.js|@silgori\/format/);
       for (const m of entryCode.matchAll(/from\s+["'](\.\/[^"']+)["']/g)) {
         const chunkCode = readFileSync(join(distDir, m[1]!), "utf8");
-        expect(chunkCode).not.toMatch(/ts-fsrs|fsrs\.js|@mnemia\/format/);
+        expect(chunkCode).not.toMatch(/ts-fsrs|fsrs\.js|@silgori\/format/);
       }
     }
   });

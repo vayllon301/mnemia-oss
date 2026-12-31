@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Card, Form, Idea, Review } from "@mnemia/format";
+import type { Card, Form, Idea, Review } from "@silgori/format";
 import { createScheduler, newSchedulingState } from "./fsrs.js";
 import { analyzeRetention } from "./retention.js";
 import {

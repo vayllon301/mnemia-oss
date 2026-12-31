@@ -1,5 +1,5 @@
-# Publishes the three packages to npm when a v<version> tag is pushed to
-# mnemia-oss. It uses npm trusted publishing (OIDC): there is no npm token.
+# Publishes the three @silgori/* packages to npm when a v<version> tag is pushed to
+# silgori-oss. It uses npm trusted publishing (OIDC): there is no npm token.
 # Each package must trust this repository and this file name on npmjs.com.
 name: Release
 on:
@@ -51,9 +51,9 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           for p in format scheduler mcp-server; do
             # Skips what is already there, so a failed release can be run again.
-            if npm view "@mnemia/$p@$version" version 2>/dev/null | grep -q .; then
-              echo "@mnemia/$p@$version is already published"
+            if npm view "@silgori/$p@$version" version 2>/dev/null | grep -q .; then
+              echo "@silgori/$p@$version is already published"
             else
-              npm publish "./mnemia-$p-$version.tgz" --access public
+              npm publish "./silgori-$p-$version.tgz" --access public
             fi
           done

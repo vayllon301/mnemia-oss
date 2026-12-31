@@ -9,7 +9,7 @@ import {
   type FSRSParameters,
   type Grade as FsrsGrade,
 } from "ts-fsrs";
-import type { Grade } from "@mnemia/format";
+import type { Grade } from "@silgori/format";
 
 /**
  * Progreso de una persona con una idea, serializable a JSON. Se programa la

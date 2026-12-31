@@ -6,7 +6,7 @@ import {
   type ServerContext,
 } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { FailureReason, Grade, Id, Timestamp } from "@mnemia/format";
+import { FailureReason, Grade, Id, Timestamp } from "@silgori/format";
 import type { Store } from "../store.js";
 import { annotations } from "../vocabulary.js";
 import { INBOX_SCRIPT } from "./inbox.js";
@@ -15,7 +15,7 @@ import { REVIEW_SCRIPT } from "./review.js";
 import { appDocument, MCP_APP_MIME } from "./runtime.js";
 
 /**
- * MCP Apps (extensión `io.modelcontextprotocol/ui`, especificación 2026-01-26): interfaz de Mnemia dentro del chat.
+ * MCP Apps (extensión `io.modelcontextprotocol/ui`, especificación 2026-01-26): interfaz de Silgori dentro del chat.
  *
  * - Tres páginas como recursos `ui://` (repaso, bandeja y progreso), enlazadas desde `start_review`, `resume_review`,
  *   `list_inbox`, `add_ideas` y `get_stats` con `_meta.ui.resourceUri`.
@@ -29,29 +29,29 @@ export { MCP_APP_MIME, MCP_APPS_PROTOCOL_VERSION } from "./runtime.js";
 /** Identificador de la extensión MCP Apps en las capacidades del cliente. */
 export const UI_EXTENSION_ID = "io.modelcontextprotocol/ui";
 /** Clave de "_meta" con lo que un resultado lleva solo para la vista (lo une a sus datos `M.data` en runtime.ts). */
-export const VIEW_META_KEY = "app.mnemia/view";
+export const VIEW_META_KEY = "app.silgori/view";
 
 export type AppName = "review" | "inbox" | "progress";
 
 export const APP_URIS: Readonly<Record<AppName, string>> = {
-  review: "ui://mnemia/review.html",
-  inbox: "ui://mnemia/inbox.html",
-  progress: "ui://mnemia/progress.html",
+  review: "ui://silgori/review.html",
+  inbox: "ui://silgori/inbox.html",
+  progress: "ui://silgori/progress.html",
 };
 
 const APP_INFO: Record<AppName, { title: string; description: string; script: string }> = {
   review: {
-    title: "Mnemia review",
+    title: "Silgori review",
     description: "Interactive review: the person answers, reveals the answer and grades it.",
     script: REVIEW_SCRIPT,
   },
   inbox: {
-    title: "Mnemia inbox",
+    title: "Silgori inbox",
     description: "Proposed ideas with their cards, to accept or archive.",
     script: INBOX_SCRIPT,
   },
   progress: {
-    title: "Mnemia progress",
+    title: "Silgori progress",
     description: "Streak, retention, weekly summary and first attempts by form.",
     script: PROGRESS_SCRIPT,
   },
@@ -61,7 +61,7 @@ const APP_INFO: Record<AppName, { title: string; description: string; script: st
 export const APP_ONLY_TOOLS = ["app_submit_grade", "app_accept_ideas", "app_archive_ideas"] as const;
 const APP_ONLY = new Set<string>(APP_ONLY_TOOLS);
 
-export interface MnemiaAppsOptions {
+export interface SilgoriAppsOptions {
   /**
    * Orígenes `https://` desde los que las páginas pueden cargar las imágenes de las tarjetas (la CSP del recurso,
    * `resourceDomains`). Por defecto ninguno: sin ellos, una imagen enseña su texto alternativo.
@@ -121,9 +121,9 @@ function validOrigins(origins: readonly string[] | undefined): string[] {
     try {
       const url = new URL(raw);
       if (url.protocol === "https:" && url.origin === raw.replace(/\/$/, "")) out.add(url.origin);
-      else console.error(`Mnemia apps: ignoring media origin ${raw} (expected an https origin such as https://media.example.com)`);
+      else console.error(`Silgori apps: ignoring media origin ${raw} (expected an https origin such as https://media.example.com)`);
     } catch {
-      console.error(`Mnemia apps: ignoring media origin ${raw} (not a URL)`);
+      console.error(`Silgori apps: ignoring media origin ${raw} (not a URL)`);
     }
   }
   return [...out];
@@ -133,9 +133,9 @@ const text = (value: string) => ({ type: "text" as const, text: value });
 
 // Lo lee el modelo: describe cómo funciona la vista, nunca su contenido.
 const REVIEW_SHOWN =
-  "Mnemia shows this review to the person in an interactive view: they try each question, reveal its answer and grade it there, and answers are never sent to you. Do not ask the questions or reveal answers in chat; the view tells you how the session went when it ends.";
+  "Silgori shows this review to the person in an interactive view: they try each question, reveal its answer and grade it there, and answers are never sent to you. Do not ask the questions or reveal answers in chat; the view tells you how the session went when it ends.";
 const REVIEW_MAYBE_SHOWN =
-  "Clients that render MCP Apps show this review to the person in Mnemia's interactive view, where they answer, reveal and grade each question themselves. If that view is shown in this conversation, do not also ask the questions in chat.";
+  "Clients that render MCP Apps show this review to the person in Silgori's interactive view, where they answer, reveal and grade each question themselves. If that view is shown in this conversation, do not also ask the questions in chat.";
 
 const AppVersions = z
   .array(z.object({ id: Id, updatedAt: Timestamp.nullable().describe("Version shown in the view, or null") }))
@@ -185,7 +185,7 @@ const cachedPage = (app: AppName, version: string): string => {
  */
 export function setupApps(
   server: McpServer,
-  deps: { store: Store; version: string; options?: MnemiaAppsOptions | false | undefined; protocolVersion?: string | undefined },
+  deps: { store: Store; version: string; options?: SilgoriAppsOptions | false | undefined; protocolVersion?: string | undefined },
 ): AppsSetup {
   const { store, version, protocolVersion } = deps;
   const json = (value: unknown): CallToolResult => ({ content: [text(JSON.stringify(value))] });
@@ -269,7 +269,7 @@ export function setupApps(
         {
           title: "Grade from the review view",
           description:
-            "Records the grade the person picked in Mnemia's review view for the current question of a hidden-answer review session, once its answer has been revealed, reschedules the idea with FSRS and returns the next question. Only the review view calls it.",
+            "Records the grade the person picked in Silgori's review view for the current question of a hidden-answer review session, once its answer has been revealed, reschedules the idea with FSRS and returns the next question. Only the review view calls it.",
           inputSchema: AppSubmitGradeSchema,
           annotations: annotations("Grade from the review view", { idempotent: true }),
           _meta: appToolMeta,
@@ -284,7 +284,7 @@ export function setupApps(
         {
           title: "Accept ideas from the inbox view",
           description:
-            "Accepts the inbox ideas the person ticked in Mnemia's inbox view, so that they become active and enter future review sessions. An idea whose version changed since the view loaded it is not accepted and comes back in `stale`. Only the inbox view calls it.",
+            "Accepts the inbox ideas the person ticked in Silgori's inbox view, so that they become active and enter future review sessions. An idea whose version changed since the view loaded it is not accepted and comes back in `stale`. Only the inbox view calls it.",
           inputSchema: AppIdeasSchema,
           annotations: annotations("Accept ideas from the inbox view", { idempotent: true }),
           _meta: appToolMeta,
@@ -299,7 +299,7 @@ export function setupApps(
         {
           title: "Archive ideas from the inbox view",
           description:
-            "Archives the inbox ideas the person ticked in Mnemia's inbox view, so that they stay out of review sessions. An idea whose version changed or that already left the inbox since the view loaded it is not archived and comes back in `stale`. Only the inbox view calls it.",
+            "Archives the inbox ideas the person ticked in Silgori's inbox view, so that they stay out of review sessions. An idea whose version changed or that already left the inbox since the view loaded it is not archived and comes back in `stale`. Only the inbox view calls it.",
           inputSchema: AppIdeasSchema,
           annotations: annotations("Archive ideas from the inbox view", { destructive: true, idempotent: true }),
           _meta: appToolMeta,

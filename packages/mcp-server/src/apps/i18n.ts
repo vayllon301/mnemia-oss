@@ -1,4 +1,4 @@
-import { FailureReason, Grade } from "@mnemia/format";
+import { FailureReason, Grade } from "@silgori/format";
 import { formTexts } from "../person.js";
 
 /**
@@ -20,12 +20,12 @@ const FIXED: Record<string, Row> = {
   "Cargando…": row("Loading…", "Cargando…", "Carregando…", "Chargement…", "Wird geladen…"),
   "Guardando…": row("Saving…", "Guardando…", "Salvando…", "Enregistrement…", "Wird gespeichert…"),
   "Reintentar": row("Try again", "Reintentar", "Tentar de novo", "Réessayer", "Erneut versuchen"),
-  "No se ha podido conectar con Mnemia. Inténtalo otra vez.": row(
-    "Couldn't reach Mnemia. Try again.",
-    "No se ha podido conectar con Mnemia. Inténtalo otra vez.",
-    "Não foi possível conectar ao Mnemia. Tente de novo.",
-    "Impossible de joindre Mnemia. Réessayez.",
-    "Mnemia ist nicht erreichbar. Versuch es noch einmal.",
+  "No se ha podido conectar con Silgori. Inténtalo otra vez.": row(
+    "Couldn't reach Silgori. Try again.",
+    "No se ha podido conectar con Silgori. Inténtalo otra vez.",
+    "Não foi possível conectar ao Silgori. Tente de novo.",
+    "Impossible de joindre Silgori. Réessayez.",
+    "Silgori ist nicht erreichbar. Versuch es noch einmal.",
   ),
   "Imagen": row("Image", "Imagen", "Imagem", "Image", "Bild"),
   "Pregunta": row("Question", "Pregunta", "Pergunta", "Question", "Frage"),
@@ -251,12 +251,12 @@ const FIXED: Record<string, Row> = {
     "S’entraîner ne change pas la date de révision des idées.",
     "Üben ändert nicht, wann eine Idee fällig ist.",
   ),
-  "Quiero practicar la idea que me sugiere Mnemia.": row(
-    "I'd like to practice the idea Mnemia suggests.",
-    "Quiero practicar la idea que me sugiere Mnemia.",
-    "Quero praticar a ideia que o Mnemia sugere.",
-    "Je voudrais m’entraîner sur l’idée que Mnemia me suggère.",
-    "Ich möchte die Idee üben, die Mnemia vorschlägt.",
+  "Quiero practicar la idea que me sugiere Silgori.": row(
+    "I'd like to practice the idea Silgori suggests.",
+    "Quiero practicar la idea que me sugiere Silgori.",
+    "Quero praticar a ideia que o Silgori sugere.",
+    "Je voudrais m’entraîner sur l’idée que Silgori me suggère.",
+    "Ich möchte die Idee üben, die Silgori vorschlägt.",
   ),
   "Mensaje enviado.": row("Message sent.", "Mensaje enviado.", "Mensagem enviada.", "Message envoyé.", "Nachricht gesendet."),
 };

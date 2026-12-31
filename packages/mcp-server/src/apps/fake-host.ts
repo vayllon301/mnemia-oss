@@ -44,7 +44,7 @@ export async function openApp(options: OpenAppOptions) {
   };
 
   const win = new Window({
-    url: "https://sandbox.mnemia.test/",
+    url: "https://sandbox.silgori.test/",
     settings: {
       enableJavaScriptEvaluation: true,
       disableJavaScriptFileLoading: true,

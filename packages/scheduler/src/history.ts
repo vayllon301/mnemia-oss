@@ -1,4 +1,4 @@
-import type { Review } from "@mnemia/format";
+import type { Review } from "@silgori/format";
 import { compareCodePoints } from "./compare.js";
 import {
   createEmptyCard,

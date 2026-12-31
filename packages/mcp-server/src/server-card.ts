@@ -15,13 +15,13 @@ import { SERVER_INFO, SERVER_VERSION } from "./server.js";
 export const SERVER_CARD_SCHEMA = "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json";
 export const SERVER_CARD_MEDIA_TYPE = "application/mcp-server-card+json";
 export const AI_CATALOG_MEDIA_TYPE = "application/ai-catalog+json";
-/** Nombre en el registro de MCP: el dominio al revés y el nombre del servidor. */
-export const SERVER_CARD_NAME = "app.mnemia/mnemia";
+/** Nombre para el registro de MCP con la identidad de GitHub que mantiene los paquetes. */
+export const SERVER_CARD_NAME = "io.github.vayllon301/silgori";
 /** Versión 2026-07-28 (sin estado) y las anteriores que el SDK sigue atendiendo. */
 export const SERVER_PROTOCOL_VERSIONS: readonly string[] = ["2026-07-28", ...SUPPORTED_PROTOCOL_VERSIONS];
 
 export interface ServerCardRemote {
-  /** URL del endpoint MCP, por ejemplo `https://api.mnemia.app/mcp`. */
+  /** URL del endpoint MCP, por ejemplo `https://api.silgori.test/mcp`. */
   url: string;
   /** Si el endpoint pide `Authorization: Bearer <token>` fijo (el servidor autoalojado con `--token`). */
   bearerToken?: boolean;
@@ -41,7 +41,7 @@ export function serverCard(remotes: readonly ServerCardRemote[]): Record<string,
     version: SERVER_VERSION,
     description: SERVER_INFO.description,
     websiteUrl: SERVER_INFO.websiteUrl,
-    repository: { url: "https://github.com/vayllon301/mnemia-oss", source: "github", subfolder: "packages/mcp-server" },
+    repository: { url: "https://github.com/vayllon301/silgori-oss", source: "github", subfolder: "packages/mcp-server" },
     icons: SERVER_INFO.icons.map((icon) => ({ ...icon, ...(ICON_SIZES[icon.src] ? { sizes: ICON_SIZES[icon.src] } : {}) })),
     remotes: remotes.map((remote) => ({
       type: "streamable-http",
@@ -72,7 +72,7 @@ export function aiCatalog(cardUrl: string): Record<string, unknown> {
     host: { displayName: SERVER_INFO.title },
     entries: [
       {
-        identifier: "urn:air:mnemia.app:mnemia:mcp",
+        identifier: "urn:air:vayllon301.github.io:silgori:mcp",
         displayName: SERVER_INFO.title,
         description: SERVER_INFO.description,
         type: SERVER_CARD_MEDIA_TYPE,

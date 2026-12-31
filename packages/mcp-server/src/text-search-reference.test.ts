@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { Idea, IdeaStatus } from "@mnemia/format";
-import { newSchedulingState } from "@mnemia/scheduler";
+import type { Idea, IdeaStatus } from "@silgori/format";
+import { newSchedulingState } from "@silgori/scheduler";
 import {
   analyzeNotebookHealth,
   cardTextCheck,

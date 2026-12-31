@@ -1,5 +1,5 @@
 {
-  "name": "@mnemia/format",
+  "name": "@silgori/format",
   "version": "0.7.0",
   "description": "Open format for spaced-repetition ideas: Zod schemas for notebooks, ideas, cards, reviews and portable collections",
   "keywords": [
@@ -11,11 +11,11 @@
   ],
   "license": "MIT",
   "author": "Víctor Fernández Ayllón",
-  "homepage": "https://github.com/vayllon301/mnemia-oss/tree/main/packages/format#readme",
-  "bugs": "https://github.com/vayllon301/mnemia-oss/issues",
+  "homepage": "https://github.com/vayllon301/silgori-oss/tree/main/packages/format#readme",
+  "bugs": "https://github.com/vayllon301/silgori-oss/issues",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/vayllon301/mnemia-oss.git",
+    "url": "git+https://github.com/vayllon301/silgori-oss.git",
     "directory": "packages/format"
   },
   "type": "module",

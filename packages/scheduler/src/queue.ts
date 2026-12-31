@@ -1,4 +1,4 @@
-import type { Grade, IdeaStatus } from "@mnemia/format";
+import type { Grade, IdeaStatus } from "@silgori/format";
 import { lightFeedback, type LightFeedback } from "./light.js";
 
 /**

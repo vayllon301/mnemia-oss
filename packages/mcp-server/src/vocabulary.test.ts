@@ -5,7 +5,7 @@ import { Client } from "@modelcontextprotocol/client";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
 import { describe, expect, it } from "vitest";
 import { handleMcpRequest } from "./http.js";
-import { createMnemiaServer, SERVER_INSTRUCTIONS, type MnemiaServerOptions } from "./server.js";
+import { createSilgoriServer, SERVER_INSTRUCTIONS, type SilgoriServerOptions } from "./server.js";
 import { jsonFileStore, MAX_TERMS, memoryStore, type Store } from "./store.js";
 import { VOCABULARY_TOOLS } from "./vocabulary.js";
 
@@ -13,7 +13,7 @@ async function setup(make: (now: () => Date) => Store = (now) => memoryStore(und
   let clock = new Date("2026-12-22T10:00:00.000Z");
   const now = () => clock;
   const store = make(now);
-  const server = createMnemiaServer(store, { now });
+  const server = createSilgoriServer(store, { now });
   const client = new Client({ name: "t", version: "0" });
   const [a, b] = InMemoryTransport.createLinkedPair();
   await Promise.all([server.connect(a), client.connect(b)]);
@@ -30,8 +30,8 @@ const dns = { term: "DNS", meaning: "Sistema que traduce nombres de dominio a di
 const tcp = { term: "TCP", meaning: "Protocolo que entrega los datos en orden y sin pérdidas." };
 
 /** Lo que recibe una IA que se conecta ahora a `store`: sus instrucciones y los nombres de la lista. */
-async function connectTo(store: Store, options: MnemiaServerOptions = {}) {
-  const server = createMnemiaServer(store, options);
+async function connectTo(store: Store, options: SilgoriServerOptions = {}) {
+  const server = createSilgoriServer(store, options);
   const client = new Client({ name: "t", version: "0" });
   const [a, b] = InMemoryTransport.createLinkedPair();
   await Promise.all([server.connect(a), client.connect(b)]);
@@ -215,7 +215,7 @@ describe("vocabulario por MCP", () => {
   });
 
   it("se guarda en el archivo y borrar el cuaderno borra sus términos", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "mnemia-vocab-"));
+    const dir = mkdtempSync(join(tmpdir(), "silgori-vocab-"));
     try {
       const file = join(dir, "store.json");
       const { call, notebookId } = await setup((now) => jsonFileStore(file, { now }));

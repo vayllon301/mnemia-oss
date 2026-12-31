@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { Id } from "@mnemia/format";
+import { Id } from "@silgori/format";
 
 /**
  * Mapa de id de idea a valor; `message` es el error si no llega un objeto. No es un `z.record` porque ese copia

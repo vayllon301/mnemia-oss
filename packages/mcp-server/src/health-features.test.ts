@@ -21,7 +21,7 @@ const connect = (store: Store = memoryStore(), now = () => new Date("2026-12-20T
 
 describe("MCP backend enhancements", () => {
   it("roundtrips voluntary failureReason only for again, keeps duplicate retries append-only, and exposes reasons in study/teach/health", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "mnemia-reason-"));
+    const dir = mkdtempSync(join(tmpdir(), "silgori-reason-"));
     try {
       let clock = new Date("2026-12-10T10:00:00.000Z");
       const fileStore = jsonFileStore(join(dir, "store.json"), { now: () => clock });

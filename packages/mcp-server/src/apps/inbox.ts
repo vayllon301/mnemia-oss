@@ -8,7 +8,7 @@
 export const INBOX_SCRIPT = String.raw`
 (function () {
   "use strict";
-  var M = window.Mnemia, h = M.h, t = M.t;
+  var M = window.Silgori, h = M.h, t = M.t;
   var FORMS = { recall: "Recordar", explain: "Explicar", apply: "Aplicar", connect: "Conectar", tell: "Contar" };
   var S = {
     phase: "loading",
@@ -113,7 +113,7 @@ export const INBOX_SCRIPT = String.raw`
         return refresh(untouched);
       }).then(function () { return next(rest.slice(50)); });
     })(ids).then(loadMore, function () {
-      S.error = t("No se ha podido conectar con Mnemia. Inténtalo otra vez.");
+      S.error = t("No se ha podido conectar con Silgori. Inténtalo otra vez.");
     }).then(function () {
       S.busy = false;
       var parts = [];
@@ -127,7 +127,7 @@ export const INBOX_SCRIPT = String.raw`
 
   function tell(staleCount) {
     var waiting = live().length;
-    var text = "In Mnemia's inbox view the person accepted " + S.accepted.length + " idea(s)" +
+    var text = "In Silgori's inbox view the person accepted " + S.accepted.length + " idea(s)" +
       (S.accepted.length ? " (" + S.accepted.join(", ") + ")" : "") + " and archived " + S.archived.length +
       (S.archived.length ? " (" + S.archived.join(", ") + ")" : "") + ". " + waiting + " idea(s) shown in the view are still in the inbox." +
       (staleCount ? " " + staleCount + " changed elsewhere and are shown again for a new decision." : "");
@@ -225,7 +225,7 @@ export const INBOX_SCRIPT = String.raw`
         S.phase = "nothing";
         loadNotebooks().then(function () {
           M.setLanguage(language());
-          S.error = Array.isArray(S.input.ideas) ? t("No se ha guardado nada.") : t("No se ha podido conectar con Mnemia. Inténtalo otra vez.");
+          S.error = Array.isArray(S.input.ideas) ? t("No se ha guardado nada.") : t("No se ha podido conectar con Silgori. Inténtalo otra vez.");
           draw();
         });
         return;
@@ -244,7 +244,7 @@ export const INBOX_SCRIPT = String.raw`
           settle();
         }, function () {
           S.phase = "nothing";
-          S.error = t("No se ha podido conectar con Mnemia. Inténtalo otra vez.");
+          S.error = t("No se ha podido conectar con Silgori. Inténtalo otra vez.");
           draw();
         });
         return;

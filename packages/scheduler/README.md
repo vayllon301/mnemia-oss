@@ -1,12 +1,16 @@
-# `@mnemia/scheduler`
+# `@silgori/scheduler`
 
-Spaced-repetition scheduling for [Mnemia](https://github.com/vayllon301/mnemia-oss).
+Spaced-repetition scheduling for [Silgori](https://github.com/vayllon301/silgori-oss).
 Intervals come from unmodified FSRS
 ([ts-fsrs](https://github.com/open-spaced-repetition/ts-fsrs)). On top of it, this
 package decides what to ask in a session, in which order and with which card.
 
+From the public repository root, run `pnpm install --frozen-lockfile` and
+`pnpm pack:all`. In your own project, install the resulting local packages
+from the same build:
+
 ```bash
-npm install @mnemia/scheduler @mnemia/format
+npm install /path/to/silgori-oss/artifacts/silgori-format-*.tgz /path/to/silgori-oss/artifacts/silgori-scheduler-*.tgz
 ```
 
 ESM, with types included. It does no I/O: you pass in the ideas and their state, and
@@ -15,8 +19,8 @@ store what it returns. It has no Node-specific code, so it also runs in the brow
 ## Example
 
 ```ts
-import { Idea } from "@mnemia/format";
-import { answerCurrent, createQueue, createScheduler, newSchedulingState, planSession } from "@mnemia/scheduler";
+import { Idea } from "@silgori/format";
+import { answerCurrent, createQueue, createScheduler, newSchedulingState, planSession } from "@silgori/scheduler";
 
 const now = new Date();
 const scheduler = createScheduler({ desiredRetention: 0.9 });

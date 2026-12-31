@@ -11,7 +11,7 @@ const dir = resolve(process.argv[2] ?? "artifacts");
 const tarballs = readdirSync(dir).filter((f) => f.endsWith(".tgz"));
 if (tarballs.length !== packages.length) throw new Error(`Expected ${packages.length} tarballs in ${dir}: ${tarballs}`);
 
-const project = mkdtempSync(join(tmpdir(), "mnemia-smoke-"));
+const project = mkdtempSync(join(tmpdir(), "silgori-smoke-"));
 const run = (cmd, args) => execFileSync(cmd, args, { cwd: project, stdio: "inherit" });
 try {
   writeFileSync(join(project, "package.json"), JSON.stringify({ private: true, type: "module" }));
@@ -19,7 +19,7 @@ try {
 
   // Every `ts` block of each README is a complete program: readers paste them as they are.
   const examples = packages.flatMap((name) => {
-    const readme = readFileSync(join(project, "node_modules/@mnemia", name, "README.md"), "utf8");
+    const readme = readFileSync(join(project, "node_modules/@silgori", name, "README.md"), "utf8");
     const blocks = [...readme.matchAll(/```ts\n([\s\S]*?)```/g)];
     if (blocks.length === 0) throw new Error(`The README of ${name} has no example`);
     return blocks.map(([, code], i) => {
@@ -30,7 +30,7 @@ try {
   run("npx", ["tsc", "--strict", "--target", "es2022", "--module", "nodenext", "--types", "node", "--outDir", "out", ...examples.map((e) => `${e}.ts`)]);
   for (const example of examples) run("node", [`out/${example}.js`]);
 
-  writeFileSync(join(project, "require.cjs"), packages.map((p) => `require("@mnemia/${p}");`).join("\n"));
+  writeFileSync(join(project, "require.cjs"), packages.map((p) => `require("@silgori/${p}");`).join("\n"));
   run("node", ["require.cjs"]);
 
   writeFileSync(
@@ -40,7 +40,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { version } from "./version.mjs";
 const client = new Client({ name: "smoke", version: "0" });
 await client.connect(new StdioClientTransport({
-  command: "npx", args: ["--no-install", "mnemia-mcp"], env: { ...process.env, MNEMIA_DATA_FILE: "./store.json" },
+  command: "npx", args: ["--no-install", "silgori-mcp"], env: { ...process.env, SILGORI_DATA_FILE: "./store.json" },
 }));
 const call = async (name, args) => {
   const r = await client.callTool({ name, arguments: args });
@@ -59,7 +59,7 @@ if (empty?.scheduled !== 1) throw new Error("The accepted idea is not scheduled"
 await client.close();
 `,
   );
-  const { version } = JSON.parse(readFileSync(join(project, "node_modules/@mnemia/mcp-server/package.json"), "utf8"));
+  const { version } = JSON.parse(readFileSync(join(project, "node_modules/@silgori/mcp-server/package.json"), "utf8"));
   writeFileSync(join(project, "version.mjs"), `export const version = ${JSON.stringify(version)};`);
   run("node", ["mcp.mjs"]);
   console.log(`Smoke test passed (${version})`);

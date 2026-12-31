@@ -1,4 +1,4 @@
-import type { Review } from "@mnemia/format";
+import type { Review } from "@silgori/format";
 
 export interface CalibrationReport {
   /** Repasos con confianza declarada. */

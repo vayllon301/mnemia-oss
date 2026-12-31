@@ -70,11 +70,11 @@ describe("MCP por HTTP", () => {
   });
 
   it("rechaza hosts y orígenes ajenos", async () => {
-    const { handler } = setup({ allowedOrigins: ["https://app.mnemia.app"] });
+    const { handler } = setup({ allowedOrigins: ["https://app.silgori.test"] });
     expect((await handler(post({ host: "evil.example:3333" }))).status).toBe(403);
     expect((await handler(new Request(BASE, { method: "POST" }))).status).toBe(403);
     expect((await handler(post({ origin: "https://evil.example" }))).status).toBe(403);
-    expect((await handler(post({ origin: "https://app.mnemia.app" }))).status).toBe(200);
+    expect((await handler(post({ origin: "https://app.silgori.test" }))).status).toBe(200);
     expect((await handler(post({ host: "LOCALHOST:3333" }))).status).toBe(200);
     const other = setup({ allowedHosts: loopbackHosts(3333, "127.0.0.2") }).handler;
     expect((await other(post({ host: "127.0.0.2:3333" }))).status).toBe(200);

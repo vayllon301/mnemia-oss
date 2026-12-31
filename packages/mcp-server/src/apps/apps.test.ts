@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { FailureReason, Grade } from "@mnemia/format";
+import { FailureReason, Grade } from "@silgori/format";
 import { memoryStore } from "../store.js";
 import { APP_ONLY_TOOLS, APP_URIS, MCP_APP_MIME, VIEW_META_KEY } from "./index.js";
 import { APP_LANGUAGES, APP_TEXTS } from "./i18n.js";
@@ -18,7 +18,8 @@ describe("recursos de las apps", () => {
     const apps = resources.filter((r) => r.uri.startsWith("ui://"));
     expect(apps.map((r) => r.uri).sort()).toEqual(Object.values(APP_URIS).sort());
     expect(apps.every((r) => r.mimeType === MCP_APP_MIME)).toBe(true);
-    for (const uri of Object.values(APP_URIS)) {
+    // Los clientes conservan estas direcciones al actualizar el conector.
+    for (const uri of ["ui://silgori/review.html", "ui://silgori/inbox.html", "ui://silgori/progress.html"]) {
       const { contents } = await client.readResource({ uri });
       const [page] = contents as { uri: string; mimeType: string; text: string; _meta?: Record<string, unknown> }[];
       expect(page).toMatchObject({ uri, mimeType: MCP_APP_MIME });
@@ -34,12 +35,12 @@ describe("recursos de las apps", () => {
   it("declara en la CSP los orígenes de las imágenes configurados y descarta los que no son https", async () => {
     const { client, close } = await connectClient(memoryStore(), {
       ui: true,
-      server: { apps: { mediaOrigins: ["https://media.mnemia.test", "http://insecure.test", "https://media.mnemia.test/path", "nope"] } },
+      server: { apps: { mediaOrigins: ["https://media.silgori.test", "http://insecure.test", "https://media.silgori.test/path", "nope"] } },
     });
     const { contents } = await client.readResource({ uri: APP_URIS.review });
     expect((contents[0] as { _meta?: unknown })._meta).toMatchObject({
-      ui: { prefersBorder: true, csp: { resourceDomains: ["https://media.mnemia.test"] } },
-      "openai/widgetCSP": { resource_domains: ["https://media.mnemia.test"] },
+      ui: { prefersBorder: true, csp: { resourceDomains: ["https://media.silgori.test"] } },
+      "openai/widgetCSP": { resource_domains: ["https://media.silgori.test"] },
     });
     await close();
   });

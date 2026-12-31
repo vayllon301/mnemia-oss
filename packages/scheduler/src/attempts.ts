@@ -1,4 +1,4 @@
-import type { Form, Review } from "@mnemia/format";
+import type { Form, Review } from "@silgori/format";
 import { compareCodePoints } from "./compare.js";
 import { calendarDayMs } from "./time.js";
 

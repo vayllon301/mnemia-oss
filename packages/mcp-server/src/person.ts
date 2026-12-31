@@ -1,5 +1,5 @@
 import { inputRequired, inputResponse, type InputRequiredResult, type ServerContext } from "@modelcontextprotocol/server";
-import { FailureReason, Grade } from "@mnemia/format";
+import { FailureReason, Grade } from "@silgori/format";
 
 /**
  * Lo que solo puede decidir la persona (su calificación, qué ideas acepta) se le pregunta con un formulario
@@ -127,8 +127,8 @@ export function canAskPerson(ctx: ServerContext | undefined): boolean {
 /** Lo que devolvió la persona a un formulario: sin respuesta todavía, rechazado o aceptado con su contenido. */
 export type PersonAnswer<T> = { kind: "ask" } | { kind: "declined" } | { kind: "answered"; value: T };
 
-const GRADE_KEY = "mnemia_grade";
-const ACCEPT_KEY = "mnemia_accept";
+const GRADE_KEY = "silgori_grade";
+const ACCEPT_KEY = "silgori_accept";
 
 function answered<T>(ctx: ServerContext | undefined, key: string, read: (content: Record<string, unknown>) => T | undefined): PersonAnswer<T> {
   const view = inputResponse(ctx?.mcpReq.inputResponses, key);

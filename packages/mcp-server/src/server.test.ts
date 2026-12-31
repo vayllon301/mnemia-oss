@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createScheduler, newSchedulingState, replayReviews } from "@mnemia/scheduler";
+import { createScheduler, newSchedulingState, replayReviews } from "@silgori/scheduler";
 import { connectClient } from "./apps/test-support.js";
 import { SERVER_VERSION } from "./server.js";
 import { handleMcpRequest } from "./http.js";
@@ -7,7 +7,7 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { MAX_CARDS_PER_IDEA, MAX_ID_LENGTH } from "@mnemia/format";
+import { MAX_CARDS_PER_IDEA, MAX_ID_LENGTH } from "@silgori/format";
 import {
   jsonFileStore,
   linkLockFile,
@@ -56,7 +56,7 @@ async function seeded() {
 
 /** Repite una prueba con el almacén en memoria y con el de archivo. */
 async function onBothStores(run: (store: Store) => Promise<void>) {
-  const dir = mkdtempSync(join(tmpdir(), "mnemia-both-"));
+  const dir = mkdtempSync(join(tmpdir(), "silgori-both-"));
   try {
     for (const store of [memoryStore(undefined, { now: () => clock }), jsonFileStore(join(dir, "store.json"), { now: () => clock })]) {
       await run(store);
@@ -294,7 +294,7 @@ describe("servidor MCP", () => {
   it("se presenta con nombre, web e icono, para que el cliente no ponga el icono genérico", async () => {
     const { client } = await connect();
     const info = client.getServerVersion();
-    expect(info).toMatchObject({ name: "mnemia", title: "Mnemia", version: SERVER_VERSION, websiteUrl: "https://mnemia.app" });
+    expect(info).toMatchObject({ name: "silgori", title: "Silgori", version: SERVER_VERSION, websiteUrl: "https://mnemia.app" });
     expect(info?.icons?.map((i) => i.mimeType)).toEqual(["image/png", "image/png", "image/svg+xml"]);
     for (const icon of info?.icons ?? []) {
       expect(icon.src).toMatch(/^https:\/\/mnemia\.app\//);
@@ -320,7 +320,7 @@ describe("servidor MCP", () => {
     const raw = await res.text();
     const json = raw.startsWith("{") ? raw : raw.split("\n").find((l) => l.startsWith("data:"))!.slice(5);
     const body = JSON.parse(json) as { result: { serverInfo: { title: string; icons: { src: string }[] } } };
-    expect(body.result.serverInfo.title).toBe("Mnemia");
+    expect(body.result.serverInfo.title).toBe("Silgori");
     expect(body.result.serverInfo.icons[0]!.src).toBe("https://mnemia.app/icon-512.png");
   });
 
@@ -331,7 +331,7 @@ describe("servidor MCP", () => {
     // Los tres paquetes comparten versión.
     for (const pkg of ["format", "scheduler"]) {
       const other = JSON.parse(readFileSync(new URL(`../../${pkg}/package.json`, import.meta.url), "utf8"));
-      expect(other.version, `@mnemia/${pkg}`).toBe(SERVER_VERSION);
+      expect(other.version, `@silgori/${pkg}`).toBe(SERVER_VERSION);
     }
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual([
@@ -759,7 +759,7 @@ describe("servidor MCP", () => {
   });
 
   it("el archivo de datos guarda situación y ajustes, y rechaza los de otra versión", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "mnemia-"));
+    const dir = mkdtempSync(join(tmpdir(), "silgori-"));
     try {
       const file = join(dir, "sub", "store.json");
       const at = "2026-12-07T09:00:00.000Z";
@@ -1349,7 +1349,7 @@ describe("servidor MCP", () => {
     }));
 
   it("varias instancias en el mismo proceso sobre el mismo archivo JSON no pierden escrituras confirmadas y ven cambios ajenos", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "mnemia-lock-"));
+    const dir = mkdtempSync(join(tmpdir(), "silgori-lock-"));
     try {
       const file = join(dir, "store.json");
       // Dos servidores MCP independientes sin memoria compartida sobre el mismo archivo.
@@ -1667,7 +1667,7 @@ describe("servidor MCP", () => {
   });
 
   it("procesos reales sobre jsonFileStore: no roba bloqueos vivos pausados, comprueba propiedad antes del rename, retira el de un propietario muerto, no pierde escrituras en paralelo y avisa en JSON corrupto", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "mnemia-multiproc-"));
+    const dir = mkdtempSync(join(tmpdir(), "silgori-multiproc-"));
     const storeUrl = new URL("./store.ts", import.meta.url).href;
     const runChild = (script: string, args: string[] = []) =>
       spawn(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e", script, ...args], {
@@ -1763,7 +1763,7 @@ describe("servidor MCP", () => {
         // `toContain`: las primeras versiones de Node 22 avisan antes de que ejecutan TypeScript.
         expect(contenderRes.stderr).toContain(
           `Could not get the lock ${file}.lock in 180 ms: the process with PID ${holder.pid} holds it and is still alive. ` +
-            `If no Mnemia server is writing (or that PID now belongs to another program), stop the Mnemia servers that use ${file} and delete ${file}.lock.`,
+            `If no Silgori server is writing (or that PID now belongs to another program), stop the Silgori servers that use ${file} and delete ${file}.lock.`,
         );
       } finally {
         holder.kill("SIGCONT");
@@ -2019,7 +2019,7 @@ describe("servidor MCP", () => {
     }));
 
   it("retira bloqueos con el propio PID anteriores al arranque o inválidos, espera a otro hilo del mismo proceso, retira sin testigos y avisa sin enlaces duros", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "mnemia-lock-recovery-"));
+    const dir = mkdtempSync(join(tmpdir(), "silgori-lock-recovery-"));
     try {
       const file = join(dir, "store.json");
       const lockPath = `${file}.lock`;
@@ -2316,7 +2316,7 @@ describe("servidor MCP", () => {
   });
 
   it("jsonFileStore invalida su caché de lectura por stat ante escrituras externas, mutaciones del llamador y borrado", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "mnemia-stat-cache-"));
+    const dir = mkdtempSync(join(tmpdir(), "silgori-stat-cache-"));
     const file = join(dir, "store.json");
     try {
       const storeA = jsonFileStore(file);

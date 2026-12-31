@@ -35,15 +35,15 @@ importers:
       '@hono/node-server':
         specifier: ^2.1.0
         version: 2.1.11(hono@4.13.28)
-      '@mnemia/format':
-        specifier: workspace:^
-        version: link:../format
-      '@mnemia/scheduler':
-        specifier: workspace:^
-        version: link:../scheduler
       '@modelcontextprotocol/server':
         specifier: ^2.5.0
         version: 2.5.0
+      '@silgori/format':
+        specifier: workspace:^
+        version: link:../format
+      '@silgori/scheduler':
+        specifier: workspace:^
+        version: link:../scheduler
       hono:
         specifier: ^4.13.28
         version: 4.13.28
@@ -60,7 +60,7 @@ importers:
 
   packages/scheduler:
     dependencies:
-      '@mnemia/format':
+      '@silgori/format':
         specifier: workspace:^
         version: link:../format
       ts-fsrs:

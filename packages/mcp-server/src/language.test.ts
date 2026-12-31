@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { connectClient, FAKE_MEDIA } from "./apps/test-support.js";
-import { EXTRACT_IDEAS_GUIDE, SERVER_INSTRUCTIONS, type MnemiaServerOptions } from "./server.js";
+import { EXTRACT_IDEAS_GUIDE, SERVER_INSTRUCTIONS, type SilgoriServerOptions } from "./server.js";
 import { memoryStore } from "./store.js";
 
-const connect = (server: MnemiaServerOptions = {}) =>
+const connect = (server: SilgoriServerOptions = {}) =>
   connectClient(memoryStore(), { server: { offerVocabulary: true, ...server } });
 
 /** Signos y palabras frecuentes en español que no existen en inglés. */

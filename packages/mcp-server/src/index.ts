@@ -1,11 +1,11 @@
 export {
-  createMnemiaServer,
+  createSilgoriServer,
   EXTRACT_IDEAS_GUIDE,
   SERVER_INSTRUCTIONS,
   serverInstructions,
   SERVER_NAME,
   SERVER_VERSION,
-  type MnemiaServerOptions,
+  type SilgoriServerOptions,
   type OfferedFeatures,
 } from "./server.js";
 export {
@@ -15,7 +15,7 @@ export {
   MCP_APPS_PROTOCOL_VERSION,
   UI_EXTENSION_ID,
   type AppName,
-  type MnemiaAppsOptions,
+  type SilgoriAppsOptions,
 } from "./apps/index.js";
 export {
   activeRetiredForm,

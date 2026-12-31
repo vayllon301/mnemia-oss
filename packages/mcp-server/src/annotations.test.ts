@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { connectClient, FAKE_MEDIA } from "./apps/test-support.js";
-import type { MnemiaServerOptions } from "./server.js";
+import type { SilgoriServerOptions } from "./server.js";
 import { memoryStore } from "./store.js";
 
 /** Con `ui`, un cliente que declara MCP Apps: ve también las herramientas solo para la app. */
-async function listToolsFor(server: MnemiaServerOptions = {}, ui = false) {
+async function listToolsFor(server: SilgoriServerOptions = {}, ui = false) {
   // Con el vocabulario a la vista: estas reglas valen también para lo que se enseña solo si está encendido.
   const { client, close } = await connectClient(memoryStore(), { ui, server: { offerVocabulary: true, ...server } });
   const { tools } = await client.listTools();

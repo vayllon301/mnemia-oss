@@ -1,4 +1,4 @@
-import type { Review } from "@mnemia/format";
+import type { Review } from "@silgori/format";
 import type { SchedulingState } from "./fsrs.js";
 import type { ScheduledIdea } from "./session.js";
 import { calendarDayMs, formatCalendarDay } from "./time.js";

@@ -63,7 +63,7 @@ export const AFTER_ADD_GUIDANCE =
   "If the person asks to save more ideas later in this chat, follow the same capture flow for every new idea (one question at a time unless they ask to save right away or skipped earlier) before calling add_ideas again.";
 
 /** Las dimensiones sirven para elegir qué guardar. Las formas de tarjeta deciden cómo se pregunta. */
-export const EXTRACT_IDEAS_GUIDE = `Turn what was learned in this conversation into Mnemia ideas.
+export const EXTRACT_IDEAS_GUIDE = `Turn what was learned in this conversation into Silgori ideas.
 Follow "Make It Stick": people learn by recalling and applying an idea, not by recognizing it.
 
 Language
@@ -162,10 +162,10 @@ export type MemoryGoal = (typeof MEMORY_GOALS)[number];
 export type Goal = (typeof goals)[number];
 
 /** Respuesta cuando la persona apagó las explicaciones personalizadas (`personalizedExplanations: false`). */
-export const DISABLED_GUIDE = "Explain normally. Do not use Mnemia history or other tools for automatic personalization.";
+export const DISABLED_GUIDE = "Explain normally. Do not use Silgori history or other tools for automatic personalization.";
 
 /**
- * Qué separa cada clase de evidencia en los objetivos de memoria. La IA no guarda hipótesis en Mnemia: solo hay
+ * Qué separa cada clase de evidencia en los objetivos de memoria. La IA no guarda hipótesis en Silgori: solo hay
  * lo que la persona hizo en sus repasos y lo que estima FSRS.
  */
 export const EVIDENCE_GUIDE =
@@ -229,10 +229,10 @@ export const SKILLS: readonly SkillSpec[] = [
   {
     name: "capture-learning",
     description:
-      "Turn what was learned in a conversation into Mnemia ideas worth remembering: transferable principles with a rubric and complementary cards, sent to the inbox so the person decides what enters reviews. Use after a learning conversation or when the person asks to save or remember something.",
+      "Turn what was learned in a conversation into Silgori ideas worth remembering: transferable principles with a rubric and complementary cards, sent to the inbox so the person decides what enters reviews. Use after a learning conversation or when the person asks to save or remember something.",
     related: ["extract_ideas"],
     body: [
-      "# Capture learning with Mnemia",
+      "# Capture learning with Silgori",
       "",
       EXTRACT_IDEAS_GUIDE,
       "",
@@ -248,11 +248,11 @@ export const SKILLS: readonly SkillSpec[] = [
   {
     name: "socratic-teaching",
     description:
-      "Teach a concept with questions before explanations, adapted with the person's permission to what they have demonstrated in Mnemia: prerequisites, gaps and confusions. Use when the person wants to understand or learn a topic, outside a review.",
+      "Teach a concept with questions before explanations, adapted with the person's permission to what they have demonstrated in Silgori: prerequisites, gaps and confusions. Use when the person wants to understand or learn a topic, outside a review.",
     prompt: { name: "socratic_teaching", title: "Socratic teaching", description: "Learn a topic through questions, adapted to what you already know" },
     related: ["learning_teach"],
     body: [
-      "# Socratic teaching with Mnemia",
+      "# Socratic teaching with Silgori",
       "",
       "Use this when the person wants to understand a concept and what they already know could help. Guide with questions before explaining: people remember what they generate and retrieve, not what they only read.",
       "",
@@ -290,11 +290,11 @@ export const SKILLS: readonly SkillSpec[] = [
   {
     name: "review-session",
     description:
-      "Run a Mnemia spaced-repetition review: the person retrieves before seeing the answer, answers stay hidden until they try, the answer is always shown afterwards and the person chooses the grade. Use when the person wants to review, study what is due or keep their streak.",
+      "Run a Silgori spaced-repetition review: the person retrieves before seeing the answer, answers stay hidden until they try, the answer is always shown afterwards and the person chooses the grade. Use when the person wants to review, study what is due or keep their streak.",
     prompt: { name: "review_session", title: "Review session", description: "Review what is due, answering before seeing each answer" },
     related: [],
     body: [
-      "# Review session with Mnemia",
+      "# Review session with Silgori",
       "",
       "Use this when the person wants to review what is due. FSRS chooses what comes back; your part is retrieval first, the answer always, and the person's own grade.",
       "",
@@ -332,10 +332,10 @@ export const SKILLS: readonly SkillSpec[] = [
   {
     name: "transfer-practice",
     description:
-      "Practice applying settled Mnemia ideas to fresh, realistic cases, with a worked answer after each attempt. Practice never counts as a review and never changes the schedule. Use when the person wants to practice, apply what they know or accepts a practice suggestion.",
+      "Practice applying settled Silgori ideas to fresh, realistic cases, with a worked answer after each attempt. Practice never counts as a review and never changes the schedule. Use when the person wants to practice, apply what they know or accepts a practice suggestion.",
     related: ["learning_apply"],
     body: [
-      "# Transfer practice with Mnemia",
+      "# Transfer practice with Silgori",
       "",
       "Use this when the person wants to apply what they know to new situations. Using a settled idea in a case they have not seen builds the transfer that recognition alone does not.",
       "",
@@ -362,11 +362,11 @@ export const SKILLS: readonly SkillSpec[] = [
   {
     name: "knowledge-repair",
     description:
-      "Investigate why the person keeps missing or confusing Mnemia ideas using their own review evidence, and propose clearer cards, rubrics, contrasts or prerequisites that change only with their approval. Use when the person struggles with an idea or says a card is unfair or confusing.",
+      "Investigate why the person keeps missing or confusing Silgori ideas using their own review evidence, and propose clearer cards, rubrics, contrasts or prerequisites that change only with their approval. Use when the person struggles with an idea or says a card is unfair or confusing.",
     prompt: { name: "knowledge_repair", title: "Knowledge repair", description: "Find out why some ideas keep failing and fix them with your approval" },
     related: [],
     body: [
-      "# Knowledge repair with Mnemia",
+      "# Knowledge repair with Silgori",
       "",
       "Use this when the person struggles: repeated misses, ideas they mix up, or cards that feel unfair. Investigate with evidence first, then propose fixes the person approves.",
       "",
@@ -402,10 +402,10 @@ export const SKILLS: readonly SkillSpec[] = [
   {
     name: "cross-domain-learning",
     description:
-      "Connect Mnemia ideas across notebooks and subjects: find a shared mechanism, learn a new concept by analogy with a settled idea, or resolve a tension between two ideas, one question at a time. Use when the person wants to connect, compare or transfer ideas between fields.",
+      "Connect Silgori ideas across notebooks and subjects: find a shared mechanism, learn a new concept by analogy with a settled idea, or resolve a tension between two ideas, one question at a time. Use when the person wants to connect, compare or transfer ideas between fields.",
     related: ["learning_connect", "learning_analogy", "learning_tension"],
     body: [
-      "# Cross-domain learning with Mnemia",
+      "# Cross-domain learning with Silgori",
       "",
       "Use this when the person wants to connect ideas from different subjects. Discovering a shared mechanism helps recognize it in a case not seen before. The activity is voluntary, with no quota, grade or schedule change.",
       "",
@@ -426,10 +426,10 @@ export const SKILLS: readonly SkillSpec[] = [
   {
     name: "notebook-curation",
     description:
-      "Tidy a Mnemia notebook: find duplicates, weak or leaking cards, vague rubrics and missing prerequisite or contrast links, and propose before/after changes applied only after the person approves. Use when the person wants to clean up or improve a notebook.",
+      "Tidy a Silgori notebook: find duplicates, weak or leaking cards, vague rubrics and missing prerequisite or contrast links, and propose before/after changes applied only after the person approves. Use when the person wants to clean up or improve a notebook.",
     related: ["learning_health"],
     body: [
-      "# Notebook curation with Mnemia",
+      "# Notebook curation with Silgori",
       "",
       "Use this when the person wants to tidy or improve a notebook. Better cards make reviews fairer; the person's progress stays intact.",
       "",
@@ -459,7 +459,7 @@ export function skillMarkdown(skill: SkillSpec): string {
     "---",
     `name: ${skill.name}`,
     `description: ${yamlString(skill.description)}`,
-    `compatibility: ${yamlString("Needs the Mnemia MCP server connected in the same session.")}`,
+    `compatibility: ${yamlString("Needs the Silgori MCP server connected in the same session.")}`,
     "---",
     "",
     skill.body,
@@ -485,7 +485,7 @@ export const PROMPTS: readonly PromptSpec[] = [
   ...ACTIVITY_GOALS.map((goal) => ({
     name: "learning_" + goal,
     title: "Learning: " + goal,
-    description: "Guided " + goal + " with active ideas from Mnemia",
+    description: "Guided " + goal + " with active ideas from Silgori",
     text: learningPromptText(goal),
   })),
   ...SKILLS.flatMap((skill) => (skill.prompt ? [{ ...skill.prompt, text: skill.body }] : [])),

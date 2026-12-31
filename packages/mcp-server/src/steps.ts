@@ -5,7 +5,7 @@
  */
 export type Steps<T> = Generator<"long" | undefined, T, undefined>;
 
-/** Who decides when long work pauses (`MnemiaServerOptions.runSteps`). */
+/** Who decides when long work pauses (`SilgoriServerOptions.runSteps`). */
 export type RunSteps = <T>(steps: Steps<T>) => Promise<T>;
 
 /** Runs the work to the end without pausing. */

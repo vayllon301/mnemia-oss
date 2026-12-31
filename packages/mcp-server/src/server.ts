@@ -28,7 +28,7 @@ import {
   Topic,
   Notebook,
   type Review,
-} from "@mnemia/format";
+} from "@silgori/format";
 import {
   analyzeRetention,
   answerCurrent,
@@ -52,7 +52,7 @@ import {
   type RetentionAnalysis,
   type ScheduledIdea,
   type ReviewQueue,
-} from "@mnemia/scheduler";
+} from "@silgori/scheduler";
 import {
   ALLOWED_IMAGE_MIMES,
   MCP_FILES_EXTENSION_ID,
@@ -79,13 +79,13 @@ import { recordById } from "./record-by-id.js";
 import { createReviewSessions, isSessionFinished, reconcileForResume, sameSessionState, type SessionHandle } from "./review-store.js";
 import { RESULT_CACHE_HINTS, wantsStructuredOutput, withOutputSchema, withStructuredContent } from "./structured-output.js";
 import { guardToolScopes, type ToolScopeChallenge } from "./tool-scopes.js";
-import { setupApps, type MnemiaAppsOptions } from "./apps/index.js";
+import { setupApps, type SilgoriAppsOptions } from "./apps/index.js";
 import { cardTextCheck, duplicateResultWarnings, proposalDuplicateSearch, repeatedPromptWarnings, type CardTextCheck } from "./health.js";
 import { annotations, registerVocabularyTools, VOCABULARY_TOOLS } from "./vocabulary.js";
 import { cardWarnings, FORMS_NEEDING_ANSWER, proposalWarnings } from "./proposal.js";
 import { canOutline, countInNotebook, listOutlines, matchesExpectedUpdatedAt, nextUpdatedAt, reviewsFor, type NotebookCounts, type Settings, type Store, type StoredIdea, type StoreReviewInput } from "./store.js";
 
-export const SERVER_NAME = "mnemia";
+export const SERVER_NAME = "silgori";
 /** La misma versión que `package.json` (lo comprueba una prueba). */
 export const SERVER_VERSION = "0.7.0";
 
@@ -96,7 +96,7 @@ export const SERVER_VERSION = "0.7.0";
  */
 export const SERVER_INFO = {
   name: SERVER_NAME,
-  title: "Mnemia",
+  title: "Silgori",
   version: SERVER_VERSION,
   description: "Spaced repetition for the ideas you learn talking with your AI",
   websiteUrl: "https://mnemia.app",
@@ -127,7 +127,7 @@ const PERSONALIZED_INSTRUCTIONS =
 
 /**
  * Lo que la persona tiene encendido y decide qué se le enseña a la IA. Una herramienta y una instrucción ocupan
- * contexto en todas las conversaciones, también en las que no usan Mnemia: lo que está apagado no se manda.
+ * contexto en todas las conversaciones, también en las que no usan Silgori: lo que está apagado no se manda.
  */
 export interface OfferedFeatures {
   /** Vocabulario: encendido en algún cuaderno que esta IA puede ver. */
@@ -143,17 +143,17 @@ export interface OfferedFeatures {
  *
  * Los saltos de línea son solo para leerlo aquí: se mandan como espacios.
  */
-export const serverInstructions = ({ vocabulary, personalized }: OfferedFeatures): string => `Mnemia: spaced repetition. The person chooses what to save and grades their own reviews.
+export const serverInstructions = ({ vocabulary, personalized }: OfferedFeatures): string => `Silgori: spaced repetition. The person chooses what to save and grades their own reviews.
 - ${CAPTURE_INVITATION}
 - ${INBOX_RULE}
 - Sound like a person: their language, short, no form names, "rubric", tool names or commands to type.
 - Write ideas and cards in the notebook's language (its existing ideas over its metadata), even if you are talking in
   another. If you create the notebook, use the conversation's.
 - Suggest saving only after real learning: 1-2 ideas, up to 10 for dense study. Skip trivia, look-ups and what they already
-  knew, and say so; if nothing is left, just say there is nothing worth saving. Check list_notebooks and list_ideas first; if an idea already covers it, improve that one.
+  knew, and say so; if nothing is left, say there is nothing worth saving. Check list_notebooks and list_ideas first; if an idea already covers it, improve that one.
 ${CAPTURE_QUALITY}
 ${vocabulary ? VOCABULARY_INSTRUCTIONS : ""}- Edits: show before and after, and wait for the yes. Accept, archive or unlink only what they choose.
-- ${personalized ? PERSONALIZED_INSTRUCTIONS : "Use get_learning_context for"} study advice or exercises. Workflows: skill://mnemia/.
+- ${personalized ? PERSONALIZED_INSTRUCTIONS : "Use get_learning_context for"} study advice or exercises. Workflows: skill://silgori/.
 - Reviews: start_review, show only the question, wait for their answer, reveal_answer, let them grade, submit_grade, next.
   If they keep missing one, ask once why, and pass failureReason only if they say it. If nothing is due, say why.
   Never use get_ideas or get_learning_context during a review: they reveal answers.
@@ -176,7 +176,7 @@ async function offeredFeatures(store: Store, alwaysVocabulary: boolean): Promise
   };
 }
 
-export interface MnemiaServerOptions {
+export interface SilgoriServerOptions {
   /** Reloj inyectable para pruebas. */
   now?: () => Date;
   /** Optional media storage adapter (R2/S3 or cloud API); omitted in offline local stdio mode. */
@@ -189,7 +189,7 @@ export interface MnemiaServerOptions {
   /** Optional per-tool OAuth scope check (see `ToolScopeChallenge`). Without it every tool is available. */
   toolScopeChallenge?: ToolScopeChallenge;
   /** Interactive UI in the chat (MCP Apps). On by default; `false` turns it off. */
-  apps?: MnemiaAppsOptions | false;
+  apps?: SilgoriAppsOptions | false;
   /**
    * Always list the vocabulary tools and explain them in the server instructions. By default they stay out of both,
    * so they take no context, until a notebook has vocabulary turned on. Set it where the person has no other way to
@@ -863,7 +863,7 @@ async function unhostedMediaError(mediaHost: MediaHost | undefined, urls: readon
   const unhosted = await mediaHost.findUnhostedUrls(urls);
   if (unhosted.length === 0) return undefined;
   return (
-    `Nothing was saved, because these media URLs are not stored in this Mnemia account: ${unhosted.join(", ")}. ` +
+    `Nothing was saved, because these media URLs are not stored in this Silgori account: ${unhosted.join(", ")}. ` +
     "Cards only accept URLs returned by the media tools: use save_diagram for a diagram or create_image_upload_link so that " +
     "the person uploads the image, and wait until they confirm the upload."
   );
@@ -987,7 +987,7 @@ function createFilesExtension(fileUpload: NonNullable<MediaHost["fileUpload"]>):
   };
 }
 
-export function createMnemiaServer(store: Store, opts: MnemiaServerOptions = {}) {
+export function createSilgoriServer(store: Store, opts: SilgoriServerOptions = {}) {
   const now = opts.now ?? (() => new Date());
   const run: RunSteps = opts.runSteps ?? (async (steps) => runSteps(steps));
   const mediaHost = opts.media;

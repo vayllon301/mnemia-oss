@@ -108,8 +108,8 @@ describe("prompt spoiler warnings (SVG text, short answers, title/desc, and alt)
     expect(svgRevealsAnswer("Organelle A -> ?", "ATP")).toBe(false);
 
     const svgTexts = new Map([
-      ["https://media.mnemia.test/m/labeled", "Mitochondrial matrix: produces ATP"],
-      ["https://media.mnemia.test/m/unlabeled", "Organelle A -> ?"],
+      ["https://media.silgori.test/m/labeled", "Mitochondrial matrix: produces ATP"],
+      ["https://media.silgori.test/m/unlabeled", "Organelle A -> ?"],
     ]);
 
     const leakedSvg = {
@@ -120,7 +120,7 @@ describe("prompt spoiler warnings (SVG text, short answers, title/desc, and alt)
           form: "recall" as const,
           prompt: "What molecule do mitochondria produce?",
           answer: "ATP",
-          media: [{ url: "https://media.mnemia.test/m/labeled" }],
+          media: [{ url: "https://media.silgori.test/m/labeled" }],
         },
       ],
     };
@@ -131,7 +131,7 @@ describe("prompt spoiler warnings (SVG text, short answers, title/desc, and alt)
       cards: [
         {
           ...leakedSvg.cards[0]!,
-          media: [{ url: "https://media.mnemia.test/m/unlabeled", alt: "Diagram showing ATP output" }],
+          media: [{ url: "https://media.silgori.test/m/unlabeled", alt: "Diagram showing ATP output" }],
         },
       ],
     };
@@ -143,7 +143,7 @@ describe("prompt spoiler warnings (SVG text, short answers, title/desc, and alt)
       cards: [
         {
           ...leakedSvg.cards[0]!,
-          media: [{ url: "https://media.mnemia.test/m/unlabeled", alt: "Unlabeled organelle diagram" }],
+          media: [{ url: "https://media.silgori.test/m/unlabeled", alt: "Unlabeled organelle diagram" }],
         },
       ],
     };
@@ -161,7 +161,7 @@ describe("MCP media tools, schemas, answerMedia, and io.modelcontextprotocol/fil
 
     const host: MediaHost = {
       async saveSvg({ svgText }) {
-        const url = `https://media.mnemia.test/m/svg${++seq}`;
+        const url = `https://media.silgori.test/m/svg${++seq}`;
         svgTexts.set(url, svgText);
         existing.add(url);
         return { url, mimeType: "image/svg+xml", svgText };
@@ -178,8 +178,8 @@ describe("MCP media tools, schemas, answerMedia, and io.modelcontextprotocol/fil
       async createUploadLink() {
         const id = ++seq;
         return {
-          uploadUrl: `https://api.mnemia.test/v1/media/drop/tok${id}`,
-          mediaUrl: `https://media.mnemia.test/m/drop${id}`,
+          uploadUrl: `https://api.silgori.test/v1/media/drop/tok${id}`,
+          mediaUrl: `https://media.silgori.test/m/drop${id}`,
           expiresAt: "2026-12-09T12:15:00.000Z",
         };
       },
@@ -194,7 +194,7 @@ describe("MCP media tools, schemas, answerMedia, and io.modelcontextprotocol/fil
             ok: true,
             target: {
               fileId: file.id,
-              url: `https://api.mnemia.test/v1/media/upload/${state}`,
+              url: `https://api.silgori.test/v1/media/upload/${state}`,
               headers: { "Content-Type": "application/octet-stream" },
               credentials: "omit",
             },
@@ -206,7 +206,7 @@ describe("MCP media tools, schemas, answerMedia, and io.modelcontextprotocol/fil
           if (!entry) return { ok: false, code: "invalid_state", message: "Unknown or expired requestState." };
           if (!entry.uploaded) return { ok: false, code: "invalid_file", message: "Upload bytes have not arrived yet." };
           staged.delete(requestState);
-          const url = `https://media.mnemia.test/m/up${++seq}`;
+          const url = `https://media.silgori.test/m/up${++seq}`;
           existing.add(url);
           return { ok: true, media: { url, mimeType: "image/png" } };
         },
@@ -248,7 +248,7 @@ describe("MCP media tools, schemas, answerMedia, and io.modelcontextprotocol/fil
     });
     const nb = (await call("create_notebook", { title: "Biology", language: "en" })).data as { id: string };
 
-    // Un-uploaded Mnemia URL is rejected before saving:
+    // Un-uploaded Silgori URL is rejected before saving:
     const drop = (await call("create_image_upload_link")).data as { mediaUrl: string };
     const missingUrlRes = await call("add_ideas", {
       notebookId: nb.id,
@@ -270,7 +270,7 @@ describe("MCP media tools, schemas, answerMedia, and io.modelcontextprotocol/fil
     });
     expect(missingUrlRes.isError).toBe(true);
     expect(missingUrlRes.data).toContain(drop.mediaUrl);
-    expect(missingUrlRes.data).toContain("not stored in this Mnemia account");
+    expect(missingUrlRes.data).toContain("not stored in this Silgori account");
 
     // Clean pair: unlabeled `media` + labeled `answerMedia`:
     const added = await call("add_ideas", {
@@ -360,7 +360,7 @@ describe("MCP media tools, schemas, answerMedia, and io.modelcontextprotocol/fil
     const rpc = (body: Record<string, unknown>, activeHost: MediaHost = host) => {
       const params = body.params as { name?: string } | undefined;
       return handleMcpRequest(
-        new Request("https://api.mnemia.test/mcp", {
+        new Request("https://api.silgori.test/mcp", {
           method: "POST",
           headers: {
             "content-type": "application/json",

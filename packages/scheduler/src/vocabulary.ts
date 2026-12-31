@@ -1,4 +1,4 @@
-import type { Grade, Term, TermPrompt } from "@mnemia/format";
+import type { Grade, Term, TermPrompt } from "@silgori/format";
 import { compareCodePoints } from "./compare.js";
 import type { SchedulingState } from "./fsrs.js";
 import { interleaveBy } from "./session.js";

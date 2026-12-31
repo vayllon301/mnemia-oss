@@ -3,7 +3,7 @@
 This agreement covers contributions to `packages/mcp-server`, which is
 published under AGPL-3.0-only. It lets the maintainer keep publishing the
 server under the AGPL and also use it in products under other licenses,
-including the hosted version of Mnemia. You keep the copyright to your work.
+including the hosted version of Silgori. You keep the copyright to your work.
 
 **Maintainer** means Víctor Fernández Ayllón. **You** means the person, or the
 legal entity, that submits a contribution. **Contribution** means any work you

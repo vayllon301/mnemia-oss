@@ -1,40 +1,42 @@
-# Mnemia OSS
+# Silgori OSS
 
 English · [Español](README.es.md)
 
-The open core of Mnemia: spaced repetition connected to your AI over MCP. Your
+The open core of Silgori: spaced repetition connected to your AI over MCP. Your
 assistant proposes the ideas worth remembering from a conversation, you accept
 or discard each one, and [FSRS](https://github.com/open-spaced-repetition/ts-fsrs)
 decides when you review them.
 
 | Package | What it is | License |
 | --- | --- | --- |
-| [`@mnemia/mcp-server`](packages/mcp-server) | Self-hosted MCP server for Claude, ChatGPT, Gemini and other MCP clients | AGPL-3.0-only |
-| [`@mnemia/scheduler`](packages/scheduler) | FSRS per idea, plus session planning: interleaving, in-session relearning, retention, calibration and streaks | MIT |
-| [`@mnemia/format`](packages/format) | Open format: Zod schemas for notebooks, ideas, cards and portable collections | MIT |
+| [`@silgori/mcp-server`](packages/mcp-server) | Self-hosted MCP server for Claude, ChatGPT, Gemini and other MCP clients | AGPL-3.0-only |
+| [`@silgori/scheduler`](packages/scheduler) | FSRS per idea, plus session planning: interleaving, in-session relearning, retention, calibration and streaks | MIT |
+| [`@silgori/format`](packages/format) | Open format: Zod schemas for notebooks, ideas, cards and portable collections | MIT |
 
 ## Try the MCP server
 
-You need Node 22.13 or later. With Claude Code:
+From the public repository root, with Node.js 22.13 or later and pnpm 10:
 
 ```bash
-claude mcp add mnemia -- npx -y @mnemia/mcp-server
+pnpm install --frozen-lockfile
+pnpm build
+claude mcp add silgori -- node "$PWD/packages/mcp-server/dist/cli.js"
 ```
 
-With Claude Desktop, add this to `claude_desktop_config.json`:
+For Claude Desktop, set the absolute path to the built file in `claude_desktop_config.json`:
 
 ```json
 {
   "mcpServers": {
-    "mnemia": {
-      "command": "npx",
-      "args": ["-y", "@mnemia/mcp-server"]
+    "silgori": {
+      "command": "node",
+      "args": ["/absolute/path/to/silgori-oss/packages/mcp-server/dist/cli.js"]
     }
   }
 }
 ```
 
-Then ask your assistant to save what you just learned to Mnemia, and accept the
+Then ask your assistant to save what you just learned to Silgori, and accept the
 ideas you want to keep. They can be reviewed from the next day: until then, a new
 install has nothing to review, and the session says when the first accepted idea
 is due.
@@ -45,8 +47,12 @@ your ideas in the language of each notebook, which can be any.
 
 ## Build on it
 
+From the public repository root, run `pnpm install --frozen-lockfile` and
+`pnpm pack:all`. In your own project, install the resulting local packages
+from the same build:
+
 ```bash
-npm install @mnemia/scheduler @mnemia/format
+npm install /path/to/silgori-oss/artifacts/silgori-format-*.tgz /path/to/silgori-oss/artifacts/silgori-scheduler-*.tgz
 ```
 
 The [scheduler README](packages/scheduler#readme) has a complete example. To

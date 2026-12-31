@@ -16,7 +16,7 @@ import {
   type Term,
   type TermReview,
   type TermStatus,
-} from "@mnemia/format";
+} from "@silgori/format";
 import {
   LIGHT_SESSION_SIZE,
   createScheduler,
@@ -30,7 +30,7 @@ import {
   type SchedulingState,
   termReviewCounts,
   type ScheduledTerm,
-} from "@mnemia/scheduler";
+} from "@silgori/scheduler";
 
 /**
  * Vocabulario de los cuadernos: términos (siglas, palabras nuevas) con su significado, siempre aparte de las ideas y
@@ -333,7 +333,7 @@ export interface CardFlag {
 /**
  * Almacenamiento del servidor MCP. Las operaciones son pequeñas a propósito
  * para que una base de datos las implemente sin cargarlo todo en memoria.
- * La versión autoalojada guarda un JSON local; la nube de Mnemia implementa
+ * La versión autoalojada guarda un JSON local; la nube de Silgori implementa
  * esta misma interfaz sobre una base de datos.
  */
 export interface Store {
@@ -1372,7 +1372,7 @@ async function withFileLock<T>(
       }
       if (Date.now() >= deadline) {
         throw new Error(
-          `Could not get the lock ${lockPath} in ${lockTimeoutMs} ms: the process with PID ${seen.meta!.pid} holds it and is still alive. If no Mnemia server is writing (or that PID now belongs to another program), stop the Mnemia servers that use ${dataPath} and delete ${lockPath}.`,
+          `Could not get the lock ${lockPath} in ${lockTimeoutMs} ms: the process with PID ${seen.meta!.pid} holds it and is still alive. If no Silgori server is writing (or that PID now belongs to another program), stop the Silgori servers that use ${dataPath} and delete ${lockPath}.`,
         );
       }
       const delay = Math.min(50, lockRetryMs * (1 + Math.min(attempt, 4))) * (0.5 + Math.random());
@@ -1464,7 +1464,7 @@ export function jsonFileStore(path: string, opts: JsonFileStoreOptions = {}): St
       // Los archivos de otra versión (los primeros no llevaban número) no se convierten solos.
       if (saved.version !== STORE_VERSION) {
         throw new Error(
-          `${path} is from another version of Mnemia (${saved.version ?? 1}; this one uses ${STORE_VERSION}). Move it away to start over.`,
+          `${path} is from another version of Silgori (${saved.version ?? 1}; this one uses ${STORE_VERSION}). Move it away to start over.`,
         );
       }
       const data = { ...empty(), ...saved, settings: { ...defaultSettings(), ...saved.settings } };

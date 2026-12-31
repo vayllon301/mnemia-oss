@@ -1,5 +1,5 @@
-import type { Card, FailureReason, Form, Idea, IdeaStatus, Link, Review } from "@mnemia/format";
-import { repeatedFirstMisses, type SchedulingState } from "@mnemia/scheduler";
+import type { Card, FailureReason, Form, Idea, IdeaStatus, Link, Review } from "@silgori/format";
+import { repeatedFirstMisses, type SchedulingState } from "@silgori/scheduler";
 import { hasIdeaWarnings, isBinaryChoicePrompt, svgRevealsAnswer, type ProposedCard, type ProposedIdea } from "./proposal.js";
 import { runSteps, type Steps } from "./steps.js";
 import type { CardFlag } from "./store.js";

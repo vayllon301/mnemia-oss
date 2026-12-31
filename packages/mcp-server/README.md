@@ -1,28 +1,30 @@
-# `@mnemia/mcp-server`
+# `@silgori/mcp-server`
 
 Self-hosted MCP server for spaced repetition. Your assistant (Claude, ChatGPT,
 Gemini or another MCP client) proposes ideas worth remembering from the
 conversation. They wait in an inbox until you accept or archive them, and then you
 review them in the chat, scheduled with FSRS.
 
-Part of [Mnemia](https://github.com/vayllon301/mnemia-oss).
+Part of [Silgori](https://github.com/vayllon301/silgori-oss).
 
 ## Run it
 
-You need Node 22.13 or later. With Claude Code:
+From the public repository root, with Node.js 22.13 or later and pnpm 10:
 
 ```bash
-claude mcp add mnemia -- npx -y @mnemia/mcp-server
+pnpm install --frozen-lockfile
+pnpm build
+claude mcp add silgori -- node "$PWD/packages/mcp-server/dist/cli.js"
 ```
 
-With Claude Desktop, add this to `claude_desktop_config.json`:
+For Claude Desktop, set the absolute path to the built file in `claude_desktop_config.json`:
 
 ```json
 {
   "mcpServers": {
-    "mnemia": {
-      "command": "npx",
-      "args": ["-y", "@mnemia/mcp-server"]
+    "silgori": {
+      "command": "node",
+      "args": ["/absolute/path/to/silgori-oss/packages/mcp-server/dist/cli.js"]
     }
   }
 }
@@ -33,14 +35,14 @@ By default it speaks MCP over stdio. With `--http` it serves Streamable HTTP at
 also serves its [MCP Server Card](https://modelcontextprotocol.io/seps/2127-mcp-server-cards)
 at `/mcp/server-card`, a public JSON document (CORS open, `ETag`, one hour of cache)
 that describes the endpoint so clients can discover it without connecting. With
-`MNEMIA_TOKEN`, the card says the endpoint needs an `Authorization` header, never
+`SILGORI_TOKEN`, the card says the endpoint needs an `Authorization` header, never
 the token itself.
 
 | Variable | What it does |
 | --- | --- |
-| `MNEMIA_DATA_FILE` | Data file. Default: `~/.mnemia/store.json` |
-| `MNEMIA_TOKEN` | HTTP mode: if set, requests must carry it as a Bearer token. Optional on localhost, mandatory on any other host |
-| `MNEMIA_ALLOWED_ORIGINS` | HTTP mode: values of the `Origin` header to accept, separated by commas. Others are rejected. It does not add CORS headers |
+| `SILGORI_DATA_FILE` | Data file. Default: `~/.silgori/store.json` |
+| `SILGORI_TOKEN` | HTTP mode: if set, requests must carry it as a Bearer token. Optional on localhost, mandatory on any other host |
+| `SILGORI_ALLOWED_ORIGINS` | HTTP mode: values of the `Origin` header to accept, separated by commas. Others are rejected. It does not add CORS headers |
 
 Add `--vocabulary` if you want to keep acronyms and new words too (see
 [Tools](#tools)). It lets the assistant turn vocabulary on in a notebook; without it,
@@ -95,9 +97,9 @@ ideas. A term that is not due can be practiced, and practice is not recorded. A 
 without the optional `vocabulary` member does not have these tools.
 
 **What is off takes no context.** Tools and server instructions are loaded in every
-conversation, including those that never use Mnemia. While no notebook has vocabulary
+conversation, including those that never use Silgori. While no notebook has vocabulary
 on, its six tools stay out of `tools/list` and out of the instructions. Start the
-server with `--vocabulary` (or pass `offerVocabulary: true` to `createMnemiaServer` or
+server with `--vocabulary` (or pass `offerVocabulary: true` to `createSilgoriServer` or
 `handleMcpRequest`) to offer them from the start, so that you can turn vocabulary on
 from the chat. With `personalizedExplanations` off, the instructions stop asking for
 that context and `get_learning_context` is listed without the goals it would not answer.
@@ -171,9 +173,9 @@ interactive view in the conversation:
 
 | View | Resource | Opened by |
 | --- | --- | --- |
-| Review | `ui://mnemia/review.html` | `start_review`, `resume_review` |
-| Inbox | `ui://mnemia/inbox.html` | `list_inbox`, `add_ideas` |
-| Progress | `ui://mnemia/progress.html` | `get_stats` |
+| Review | `ui://silgori/review.html` | `start_review`, `resume_review` |
+| Inbox | `ui://silgori/inbox.html` | `list_inbox`, `add_ideas` |
+| Progress | `ui://silgori/progress.html` | `get_stats` |
 
 - **Review.** The person reads the question (and its media), writes an answer in the
   deep pace (it never leaves the view), reveals the answer, title and rubric, and picks
@@ -198,11 +200,11 @@ it lists them. There they can do no more than `record_review`, `accept_ideas` an
 When the client renders the review view, `start_review` tells the model that the
 review happens there and returns only the pace and progress (as text and in
 `structuredContent`); the question and `session` travel in
-`_meta["app.mnemia/view"]`, which reaches the view and not the model. Clients without
+`_meta["app.silgori/view"]`, which reaches the view and not the model. Clients without
 the extension get the usual result. `resume_review` hides the answer again even if
 another conversation had revealed it, so whoever resumes reveals it before grading.
 
-The views follow the host's theme and fonts (falling back to Mnemia's own colors),
+The views follow the host's theme and fonts (falling back to Silgori's own colors),
 speak the host's language, else the notebook's, else English (English, Spanish,
 Brazilian Portuguese, French and German), and report their size. ChatGPT runs the
 same views: the tools also carry its documented compatibility keys
@@ -215,11 +217,11 @@ The views load nothing from outside by default, so an image in a card shows its
 alternative text. To let them load your media, pass its origins (HTTPS only):
 
 ```ts
-import { createMnemiaServer, memoryStore } from "@mnemia/mcp-server";
+import { createSilgoriServer, memoryStore } from "@silgori/mcp-server";
 
 const store = memoryStore();
-createMnemiaServer(store, { apps: { mediaOrigins: ["https://media.example.com"] } });
-createMnemiaServer(store, { apps: false }); // no views
+createSilgoriServer(store, { apps: { mediaOrigins: ["https://media.example.com"] } });
+createSilgoriServer(store, { apps: false }); // no views
 ```
 
 ### Preview the views
@@ -227,8 +229,8 @@ createMnemiaServer(store, { apps: false }); // no views
 From the repository root, after `pnpm install`:
 
 ```bash
-pnpm --filter @mnemia/mcp-server apps:preview             # builds, then serves http://127.0.0.1:4718/
-pnpm --filter @mnemia/mcp-server apps:preview -- --port 4800
+pnpm --filter @silgori/mcp-server apps:preview             # builds, then serves http://127.0.0.1:4718/
+pnpm --filter @silgori/mcp-server apps:preview -- --port 4800
 ```
 
 The page plays the chat client against an in-memory server with a Spanish demo
@@ -300,7 +302,7 @@ works for both, offer to add a card with `add_cards` and keep the learner’s pr
 
 The server publishes its teaching workflows as skills with the MCP skills
 extension (`io.modelcontextprotocol/skills`), at
-`skill://mnemia/<name>/SKILL.md`:
+`skill://silgori/<name>/SKILL.md`:
 
 | Skill | What it guides |
 | --- | --- |
@@ -326,19 +328,19 @@ The tools only touch data through the `Store` interface. The package includes
 in:
 
 ```ts
-import { createMcpFetchHandler, createMnemiaServer, memoryStore, type Store } from "@mnemia/mcp-server";
+import { createMcpFetchHandler, createSilgoriServer, memoryStore, type Store } from "@silgori/mcp-server";
 
 const store: Store = memoryStore(); // or your own implementation
 
 // An McpServer from the official SDK: connect it to any transport.
-const server = createMnemiaServer(store);
+const server = createSilgoriServer(store);
 
 // Or a fetch handler (Request => Response) for Streamable HTTP.
 const fetch = createMcpFetchHandler({ store, token: "a-long-random-token" });
 ```
 
 Each method's contract is documented in
-[`store.ts`](https://github.com/vayllon301/mnemia-oss/blob/main/packages/mcp-server/src/store.ts).
+[`store.ts`](https://github.com/vayllon301/silgori-oss/blob/main/packages/mcp-server/src/store.ts).
 `addIdeas`, `updateIdeas` and `review` must be atomic. To let reviews continue
 across conversations, also implement `saveReviewSession` (an atomic
 compare-and-set on the session `step`), `getReviewSession` and
@@ -348,7 +350,7 @@ compare-and-set on the session `step`), `getReviewSession` and
 
 Over stdio, and with a personal token, every tool is available. A host that
 gives OAuth tokens with narrower scopes can pass `toolScopeChallenge` to
-`createMnemiaServer` or `handleMcpRequest`. It runs before every `tools/call`
+`createSilgoriServer` or `handleMcpRequest`. It runs before every `tools/call`
 with the tool name and the request's `authInfo`. Return `undefined` to allow
 the call, or a `ScopeChallenge` (`{ scopes, errorDescription? }`) to refuse it.
 Over HTTP the client then gets `403` with
@@ -363,7 +365,7 @@ adds the same check to an `McpServer` you built yourself.
 
 ```ts
 import type { AuthInfo } from "@modelcontextprotocol/server";
-import { handleMcpRequest, memoryStore, type ToolScopeChallenge } from "@mnemia/mcp-server";
+import { handleMcpRequest, memoryStore, type ToolScopeChallenge } from "@silgori/mcp-server";
 
 const store = memoryStore();
 const reading = new Set(["list_notebooks", "list_ideas", "get_ideas", "list_inbox", "get_settings"]);
@@ -400,7 +402,7 @@ temporary file, checks that it still owns the lock and renames the file into pla
   message that names the lock file and its PID. Locks left by dead processes are
   cleaned up automatically.
 - If a lock gets stuck (for example, another program now has that PID), stop the
-  Mnemia servers that use the file and delete `<file>.lock`.
+  Silgori servers that use the file and delete `<file>.lock`.
 
 Limits:
 
@@ -418,4 +420,4 @@ AGPL-3.0-only. Copyright (C) 2026 Víctor Fernández Ayllón. If you modify the 
 and let others use it over a network, you must offer them the source of your version.
 
 The source of each published version is the tag `v<version>` in
-[mnemia-oss](https://github.com/vayllon301/mnemia-oss/tags), under `packages/mcp-server`.
+[silgori-oss](https://github.com/vayllon301/silgori-oss/tags), under `packages/mcp-server`.

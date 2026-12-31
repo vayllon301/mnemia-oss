@@ -51,7 +51,7 @@ describe("skills pedagógicas por MCP", () => {
     const { resources } = await client.listResources();
     // Además de las skills están las vistas interactivas (ui://), que no son de este módulo.
     expect(resources.map((r) => r.uri).filter((u) => !u.startsWith("ui://")).sort()).toEqual(NAMES.map((n) => `${SKILLS_BASE_URI}/${n}/SKILL.md`).sort());
-    const read = await client.readResource({ uri: `${SKILLS_BASE_URI}/review-session/SKILL.md` });
+    const read = await client.readResource({ uri: "skill://silgori/review-session/SKILL.md" });
     expect((read.contents[0] as { text: string }).text).toBe(skillMarkdown(SKILLS.find((s) => s.name === "review-session")!));
     await close();
   });
@@ -164,7 +164,7 @@ describe("skills pedagógicas por MCP", () => {
     expect(legacy.client.getProtocolEra()).toBe("legacy");
     expect((await legacy.client.listPrompts()).prompts.map((p) => p.name)).toContain("extract_ideas");
     const read = await legacy.client.readResource({ uri: `${SKILLS_BASE_URI}/socratic-teaching/SKILL.md` });
-    expect((read.contents[0] as { text: string }).text).toContain("# Socratic teaching with Mnemia");
+    expect((read.contents[0] as { text: string }).text).toContain("# Socratic teaching with Silgori");
     await legacy.close();
   });
 });

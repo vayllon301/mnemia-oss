@@ -6,8 +6,8 @@
     "build": { "dependsOn": ["^build"], "outputs": ["dist/**"] },
     "typecheck": { "dependsOn": ["^build"] },
     "test": { "dependsOn": ["^build"] },
-    "@mnemia/format#test": { "dependsOn": ["build"] },
-    "@mnemia/scheduler#test": { "dependsOn": ["build"] },
+    "@silgori/format#test": { "dependsOn": ["build"] },
+    "@silgori/scheduler#test": { "dependsOn": ["build"] },
     "dev": { "cache": false, "persistent": true }
   }
 }

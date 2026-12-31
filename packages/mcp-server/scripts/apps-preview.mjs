@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 // Manual preview of the MCP Apps (the interactive views) on a local host page.
 //
-//   pnpm --filter @mnemia/mcp-server apps:preview            # then open the printed URL
-//   pnpm --filter @mnemia/mcp-server apps:preview -- --port 4800
+//   pnpm --filter @silgori/mcp-server apps:preview            # then open the printed URL
+//   pnpm --filter @silgori/mcp-server apps:preview -- --port 4800
 //
 // It builds nothing itself: the package script builds first. The page plays the part of a chat client: it calls the
 // linked tool, loads the view in a sandboxed iframe with the CSP the resource declares, answers the view's
-// `ui/initialize`, passes its `tools/call` to an in-memory Mnemia server and shows what the model would receive.
+// `ui/initialize`, passes its `tools/call` to an in-memory Silgori server and shows what the model would receive.
 // The data is a Spanish demo notebook, seeded again on every start and with the "Reset data" button.
 // Logs go to stderr; nothing is written to disk.
 
@@ -14,7 +14,7 @@ import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { createMcpHandler } from "@modelcontextprotocol/server";
-import { APP_URIS, createMnemiaServer, MCP_APP_MIME, memoryStore, SERVER_VERSION, UI_EXTENSION_ID } from "../dist/index.js";
+import { APP_URIS, createSilgoriServer, MCP_APP_MIME, memoryStore, SERVER_VERSION, UI_EXTENSION_ID } from "../dist/index.js";
 
 const HOST = "127.0.0.1";
 const DAY = 86_400_000;
@@ -147,9 +147,9 @@ const PROPOSAL = [
 ];
 
 async function connect(store, serverOptions) {
-  const handler = createMcpHandler(() => createMnemiaServer(store, serverOptions), { responseMode: "auto" });
+  const handler = createMcpHandler(() => createSilgoriServer(store, serverOptions), { responseMode: "auto" });
   const client = new Client(
-    { name: "mnemia-apps-preview", version: SERVER_VERSION },
+    { name: "silgori-apps-preview", version: SERVER_VERSION },
     { capabilities: { extensions: { [UI_EXTENSION_ID]: { mimeTypes: [MCP_APP_MIME] } } }, versionNegotiation: { mode: "auto" } },
   );
   const transport = new StreamableHTTPClientTransport(new URL("http://preview.local/mcp"), {
@@ -349,7 +349,7 @@ async function main() {
     if (listening) break;
     port++;
   }
-  console.error(`Mnemia MCP Apps preview: http://${HOST}:${port}/  (Ctrl+C to stop)`);
+  console.error(`Silgori MCP Apps preview: http://${HOST}:${port}/  (Ctrl+C to stop)`);
 
   const stop = async () => {
     server.close();

@@ -1,43 +1,45 @@
-# Mnemia OSS
+# Silgori OSS
 
 [English](README.md) · Español
 
-Núcleo abierto de Mnemia:
+Núcleo abierto de Silgori:
 repetición espaciada conectada a tu IA por MCP.
 
 | Paquete | Qué es | Licencia |
 | --- | --- | --- |
-| [`@mnemia/format`](packages/format) | Formato abierto: cuadernos, ideas, tarjetas y colecciones (esquemas Zod, `mnemia.collection`) | MIT |
-| [`@mnemia/scheduler`](packages/scheduler) | FSRS (ts-fsrs) por idea + capa *Make It Stick*: intercalado, formas, calibración, cola de sesión y racha | MIT |
-| [`@mnemia/mcp-server`](packages/mcp-server) | Servidor MCP autoalojable para Claude, ChatGPT y Gemini | AGPL-3.0-only |
+| [`@silgori/format`](packages/format) | Formato abierto: cuadernos, ideas, tarjetas y colecciones (esquemas Zod, `silgori.collection`) | MIT |
+| [`@silgori/scheduler`](packages/scheduler) | FSRS (ts-fsrs) por idea + capa *Make It Stick*: intercalado, formas, calibración, cola de sesión y racha | MIT |
+| [`@silgori/mcp-server`](packages/mcp-server) | Servidor MCP autoalojable para Claude, ChatGPT y Gemini | AGPL-3.0-only |
 
 Detalles en [LICENSING.md](LICENSING.md).
 
 ## Usar el servidor MCP
 
-Requisitos: Node 22.13 o posterior. En Claude Code:
+Desde la raíz del repositorio público, con Node.js 22.13 o posterior y pnpm 10:
 
 ```bash
-claude mcp add mnemia -- npx -y @mnemia/mcp-server
+pnpm install --frozen-lockfile
+pnpm build
+claude mcp add silgori -- node "$PWD/packages/mcp-server/dist/cli.js"
 ```
 
-En Claude Desktop, añade a `claude_desktop_config.json`:
+En Claude Desktop, añade esto a `claude_desktop_config.json` con la ruta absoluta del archivo compilado:
 
 ```json
 {
   "mcpServers": {
-    "mnemia": {
-      "command": "npx",
-      "args": ["-y", "@mnemia/mcp-server"]
+    "silgori": {
+      "command": "node",
+      "args": ["/absolute/path/to/silgori-oss/packages/mcp-server/dist/cli.js"]
     }
   }
 }
 ```
 
-Los datos se guardan en `~/.mnemia/store.json` (cámbialo con `MNEMIA_DATA_FILE`).
+Los datos se guardan en `~/.silgori/store.json` (cámbialo con `SILGORI_DATA_FILE`).
 Con `--http` sirve MCP por Streamable HTTP en `http://127.0.0.1:3333/mcp`.
 
-Pide a tu IA que guarde en Mnemia lo que acabas de aprender y acepta las ideas
+Pide a tu IA que guarde en Silgori lo que acabas de aprender y acepta las ideas
 que quieras conservar. Se repasan a partir del día siguiente: hasta entonces, una
 instalación nueva no tiene nada que repasar y la sesión dice cuándo toca la
 primera idea aceptada.
@@ -70,6 +72,6 @@ Las herramientas MCP están en el
 
 ## Contribuir
 
-Este repositorio se genera automáticamente desde el monorepo de Mnemia. Las
+Este repositorio se genera automáticamente desde el monorepo de Silgori. Las
 issues y PRs son bienvenidas aquí; los cambios aceptados se llevan al monorepo
 y vuelven publicados. Ver [CONTRIBUTING.md](CONTRIBUTING.md).

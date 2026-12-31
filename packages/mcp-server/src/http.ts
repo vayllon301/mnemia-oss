@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { isIPv4 } from "node:net";
 import { createMcpHandler, type AuthInfo } from "@modelcontextprotocol/server";
-import { createMnemiaServer, type MnemiaServerOptions } from "./server.js";
+import { createSilgoriServer, type SilgoriServerOptions } from "./server.js";
 import { discoveryResponse, SERVER_CARD_MEDIA_TYPE, serverCard } from "./server-card.js";
 import type { Store } from "./store.js";
 
@@ -70,7 +70,7 @@ const quietLogger = {
   },
 };
 
-const mcpRequestCtx = new AsyncLocalStorage<{ store: Store; options: MnemiaServerOptions }>();
+const mcpRequestCtx = new AsyncLocalStorage<{ store: Store; options: SilgoriServerOptions }>();
 
 // Serves both MCP 2026-07-28 (stateless) and legacy 2025-11-25 / 2025-06-18 clients
 // with one long-lived handler; AsyncLocalStorage binds each request's store and options.
@@ -79,7 +79,7 @@ const newHandler = () =>
     () => {
       const ctx = mcpRequestCtx.getStore();
       if (!ctx) throw new Error("Missing MCP request context");
-      return createMnemiaServer(ctx.store, ctx.options);
+      return createSilgoriServer(ctx.store, ctx.options);
     },
     {
       responseMode: "json",
@@ -89,7 +89,7 @@ const newHandler = () =>
 
 const sharedHandler = newHandler();
 
-export interface McpRequestOptions extends MnemiaServerOptions {
+export interface McpRequestOptions extends SilgoriServerOptions {
   /**
    * Token ya verificado por quien llama. Con él, `toolScopeChallenge` puede contestar `403 insufficient_scope`
    * antes de que la petición llegue al servidor.
@@ -152,7 +152,7 @@ export function safeEqual(a: string, b: string): boolean {
   return timingSafeEqual(digest(a), digest(b));
 }
 
-export interface McpHttpOptions extends MnemiaServerOptions {
+export interface McpHttpOptions extends SilgoriServerOptions {
   store: Store;
   /** Ruta del endpoint MCP. Por defecto, `/mcp`. */
   path?: string;
@@ -171,7 +171,7 @@ export interface McpHttpOptions extends MnemiaServerOptions {
   allowedOrigins?: string[];
 }
 
-/** Manejador `fetch` para servir Mnemia por HTTP en el servidor autoalojado. */
+/** Manejador `fetch` para servir Silgori por HTTP en el servidor autoalojado. */
 export function createMcpFetchHandler(options: McpHttpOptions): (request: Request) => Promise<Response> {
   const path = options.path ?? "/mcp";
   const { store, token, allowedHosts, allowedOrigins = [], ...serverOptions } = options;
@@ -193,7 +193,7 @@ export function createMcpFetchHandler(options: McpHttpOptions): (request: Reques
       const header = request.headers.get("authorization") ?? "";
       const given = header.startsWith("Bearer ") ? header.slice(7) : "";
       if (!given || !safeEqual(given, token)) {
-        return jsonRpcError(401, "The token is missing or not valid", { "www-authenticate": 'Bearer realm="mnemia"' });
+        return jsonRpcError(401, "The token is missing or not valid", { "www-authenticate": 'Bearer realm="silgori"' });
       }
     }
     return handleMcpRequest(request, store, serverOptions);
