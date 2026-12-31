@@ -100,7 +100,7 @@ export interface MediaHost {
   }>;
 }
 
-/** Sniffs the real image MIME type from magic bytes; SVG payloads must also pass `sanitizeSvg`. */
+/** Sniffs the real image MIME type from magic bytes; SVG payloads must also pass `sanitizeSvg`, which limits their size. */
 export function sniffImageBytes(bytes: Uint8Array): AllowedImageMime | undefined {
   const at = (i: number) => bytes[i];
   if (bytes.length >= 3 && at(0) === 0xff && at(1) === 0xd8 && at(2) === 0xff) return "image/jpeg";
