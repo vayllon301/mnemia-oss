@@ -49,8 +49,8 @@ body{background:var(--color-background-primary,var(--m-bg));color:var(--color-te
 .app{padding:16px;max-width:760px;margin:0 auto}
 .head{display:flex;align-items:center;gap:10px;margin:0 0 12px}
 .head h1{font-size:17px;font-weight:600;letter-spacing:-.02em;margin:0;flex:1}
-.mark{width:30px;height:30px;flex:none}
-.mark path:first-child{stroke:var(--m-apricot-text)}.mark path:last-child{stroke:var(--m-text)}
+.mark{width:30px;height:30px;flex:none;color:#ff8464}
+[data-theme=light] .mark{color:#d84327}
 .muted{color:var(--color-text-secondary,var(--m-muted))}
 .small{font-size:14px}
 .num{font-variant-numeric:tabular-nums}
@@ -121,8 +121,8 @@ figcaption{font-size:13px;margin-top:4px}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 `;
 
-// El símbolo de la marca con los colores de la paleta, para el claro y el oscuro.
-const MARK = `<svg class="mark" viewBox="0 0 120 120" aria-hidden="true" focusable="false"><g fill="none" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"><path d="M19 54C36 53 73 38 73 24C73 10 46 15 46 32C46 51 84 54 100 48C113 43 103 29 89 36"/><path d="M18 54C22 78 35 100 60 100C84 100 97 82 102 65C77 77 51 77 36 68"/></g></svg>`;
+// El símbolo de la marca (la S de hilo) en coral sobre oscuro y rojo sobre claro.
+const MARK = `<svg class="mark" viewBox="0 0 120 120" aria-hidden="true" focusable="false"><g transform="translate(10 5)" fill="currentColor"><path d="M9.63 42.01Q15 41.68 20.1 41.24Q22 47.6 27.3 52.61Q18.6 53.48 10.37 53.99A6 6 0 0 1 9.63 42.01ZM80 21C80 28.5 64 35.1 42 38.8Q46 42.3 58.2 47.95C78 42.94 92 34.6 92 21L86 19Z"/><path transform="rotate(180 50 55)" d="M9.63 42.01Q15 41.68 20.1 41.24Q22 47.6 27.3 52.61Q18.6 53.48 10.37 53.99A6 6 0 0 1 9.63 42.01ZM80 21C80 28.5 64 35.1 42 38.8Q46 42.3 58.2 47.95C78 42.94 92 34.6 92 21L86 19Z"/><path fill="none" stroke="currentColor" stroke-width="12" d="M86 21C86 -3 29 9 29 34C29 55 71 55 71 76C71 101 14 113 14 89"/></g></svg>`;
 
 /**
  * El puente con el anfitrión y las utilidades de la página, en `window.Silgori`. Es JavaScript de navegador en
