@@ -123,8 +123,8 @@ const contentWords = (text: string) => [
 const shared = (a: readonly string[], b: readonly string[]) => a.filter((w) => b.includes(w)).length;
 const jaccard = (a: readonly string[], b: readonly string[]) => (a.length + b.length === 0 ? 0 : shared(a, b) / (a.length + b.length - shared(a, b)));
 
-/** Every candidate against every idea, without an index. */
-function plainDuplicates(candidates: readonly DuplicateCandidateInput[], existing: readonly HealthIdeaInput[], excludeId?: string, max = 3): DuplicateCheckResult[] {
+/** Precomputed plain-definition representation of `existing` so repeated candidate checks avoid re-normalizing every idea. */
+function preparePlainExisting(existing: readonly HealthIdeaInput[]) {
   const target = existing.map(({ idea }) => ({
     title: reference.exactKey(idea.title),
     words: contentWords(idea.title),
@@ -134,6 +134,18 @@ function plainDuplicates(candidates: readonly DuplicateCandidateInput[], existin
   }));
   const uses = new Map<string, number>();
   for (const { words } of target) for (const w of words) uses.set(w, (uses.get(w) ?? 0) + 1);
+  return { target, uses };
+}
+
+/** Every candidate against every idea, without an index. */
+function plainDuplicates(
+  candidates: readonly DuplicateCandidateInput[],
+  existing: readonly HealthIdeaInput[],
+  excludeId?: string,
+  max = 3,
+  prepared = preparePlainExisting(existing),
+): DuplicateCheckResult[] {
+  const { target, uses } = prepared;
   return candidates.map((candidate, index) => {
     const title = reference.exactKey(candidate.title);
     const words = contentWords(candidate.title);
@@ -192,10 +204,11 @@ describe("duplicates and card checks", () => {
         };
       });
       const excludeIdeaId = `i${rnd.int(ideas.length)}`;
-      const plain = plainDuplicates(candidates, ideas);
+      const prepared = preparePlainExisting(ideas);
+      const plain = plainDuplicates(candidates, ideas, undefined, 3, prepared);
       expect(findDuplicateMatches(candidates, ideas)).toEqual(plain);
       expect(findDuplicateMatches(candidates, ideas, { excludeIdeaId, maxMatchesPerIdea: 2 })).toEqual(
-        plainDuplicates(candidates, ideas, excludeIdeaId, 2),
+        plainDuplicates(candidates, ideas, excludeIdeaId, 2, prepared),
       );
       found += plain.reduce((sum, r) => sum + r.matches.length, 0);
     }
@@ -207,10 +220,11 @@ describe("duplicates and card checks", () => {
     const ideas = world(rnd, 250, 25).filter((i) => i.status === "active");
     const { candidates } = analyzeNotebookHealth(ideas, [], new Date("2026-12-20T10:00:00.000Z"));
     const related = new Map(candidates.map((c) => [c.item.idea.id, [...c.sameTitleIds, ...c.overlapIds]]));
+    const prepared = preparePlainExisting(ideas);
     for (const { idea } of ideas) {
       // Only an explicit contrast tells two ideas apart here.
       const links = idea.links.filter((l) => l.type === "contrast");
-      const [plain] = plainDuplicates([{ ...idea, links, prompts: idea.cards.map((c) => c.prompt) }], ideas, idea.id);
+      const [plain] = plainDuplicates([{ ...idea, links, prompts: idea.cards.map((c) => c.prompt) }], ideas, idea.id, 3, prepared);
       const kinds = [...plain!.matches].sort((a, b) => Number(b.kind === "exact_title") - Number(a.kind === "exact_title"));
       expect(related.get(idea.id) ?? [], idea.title).toEqual(kinds.map((m) => m.ideaId));
     }
