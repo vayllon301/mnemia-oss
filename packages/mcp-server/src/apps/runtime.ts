@@ -15,14 +15,14 @@ export const MCP_APP_MIME = "text/html;profile=mcp-app";
 /** Versión del protocolo entre la página y el anfitrión que habla la página. */
 export const MCP_APPS_PROTOCOL_VERSION = "2026-01-26";
 
-// Marea (design/marca/README.md). Las variables del anfitrión (`--color-*`, `--font-sans`), si las da, mandan en
+// Tejido (design/marca/README.md). Las variables del anfitrión (`--color-*`, `--font-sans`), si las da, mandan en
 // fondo, texto y letra; los acentos, las calificaciones y las formas son siempre los de la marca.
 const CSS = `
 :root,[data-theme=dark]{
-  --m-bg:#211F2B;--m-surface:#2B2937;--m-raised:#343141;--m-active:#403B4F;
-  --m-line:#FAF6ED1A;--m-line-strong:#FAF6ED2E;--m-text:#FAF6ED;--m-muted:#C3BBCC;
-  --m-apricot:#FF987C;--m-apricot-hover:#FFB59D;--m-apricot-text:#FF987C;
-  --m-foam:#97D9C5;--m-foam-text:#97D9C5;--m-spark:#FFD17D;--m-spark-text:#FFD17D;
+  --m-bg:#02191D;--m-surface:#072528;--m-raised:#0E2D31;--m-active:#15383C;
+  --m-line:#FAF6ED1A;--m-line-strong:#FAF6ED2E;--m-text:#FAF6ED;--m-muted:#AFC3C6;
+  --m-apricot:#F7CE87;--m-apricot-hover:#FCDFAF;--m-apricot-text:#F7CE87;
+  --m-foam:#93CFC7;--m-foam-text:#93CFC7;--m-spark:#FFD17D;--m-spark-text:#FFD17D;
   --m-good:#86DBA9;--m-good-text:#86DBA9;--m-again:#F5959A;--m-again-text:#F5959A;
   --m-easy:#97D9C5;--m-easy-text:#97D9C5;--m-on-accent:#211F2B;
   --m-again-bg:rgba(245,149,154,.15);--m-hard-bg:rgba(255,224,138,.15);--m-good-bg:rgba(134,219,169,.15);--m-easy-bg:rgba(143,209,199,.15);
@@ -30,10 +30,10 @@ const CSS = `
   color-scheme:dark;
 }
 [data-theme=light]{
-  --m-bg:#FAF6ED;--m-surface:#FFFDF8;--m-raised:#FFFFFF;--m-active:#EEE7DB;
-  --m-line:#2925341A;--m-line-strong:#2925342E;--m-text:#292534;--m-muted:#625968;
-  --m-apricot:#ED8165;--m-apricot-hover:#F49A7E;--m-apricot-text:#AC392C;
-  --m-foam:#237466;--m-foam-text:#185F54;--m-spark:#D99A1E;--m-spark-text:#795008;
+  --m-bg:#FBF6EB;--m-surface:#FFFDF8;--m-raised:#FFFFFF;--m-active:#EFE7D8;
+  --m-line:#02191D1A;--m-line-strong:#02191D2E;--m-text:#02191D;--m-muted:#4A6266;
+  --m-apricot:#E1B25F;--m-apricot-hover:#F0C780;--m-apricot-text:#704F00;
+  --m-foam:#227870;--m-foam-text:#115C55;--m-spark:#D99A1E;--m-spark-text:#795008;
   --m-good:#3E9A68;--m-good-text:#216645;--m-again:#D9575E;--m-again-text:#A02E3A;
   --m-easy:#237466;--m-easy-text:#185F54;--m-on-accent:#211F2B;
   --m-again-bg:#FBE3E4;--m-hard-bg:#FBEDCC;--m-good-bg:#DCF0E3;--m-easy-bg:#DDEFEC;
@@ -49,8 +49,8 @@ body{background:var(--color-background-primary,var(--m-bg));color:var(--color-te
 .app{padding:16px;max-width:760px;margin:0 auto}
 .head{display:flex;align-items:center;gap:10px;margin:0 0 12px}
 .head h1{font-size:17px;font-weight:600;letter-spacing:-.02em;margin:0;flex:1}
-.mark{width:30px;height:30px;flex:none;color:#ff8464}
-[data-theme=light] .mark{color:#d84327}
+.mark{width:30px;height:30px;flex:none;color:#f7ce87}
+[data-theme=light] .mark{color:#9e710d}
 .muted{color:var(--color-text-secondary,var(--m-muted))}
 .small{font-size:14px}
 .num{font-variant-numeric:tabular-nums}
